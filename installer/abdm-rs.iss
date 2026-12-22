@@ -1,7 +1,11 @@
 ; Inno Setup script for ABDM-rs.
-; Built in CI with: ISCC.exe installer\abdm-rs.iss /DAppVersion=<x.y.z>
+; Built in CI with: ISCC.exe installer\abdm-rs.iss /DAppVersion=2026.1222.201635 /DWinVersion=2026.1222.2016.0
 #ifndef AppVersion
   #define AppVersion "0.0.0"
+#endif
+; PE version resource needs 4 numeric fields <= 65535 (timestamp version shortened to yyyy.MMdd.HHmm.0).
+#ifndef WinVersion
+  #define WinVersion "0.0.0.0"
 #endif
 
 #define AppName "ABDM-rs"
@@ -33,7 +37,7 @@ CloseApplications=force
 RestartApplications=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExeName}
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#WinVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} installer
 

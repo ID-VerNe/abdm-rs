@@ -1,5 +1,6 @@
 //! GitHub Releases based update checker and installer downloader.
 //!
+//! Releases use timestamp versions (`yyyy.MMdd.HHmmss`, e.g. `2026.1222.201635`).
 //! The release workflow injects `ABDM_RELEASE_VERSION` at compile time and publishes
 //! `abdm-rs-<version>-setup.exe`. At runtime the app queries the latest GitHub Release,
 //! compares it with the compiled version, and can download the installer in the background.
@@ -25,8 +26,8 @@ fn releases_page() -> String {
 
 /// Version compiled into this binary.
 ///
-/// Release builds receive the tag version through `ABDM_RELEASE_VERSION`; local builds fall
-/// back to the workspace package version.
+/// Release builds receive the tag version through `ABDM_RELEASE_VERSION` (a timestamp such as
+/// `2026.1222.201635`); local builds fall back to the workspace package version.
 pub fn current_version() -> &'static str {
     option_env!("ABDM_RELEASE_VERSION")
         .map(str::trim)
@@ -34,7 +35,8 @@ pub fn current_version() -> &'static str {
         .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-/// Simple numeric semantic version (`major.minor.patch`).
+/// Numeric three-part version (`year.MMdd.HHmmss` for timestamp releases, also legacy `major.minor.patch`).
+/// Zero-padded fields make `Ord` match chronological order across seconds, days and years.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     pub major: u64,
@@ -42,7 +44,7 @@ pub struct Version {
     pub patch: u64,
 }
 
-/// Parses `v1.2.3`, `1.2.3-beta`, or `1.2` into a comparable [`Version`].
+/// Parses `v2026.1222.201635`, `v1.2.3`, `1.2.3-beta`, or `1.2` into a comparable [`Version`].
 pub fn parse_version(raw: &str) -> Option<Version> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     let core = trimmed.split(['-', '+']).next()?;
@@ -68,7 +70,7 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
 /// Information about an available newer release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
-    /// Version without the leading `v`, e.g. `0.1.2`.
+    /// Version without the leading `v`, e.g. `2026.1222.201635`.
     pub version: String,
     pub html_url: String,
     pub download_url: Option<String>,
@@ -368,6 +370,41 @@ mod tests {
         assert!(!is_newer_version("v0.1.1", "0.1.1"));
         assert!(!is_newer_version("v0.1.0", "0.1.1"));
         assert!(!is_newer_version("garbage", "0.1.0"));
+    }
+
+    #[test]
+    fn timestamp_versions_compare_chronologically() {
+        assert_eq!(
+            parse_version("v2026.1222.201635"),
+            Some(Version {
+                major: 2026,
+                minor: 1222,
+                patch: 201635
+            })
+        );
+        assert!(is_newer_version("v2026.1222.201636", "2026.1222.201635"));
+        assert!(is_newer_version("v2026.1222.210000", "2026.1222.201635"));
+        assert!(is_newer_version("v2026.1223.000001", "2026.1222.235959"));
+        assert!(is_newer_version("v2027.0101.000000", "2026.1231.235959"));
+        assert!(is_newer_version("v2026.1222.201635", "0.1.0"));
+        assert!(!is_newer_version("v2026.1222.201635", "2026.1222.201635"));
+        assert!(!is_newer_version("v2026.1222.201634", "2026.1222.201635"));
+        assert!(!is_newer_version("v2026.1221.235959", "2026.1222.201635"));
+
+        let json = r#"{
+            "tag_name": "v2026.1222.201635",
+            "assets": [
+                { "name": "abdm-rs-2026.1222.201635-setup.exe", "browser_download_url": "https://example.test/setup.exe", "size": 200 }
+            ]
+        }"#;
+        let info = evaluate_latest_release(json, "2026.1222.120000")
+            .unwrap()
+            .expect("newer timestamp release");
+        assert_eq!(info.version, "2026.1222.201635");
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("abdm-rs-2026.1222.201635-setup.exe")
+        );
     }
 
     #[test]

@@ -28,46 +28,21 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $text = Get-Content -Raw -Path 'Cargo.toml'
-          $pkgMatch = [regex]::Match($text, '(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\z)')
-          if (-not $pkgMatch.Success) { throw 'workspace.package section not found in Cargo.toml' }
-          $verMatch = [regex]::Match($pkgMatch.Groups[1].Value, '(?m)^version\s*=\s*"([^"]+)"')
-          if (-not $verMatch.Success) { throw 'workspace.package.version not found in Cargo.toml' }
-          $cargoRaw = $verMatch.Groups[1].Value.Trim()
-
-          function ConvertTo-SemVer([string]$raw) {
-            $clean = $raw.Trim().TrimStart('v', 'V')
-            $parts = $clean.Split('.')
-            if ($parts.Count -ne 3) { throw "Unsupported version '$raw' (expected MAJOR.MINOR.PATCH)" }
-            return @([int]$parts[0], [int]$parts[1], [int]$parts[2])
+          # Timestamp version in China Standard Time (UTC+8): <yyyy>.<MMdd>.<HHmmss>, e.g. 2026.1222.201635.
+          # Zero-padded MMDD / HHmmss keep numeric component ordering chronological for the updater.
+          $dt = [DateTime]::UtcNow.AddHours(8)
+          while ($true) {
+            $stamp = $dt
+            $version = '{0:yyyy}.{0:MMdd}.{0:HHmmss}' -f $stamp
+            if (-not (git tag --list ("v" + $version))) { break }
+            $dt = $dt.AddSeconds(1)
           }
-          function Compare-SemVer($a, $b) {
-            for ($i = 0; $i -lt 3; $i++) {
-              if ($a[$i] -ne $b[$i]) { return $a[$i].CompareTo($b[$i]) }
-            }
-            return 0
-          }
-
-          $cargo = ConvertTo-SemVer $cargoRaw
-          $latest = $null
-          foreach ($tag in @(git tag --list 'v*')) {
-            try { $parsed = ConvertTo-SemVer $tag } catch { continue }
-            if ($null -eq $latest -or (Compare-SemVer $parsed $latest) -gt 0) { $latest = $parsed }
-          }
-
-          # Bump Cargo.toml version when it is ahead of every tag, otherwise bump the latest tag's patch.
-          if ($null -eq $latest -or (Compare-SemVer $cargo $latest) -gt 0) {
-            $next = $cargo
-          } else {
-            $next = @($latest[0], $latest[1], $latest[2] + 1)
-          }
-          while (git tag --list ("v" + ($next -join '.'))) {
-            $next[2] = $next[2] + 1
-          }
-          $version = $next -join '.'
+          # Windows PE version resources require 4 fields <= 65535, so HHmmss is shortened to HHmm.
+          $winVersion = '{0:yyyy}.{0:MMdd}.{0:HHmm}.0' -f $stamp
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Next release: v$version (Cargo.toml: $cargoRaw)"
+          "win_version=$winVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Next release: v$version (UTC+8 timestamp, PE version $winVersion)"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -90,7 +65,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
-          & $iscc 'installer\abdm-rs.iss' "/DAppVersion=${{ steps.version.outputs.version }}"
+          & $iscc 'installer\abdm-rs.iss' "/DAppVersion=${{ steps.version.outputs.version }}" "/DWinVersion=${{ steps.version.outputs.win_version }}"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - name: Package portable build

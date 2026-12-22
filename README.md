@@ -78,9 +78,9 @@ See [`crates/abdm-bridge/README.md`](crates/abdm-bridge/README.md) for full prot
 - **CI release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): every push to `main` (or manual `workflow_dispatch`) builds the Windows binaries on `windows-latest`, compiles the Inno Setup installer (`installer/abdm-rs.iss`), packages a portable zip, and publishes a GitHub Release with:
   - `abdm-rs-<version>-setup.exe` — per-user installer (`%LOCALAPPDATA%\Programs\ABDM-rs`, no admin required, Start Menu shortcut, optional desktop icon, uninstaller)
   - `abdm-rs-<version>-portable-x64.zip` — `abdm-rs.exe` + `README.md` + `LICENSE`
-- **Versioning**: workspace version in `Cargo.toml` is the base. CI uses it when it is ahead of every `v*` tag; otherwise it bumps the latest tag's patch (e.g. `v0.1.0` → `v0.1.1`). The release version is injected at compile time via `ABDM_RELEASE_VERSION`, along with the installer filename and tag.
+- **Versioning**: releases are named by build timestamp in China Standard Time (UTC+8), formatted `yyyy.MMdd.HHmmss` (e.g. `2026.1222.201635`), with tag `v<version>`. CI computes the timestamp on every push to `main`, advances by one second if that tag already exists, and injects it via `ABDM_RELEASE_VERSION` into the binary, installer filename, and release tag. `Cargo.toml`'s workspace version is a baseline timestamp for local dev builds.
 - **In-app updater** (`crates/abdm-app/src/updater.rs`):
-  - On startup (toggle: Settings → General → "Check for updates on startup"), the app requests `https://api.github.com/repos/ID-VerNe/abdm-rs/releases/latest`, parses the tag as semantic version, and compares it with the compiled version.
+  - On startup (toggle: Settings → General → "Check for updates on startup"), the app requests `https://api.github.com/repos/ID-VerNe/abdm-rs/releases/latest`, parses the tag as a three-part numeric version (`year.MMdd.HHmmss`; legacy `x.y.z` tags still parse), and compares it component-wise with the compiled version. Zero-padded date/time fields keep numeric ordering chronological.
   - When a newer release exists, a banner above the download table shows the new version. With "Download updates automatically" enabled (default), the installer is fetched in the background into `%LOCALAPPDATA%\ABDM-rs\updates\` with progress; otherwise the banner offers a manual download button.
   - "Restart and install" launches the staged installer silently (`/VERYSILENT /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART`) and closes the app; the installer relaunches the updated app.
   - Without an installer asset, the banner falls back to opening the GitHub Release page.
@@ -95,7 +95,7 @@ cargo build --release --workspace
 
 ## Verification Status & Caveats
 
-- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (24), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (35, including updater version/asset parsing).
+- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (24), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (41, including updater timestamp version/asset parsing).
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo build --release --workspace` pass with 0 warnings.
 - Verified against a live GitHub Releases redirect (`ABDownloadManager_1.12.0_windows_x64.exe`, 78,746,114 bytes) with matching SHA-256 across two downloaded copies.
 - Not auto-tested in CI/unit tests: live Chrome/Edge extension popup & capture UI, Explorer/ShellExecute GUI launch calls (`reveal_in_explorer`, `open_path`, `open_folder`, `open_url`), external real HTTP/SOCKS proxy forwarding, and disk-full `NoSpaceInStorage` fault injection.

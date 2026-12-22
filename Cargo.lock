@@ -20,7 +20,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "abdm-app"
-version = "0.1.0"
+version = "2026.1222.202928"
 dependencies = [
  "abdm-bridge",
  "abdm-core",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "abdm-bridge"
-version = "0.1.0"
+version = "2026.1222.202928"
 dependencies = [
  "abdm-core",
  "abdm-win",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "abdm-core"
-version = "0.1.0"
+version = "2026.1222.202928"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "abdm-engine"
-version = "0.1.0"
+version = "2026.1222.202928"
 dependencies = [
  "abdm-core",
  "abdm-win",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "abdm-win"
-version = "0.1.0"
+version = "2026.1222.202928"
 dependencies = [
  "dirs",
  "tempfile",
