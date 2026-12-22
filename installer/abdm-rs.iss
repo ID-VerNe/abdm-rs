@@ -37,6 +37,7 @@ CloseApplications=force
 RestartApplications=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExeName}
+SetupIconFile=..\crates\abdm-app\resources\app.ico
 VersionInfoVersion={#WinVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} installer

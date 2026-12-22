@@ -536,6 +536,15 @@ fn init_engine(
     Ok((manager, monitor))
 }
 
+/// Application icon bundled into the binary. The same artwork is embedded as
+/// the executable's icon resource by `build.rs` (so Explorer and Windows toast
+/// notifications show it too).
+fn app_icon() -> Arc<egui::IconData> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../resources/icon.png"))
+        .expect("bundled app icon must be a valid PNG");
+    Arc::new(icon)
+}
+
 pub fn run_gui(opts: GuiLaunchOptions) -> anyhow::Result<()> {
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -546,7 +555,11 @@ pub fn run_gui(opts: GuiLaunchOptions) -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("ABDM-rs")
             .with_inner_size(DEFAULT_WINDOW_SIZE)
-            .with_min_inner_size(MIN_WINDOW_SIZE),
+            .with_min_inner_size(MIN_WINDOW_SIZE)
+            // Branded app icon (tray, taskbar, title bars and dialogs all
+            // inherit it from the root window). Without this eframe falls back
+            // to the default egui "e" icon.
+            .with_icon(app_icon()),
         // Never persist the OS window geometry: while the app lives in the
         // tray the window is minimized and reports a 0x0 inner size, which
         // eframe used to save and then restore as a tiny 64x64 window.
@@ -599,6 +612,17 @@ mod tests {
         assert_eq!(manager.queue_manager().get_all().len(), 1);
         monitor.stop();
         rt.block_on(manager.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn bundled_app_icon_decodes_as_square_256_png() {
+        let icon = app_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // Top-left corner of the rounded tile is transparent, the centre is opaque.
+        assert_eq!(icon.rgba[3], 0);
+        let centre = (128 * 256 + 128) * 4 + 3;
+        assert_eq!(icon.rgba[centre], 255);
     }
 
     #[test]
