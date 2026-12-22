@@ -94,12 +94,11 @@ mod imp {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        GetClassLongPtrW, GetCursorPos, GetWindowLongPtrW, LoadIconW, PostMessageW, RegisterClassW,
-        RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-        TrackPopupMenu, GCLP_HICON, GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2,
+        GetCursorPos, GetWindowLongPtrW, LoadIconW, PostMessageW, RegisterClassW,
+        RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu, HICON,
         IDI_APPLICATION, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        WM_GETICON, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER,
-        WNDCLASSW, WS_OVERLAPPED,
+        WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER, WNDCLASSW,
+        WS_OVERLAPPED,
     };
 
     use super::{
@@ -118,30 +117,6 @@ mod imp {
         labels: TrayLabels,
         on_command: Box<dyn Fn(TrayCommand)>,
         taskbar_created_msg: u32,
-    }
-
-    /// Retrieves the icon currently assigned to `window_hwnd` (the title-bar /
-    /// taskbar icon), preferring the small variant suitable for the tray.
-    pub(super) fn icon_from_window(window_hwnd: isize) -> Option<HICON> {
-        if window_hwnd == 0 {
-            return None;
-        }
-        let hwnd = window_hwnd as HWND;
-        unsafe {
-            for kind in [ICON_SMALL2, ICON_SMALL, ICON_BIG] {
-                let icon = SendMessageW(hwnd, WM_GETICON, kind as usize, 0) as HICON;
-                if !icon.is_null() {
-                    return Some(icon);
-                }
-            }
-            for index in [GCLP_HICONSM, GCLP_HICON] {
-                let icon = GetClassLongPtrW(hwnd, index) as HICON;
-                if !icon.is_null() {
-                    return Some(icon);
-                }
-            }
-        }
-        None
     }
 
     fn base_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -309,7 +284,7 @@ mod imp {
         /// `false` while the window has no icon yet (callers can retry on later
         /// frames, or keep the stock fallback icon).
         pub fn set_icon_from_window(&mut self, window_hwnd: isize) -> bool {
-            let Some(icon) = icon_from_window(window_hwnd) else {
+            let Some(icon) = crate::window_icon::icon_from_window(window_hwnd) else {
                 return false;
             };
             unsafe {
@@ -426,48 +401,6 @@ mod tests {
         assert_eq!(command_for_menu_id(MENU_ID_EXIT), Some(TrayCommand::Exit));
         assert_eq!(command_for_menu_id(0), None);
         assert_eq!(command_for_menu_id(999), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn icon_from_window_returns_none_for_null_hwnd() {
-        assert!(super::imp::icon_from_window(0).is_none());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn icon_from_window_reads_icon_assigned_to_window() {
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, LoadIconW, SendMessageW, ICON_SMALL, IDI_APPLICATION,
-            WM_SETICON, WS_OVERLAPPED,
-        };
-
-        let class = crate::error::to_wide_null("STATIC");
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                std::ptr::null(),
-                WS_OVERLAPPED,
-                0,
-                0,
-                0,
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                GetModuleHandleW(std::ptr::null()),
-                std::ptr::null(),
-            )
-        };
-        assert!(!hwnd.is_null(), "probe window creation failed");
-        unsafe {
-            let icon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
-            assert!(!icon.is_null());
-            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as isize);
-            assert_eq!(super::imp::icon_from_window(hwnd as isize), Some(icon));
-            DestroyWindow(hwnd);
-        }
     }
 
     #[test]

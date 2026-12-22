@@ -15,6 +15,7 @@ pub mod sparse_file;
 pub mod startup;
 pub mod taskbar;
 pub mod tray;
+pub mod window_icon;
 
 pub use error::{WinError, WinResult};
 pub use keep_awake::KeepAwakeGuard;

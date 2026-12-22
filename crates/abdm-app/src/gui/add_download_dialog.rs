@@ -12,8 +12,8 @@ use egui::RichText;
 use tokio::sync::mpsc;
 
 use super::widgets::{
-    card_frame, folder_picker_row_labeled, form_error_label, inline_banner, primary_button,
-    secondary_button, secondary_button_enabled,
+    card_frame, dialog_footer_divider, dialog_footer_frame, folder_picker_row_labeled,
+    form_error_label, inline_banner, primary_button, secondary_button, secondary_button_enabled,
 };
 use super::{AbdmApp, ToastKind};
 use crate::backend::AddDownloadPrefill;
@@ -21,9 +21,11 @@ use crate::cli::parse_header_arg;
 use crate::i18n::Strings;
 use crate::view_model::format_bytes;
 
-/// Preferred footprint of the standalone add-download window.
-const ADD_DIALOG_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(600.0, 400.0);
-const ADD_DIALOG_MIN_SIZE: egui::Vec2 = egui::Vec2::new(480.0, 320.0);
+/// Preferred footprint of the standalone add-download window: fits the five
+/// form rows, probe/extension notices and the advanced toggle without
+/// scrolling at default text scale.
+const ADD_DIALOG_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(600.0, 430.0);
+const ADD_DIALOG_MIN_SIZE: egui::Vec2 = egui::Vec2::new(480.0, 340.0);
 /// Approximate native title bar height (egui points) used when centering the
 /// outer window rectangle on the parent window.
 const ADD_DIALOG_TITLE_BAR_ALLOWANCE: f32 = 32.0;
@@ -442,8 +444,9 @@ impl AbdmApp {
             // Pin the actions to the bottom edge: the form body scrolls while
             // the dialog buttons stay reachable at any window size.
             egui::TopBottomPanel::bottom(egui::Id::new("add_dl_footer"))
-                .frame(add_dialog_panel_frame(p, egui::Margin::symmetric(14, 10)))
+                .frame(dialog_footer_frame(p))
                 .show(vp_ctx, |ui| {
+                    dialog_footer_divider(ui, p);
                     ui.horizontal(|ui| {
                         if !state.remaining_prefills.is_empty() {
                             ui.label(
@@ -479,6 +482,23 @@ impl AbdmApp {
                         });
                     });
                 });
+
+            // Validation stays pinned above the footer so submitting an invalid
+            // form always shows what to fix, even when the body is scrolled.
+            if state.submitted_once && !errors.is_empty() {
+                egui::TopBottomPanel::bottom(egui::Id::new("add_dl_errors"))
+                    .frame(egui::Frame::NONE.fill(p.error_bg).inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 8,
+                        bottom: 8,
+                    }))
+                    .show(vp_ctx, |ui| {
+                        for err in &errors {
+                            form_error_label(ui, err, p);
+                        }
+                    });
+            }
 
             egui::CentralPanel::default()
                 .frame(add_dialog_panel_frame(
@@ -750,13 +770,9 @@ impl AbdmApp {
                             });
                         }
 
-                        // Inline 3-part validation errors
-                        if state.submitted_once && !errors.is_empty() {
-                            ui.add_space(6.0);
-                            for err in &errors {
-                                form_error_label(ui, err, p);
-                            }
-                        } else if state.filename.trim().is_empty() {
+                        if state.filename.trim().is_empty()
+                            && !(state.submitted_once && !errors.is_empty())
+                        {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(s.add_dialog.hint_auto_filename)

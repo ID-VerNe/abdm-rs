@@ -50,6 +50,26 @@ pub fn section_heading(ui: &mut egui::Ui, title: &str, p: ThemePalette) {
     ui.add_space(4.0);
 }
 
+/// Pinned bottom action bar shared by standalone dialogs: an elevated surface
+/// strip separated from the scrollable body by a hairline divider.
+pub fn dialog_footer_frame(p: ThemePalette) -> egui::Frame {
+    egui::Frame::NONE.fill(p.surface).inner_margin(Margin {
+        left: 14,
+        right: 14,
+        top: 0,
+        bottom: 10,
+    })
+}
+
+/// Top hairline divider for [`dialog_footer_frame`]; call once at the top of
+/// the footer UI before laying out the action buttons.
+pub fn dialog_footer_divider(ui: &mut egui::Ui, p: ThemePalette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, p.divider);
+    ui.add_space(10.0);
+}
+
 /// Persistent inline status banner for unsaved changes, warnings, or errors.
 pub fn inline_banner(
     ui: &mut egui::Ui,

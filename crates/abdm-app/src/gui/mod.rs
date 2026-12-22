@@ -451,6 +451,11 @@ impl eframe::App for AbdmApp {
             self.root_hwnd = Some(hwnd);
         }
         self.ensure_tray_icon(ctx);
+        if let Some(hwnd) = self.root_hwnd {
+            // eframe only decorates the root window with the app icon; copy it
+            // onto standalone dialog windows so every title bar matches.
+            abdm_win::window_icon::apply_icon_to_process_windows(hwnd);
+        }
         self.handle_tray_commands(ctx);
         self.handle_close_request(ctx);
         self.sync_tray_state(ctx);

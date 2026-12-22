@@ -6,7 +6,8 @@ use abdm_engine::{CompletedDownloadItemState, ProcessingDownloadItemState};
 use egui::RichText;
 
 use super::widgets::{
-    inline_banner, progress_bar, render_segmented_part_bar_labeled, secondary_button, RowAction,
+    dialog_footer_divider, dialog_footer_frame, inline_banner, primary_button, progress_bar,
+    render_segmented_part_bar_labeled, secondary_button, RowAction,
 };
 use super::AbdmApp;
 use crate::i18n::Strings;
@@ -15,6 +16,14 @@ use crate::view_model::{
     format_bytes, format_elapsed_ms, format_eta_localized, format_optional_bytes_localized,
     format_speed,
 };
+
+/// Default / minimum logical window sizes for the standalone download windows.
+const PROGRESS_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(600.0, 460.0);
+const PROGRESS_MIN_SIZE: egui::Vec2 = egui::Vec2::new(460.0, 280.0);
+const COMPLETED_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(500.0, 240.0);
+const COMPLETED_MIN_SIZE: egui::Vec2 = egui::Vec2::new(420.0, 200.0);
+const PREPARING_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(380.0, 140.0);
+const PREPARING_MIN_SIZE: egui::Vec2 = egui::Vec2::new(320.0, 110.0);
 
 /// Bookkeeping for native progress windows (cached titles + first-frame positions).
 #[derive(Default)]
@@ -78,14 +87,27 @@ fn progress_viewport_id(id: DownloadId) -> egui::ViewportId {
 fn progress_viewport_builder(
     title: &str,
     size: egui::Vec2,
+    min_size: egui::Vec2,
     pos: egui::Pos2,
 ) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title(title)
         .with_inner_size(size)
-        .with_min_inner_size([420.0, 180.0])
+        .with_min_inner_size(min_size)
         .with_resizable(true)
         .with_position(pos)
+}
+
+/// Pinned action-bar renderer for a progress window; returns `true` when it
+/// requested the window to close.
+type DialogFooter<'a> = Box<dyn FnMut(&mut egui::Ui) -> bool + 'a>;
+
+/// Geometry and identity of a standalone progress window.
+struct ProgressWindowSpec<'a> {
+    id: DownloadId,
+    title: &'a str,
+    size: egui::Vec2,
+    min_size: egui::Vec2,
 }
 
 fn progress_panel_frame(p: ThemePalette) -> egui::Frame {
@@ -128,22 +150,18 @@ impl AbdmApp {
 
                 let (clicked, os_closed) = Self::show_progress_viewport(
                     ctx,
-                    id,
-                    &title,
-                    egui::vec2(600.0, 520.0),
                     &mut self.progress_window_meta,
                     p,
-                    |ui| {
-                        render_active_progress_body(
-                            ui,
-                            a,
-                            error_reason,
-                            elapsed_ms,
-                            s,
-                            p,
-                            &mut actions,
-                        )
+                    ProgressWindowSpec {
+                        id,
+                        title: &title,
+                        size: PROGRESS_DEFAULT_SIZE,
+                        min_size: PROGRESS_MIN_SIZE,
                     },
+                    |ui| render_active_progress_body(ui, a, error_reason, elapsed_ms, s, p),
+                    Some(Box::new(|ui: &mut egui::Ui| {
+                        render_active_progress_footer(ui, a, s, p, &mut actions)
+                    })),
                 );
                 close_clicked = clicked;
                 closed_by_os = os_closed;
@@ -151,12 +169,18 @@ impl AbdmApp {
                 let title = s.fmt_completed_window_title(&c.name);
                 let (clicked, os_closed) = Self::show_progress_viewport(
                     ctx,
-                    id,
-                    &title,
-                    egui::vec2(500.0, 300.0),
                     &mut self.progress_window_meta,
                     p,
-                    |ui| render_completed_progress_body(ui, c, s, p, &mut actions),
+                    ProgressWindowSpec {
+                        id,
+                        title: &title,
+                        size: COMPLETED_DEFAULT_SIZE,
+                        min_size: COMPLETED_MIN_SIZE,
+                    },
+                    |ui| render_completed_progress_body(ui, c, s, p),
+                    Some(Box::new(|ui: &mut egui::Ui| {
+                        render_completed_progress_footer(ui, c, s, p, &mut actions)
+                    })),
                 );
                 close_clicked = clicked;
                 closed_by_os = os_closed;
@@ -168,18 +192,21 @@ impl AbdmApp {
             {
                 let (clicked, os_closed) = Self::show_progress_viewport(
                     ctx,
-                    id,
-                    s.table.status_preparing,
-                    egui::vec2(380.0, 140.0),
                     &mut self.progress_window_meta,
                     p,
+                    ProgressWindowSpec {
+                        id,
+                        title: s.table.status_preparing,
+                        size: PREPARING_DEFAULT_SIZE,
+                        min_size: PREPARING_MIN_SIZE,
+                    },
                     |ui| {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(s.table.status_preparing);
                         });
-                        false
                     },
+                    None,
                 );
                 close_clicked = clicked;
                 closed_by_os = os_closed;
@@ -203,37 +230,54 @@ impl AbdmApp {
         }
     }
 
-    /// Shows a progress dialog in its own native top-level window so it can be
-    /// moved anywhere on the desktop (including outside the main window).
+    /// Shows a download detail window in its own native top-level window so it
+    /// can be moved anywhere on the desktop (including outside the main window).
+    ///
+    /// The body scrolls inside the central panel while the optional `footer`
+    /// stays pinned to the bottom edge, so primary actions (pause/resume, open,
+    /// close) are always directly clickable regardless of content height.
     fn show_progress_viewport(
         ctx: &egui::Context,
-        id: DownloadId,
-        title: &str,
-        size: egui::Vec2,
         meta: &mut ProgressWindowMeta,
         p: ThemePalette,
-        mut add_contents: impl FnMut(&mut egui::Ui) -> bool,
+        spec: ProgressWindowSpec<'_>,
+        mut body: impl FnMut(&mut egui::Ui),
+        mut footer: Option<DialogFooter<'_>>,
     ) -> (bool, bool) {
+        let ProgressWindowSpec {
+            id,
+            title,
+            size,
+            min_size,
+        } = spec;
         let viewport_id = progress_viewport_id(id);
         let pos = meta.initial_position(ctx, id, size);
         meta.sync_title(ctx, id, viewport_id, title);
-        let builder = progress_viewport_builder(title, size, pos);
+        let builder = progress_viewport_builder(title, size, min_size, pos);
         let mut closed_by_os = false;
         let mut close_clicked = false;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vp_ctx, _class| {
             closed_by_os = vp_ctx.input(|i| i.viewport().close_requested());
+            if vp_ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close_clicked = true;
+            }
+            if let Some(footer) = footer.as_mut() {
+                egui::TopBottomPanel::bottom(egui::Id::new(("prog_footer", id)))
+                    .frame(dialog_footer_frame(p))
+                    .show(vp_ctx, |ui| {
+                        dialog_footer_divider(ui, p);
+                        close_clicked |= footer(ui);
+                    });
+            }
             egui::CentralPanel::default()
                 .frame(progress_panel_frame(p))
                 .show(vp_ctx, |ui| {
-                    if vp_ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        close_clicked = true;
-                    }
                     egui::ScrollArea::vertical()
                         .id_salt(("prog_scroll", id))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            close_clicked |= add_contents(ui);
+                            body(ui);
                         });
                 });
         });
@@ -249,12 +293,14 @@ fn render_active_progress_body(
     elapsed_ms: u64,
     s: &Strings,
     p: ThemePalette,
-    actions: &mut Vec<RowAction>,
-) -> bool {
-    let mut close_clicked = false;
-    ui.label(RichText::new(&a.name).strong());
-    ui.label(RichText::new(&a.download_link).small().color(p.muted));
-    ui.add_space(6.0);
+) {
+    ui.add(egui::Label::new(RichText::new(&a.name).strong()).truncate())
+        .on_hover_text(&a.name);
+    ui.add(
+        egui::Label::new(RichText::new(&a.download_link).small().color(p.muted)).truncate(),
+    )
+    .on_hover_text(&a.download_link);
+    ui.add_space(8.0);
 
     if let Some(err) = error_reason {
         let banner = format!(
@@ -268,17 +314,21 @@ fn render_active_progress_body(
             p.error_bg,
             p.error.linear_multiply(0.45),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
 
+    let value_max_w = (ui.available_width() - 88.0).max(140.0);
     egui::Grid::new(("prog_grid", a.id))
         .num_columns(2)
-        .spacing([14.0, 4.0])
+        .spacing([14.0, 6.0])
         .show(ui, |ui| {
-            ui.label(s.progress.status);
+            let field_label = |ui: &mut egui::Ui, text: &str| {
+                ui.label(RichText::new(text).color(p.muted));
+            };
+            field_label(ui, s.progress.status);
             ui.label(status_text_long_localized(&a.status, a.is_waiting, s));
             ui.end_row();
-            ui.label(s.progress.downloaded);
+            field_label(ui, s.progress.downloaded);
             ui.label(
                 RichText::new(format!(
                     "{} / {}",
@@ -291,7 +341,7 @@ fn render_active_progress_body(
                 .monospace(),
             );
             ui.end_row();
-            ui.label(s.progress.speed);
+            field_label(ui, s.progress.speed);
             ui.label(
                 RichText::new(s.fmt_speed_with_avg(
                     &format_speed(a.speed),
@@ -300,7 +350,7 @@ fn render_active_progress_body(
                 .monospace(),
             );
             ui.end_row();
-            ui.label(s.progress.eta_elapsed);
+            field_label(ui, s.progress.eta_elapsed);
             ui.label(
                 RichText::new(format!(
                     "{} / {}",
@@ -310,7 +360,7 @@ fn render_active_progress_body(
                 .monospace(),
             );
             ui.end_row();
-            ui.label(s.progress.resume_support);
+            field_label(ui, s.progress.resume_support);
             let (txt, col) = match a.support_resume {
                 Some(true) => (s.progress.resume_yes, p.success),
                 Some(false) => (s.progress.resume_no, p.warning),
@@ -318,31 +368,44 @@ fn render_active_progress_body(
             };
             ui.label(RichText::new(txt).color(col));
             ui.end_row();
-            ui.label(s.progress.save_path);
-            ui.label(RichText::new(&a.save_location).small());
+            field_label(ui, s.progress.save_path);
+            ui.scope(|ui| {
+                ui.set_max_width(value_max_w);
+                ui.add(egui::Label::new(RichText::new(&a.save_location).small()).truncate())
+                    .on_hover_text(&a.save_location);
+            });
             ui.end_row();
         });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     let frac = a.percent.map(|v| v as f32 / 100.0).unwrap_or(0.0);
     let pct_txt = format!("{}%", a.percent.unwrap_or(0));
     progress_bar(ui, frac, p.primary, 18.0, Some(&pct_txt), p);
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     ui.label(
         RichText::new(s.fmt_segments_count(a.parts.len()))
             .small()
             .color(p.muted),
     );
+    ui.add_space(4.0);
     render_segmented_part_bar_labeled(ui, &a.parts, s.progress.no_segments, p);
+}
 
-    ui.add_space(10.0);
+fn render_active_progress_footer(
+    ui: &mut egui::Ui,
+    a: &ProcessingDownloadItemState,
+    s: &Strings,
+    p: ThemePalette,
+    actions: &mut Vec<RowAction>,
+) -> bool {
+    let mut close_clicked = false;
     ui.horizontal(|ui| {
         if a.can_be_paused() {
-            if secondary_button(ui, s.progress.pause, p).clicked() {
+            if primary_button(ui, s.progress.pause, true, p).clicked() {
                 actions.push(RowAction::Pause(a.id));
             }
-        } else if a.can_be_resumed() && secondary_button(ui, s.progress.resume, p).clicked() {
+        } else if a.can_be_resumed() && primary_button(ui, s.progress.resume, true, p).clicked() {
             actions.push(RowAction::Resume(a.id));
         }
         if secondary_button(ui, s.progress.reset, p).clicked() {
@@ -365,16 +428,15 @@ fn render_completed_progress_body(
     c: &CompletedDownloadItemState,
     s: &Strings,
     p: ThemePalette,
-    actions: &mut Vec<RowAction>,
-) -> bool {
-    let mut close_clicked = false;
+) {
     ui.label(
         RichText::new(s.progress.completed_heading)
             .color(p.success)
             .strong(),
     );
-    ui.add_space(4.0);
-    ui.label(&c.name);
+    ui.add_space(6.0);
+    ui.add(egui::Label::new(RichText::new(&c.name).strong()).truncate())
+        .on_hover_text(&c.name);
     ui.label(
         RichText::new(format_optional_bytes_localized(
             (c.content_length > 0).then_some(c.content_length as u64),
@@ -383,10 +445,20 @@ fn render_completed_progress_body(
         .small()
         .color(p.muted),
     );
-    ui.label(RichText::new(&c.save_location).small());
-    ui.add_space(10.0);
+    ui.add(egui::Label::new(RichText::new(&c.save_location).small().color(p.muted)).truncate())
+        .on_hover_text(&c.save_location);
+}
+
+fn render_completed_progress_footer(
+    ui: &mut egui::Ui,
+    c: &CompletedDownloadItemState,
+    s: &Strings,
+    p: ThemePalette,
+    actions: &mut Vec<RowAction>,
+) -> bool {
+    let mut close_clicked = false;
     ui.horizontal(|ui| {
-        if secondary_button(ui, s.progress.open_file, p).clicked() {
+        if primary_button(ui, s.progress.open_file, true, p).clicked() {
             actions.push(RowAction::OpenFile(PathBuf::from(&c.save_location)));
         }
         if secondary_button(ui, s.progress.show_in_folder, p).clicked() {
@@ -454,5 +526,18 @@ mod tests {
     fn progress_viewport_ids_are_distinct_per_download() {
         assert_ne!(progress_viewport_id(1), progress_viewport_id(2));
         assert_eq!(progress_viewport_id(1), progress_viewport_id(1));
+    }
+
+    #[test]
+    fn dialog_window_defaults_are_not_smaller_than_minimums() {
+        for (default, min) in [
+            (PROGRESS_DEFAULT_SIZE, PROGRESS_MIN_SIZE),
+            (COMPLETED_DEFAULT_SIZE, COMPLETED_MIN_SIZE),
+            (PREPARING_DEFAULT_SIZE, PREPARING_MIN_SIZE),
+        ] {
+            let (default, min) = (std::hint::black_box(default), std::hint::black_box(min));
+            assert!(default.x >= min.x, "{default:?} narrower than {min:?}");
+            assert!(default.y >= min.y, "{default:?} shorter than {min:?}");
+        }
     }
 }
