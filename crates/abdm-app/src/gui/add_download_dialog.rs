@@ -12,8 +12,8 @@ use egui::{RichText, Vec2};
 use tokio::sync::mpsc;
 
 use super::widgets::{
-    card_frame, folder_picker_row_labeled, form_error_label, inline_banner, primary_button,
-    secondary_button,
+    card_frame, dialog_screen_limit, folder_picker_row_labeled, form_error_label, inline_banner,
+    modal_scrim, primary_button, secondary_button, secondary_button_enabled,
 };
 use super::{AbdmApp, ToastKind};
 use crate::backend::AddDownloadPrefill;
@@ -328,11 +328,12 @@ impl AbdmApp {
 
         // Keep the dialog inside the viewport: the form body scrolls while the
         // title bar and the primary actions stay visible.
-        let screen = ctx.screen_rect();
-        let max_window_w = (screen.width() - 32.0).max(460.0);
-        let max_window_h = (screen.height() - 16.0).max(320.0);
+        let limit = dialog_screen_limit(ctx);
+        let max_window_w = limit.x;
+        let max_window_h = limit.y;
         let body_max_h = (max_window_h - 116.0).max(160.0);
         let default_w = 600.0_f32.min(max_window_w);
+        modal_scrim(ctx, p);
 
         egui::Window::new(s.add_dialog.title)
             .open(&mut keep_open)
@@ -343,6 +344,10 @@ impl AbdmApp {
             .max_height(max_window_h)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                let content_w = ui.available_width();
+                let input_w = (content_w - 128.0).max(150.0);
+                let probe_text_w = (input_w - 108.0).max(120.0);
+                let folder_text_w = (input_w - 84.0).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("add_dl_body_scroll")
                     .max_height(body_max_h)
@@ -350,13 +355,13 @@ impl AbdmApp {
                     .show(ui, |ui| {
                         egui::Grid::new("add_dl_grid")
                             .num_columns(2)
-                            .spacing([12.0, 8.0])
+                            .spacing([12.0, 10.0])
                             .show(ui, |ui| {
                                 ui.label(s.add_dialog.url);
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut state.url)
-                                            .desired_width(345.0)
+                                            .desired_width(probe_text_w)
                                             .hint_text(s.add_dialog.url_placeholder),
                                     );
                                     let btn_text = if state.probing {
@@ -365,12 +370,13 @@ impl AbdmApp {
                                         s.add_dialog.probe
                                     };
                                     let url_ok = validate_http_url(state.url.trim()).is_ok();
-                                    if ui
-                                        .add_enabled(
-                                            !state.probing && url_ok,
-                                            egui::Button::new(btn_text),
-                                        )
-                                        .clicked()
+                                    if secondary_button_enabled(
+                                        ui,
+                                        btn_text,
+                                        !state.probing && url_ok,
+                                        p,
+                                    )
+                                    .clicked()
                                     {
                                         state.auto_probe_due = None;
                                         self.start_probe(ctx, &mut state);
@@ -382,7 +388,7 @@ impl AbdmApp {
                                 if ui
                                     .add(
                                         egui::TextEdit::singleline(&mut state.filename)
-                                            .desired_width(440.0)
+                                            .desired_width(input_w)
                                             .hint_text(s.add_dialog.filename_placeholder),
                                     )
                                     .changed()
@@ -395,8 +401,9 @@ impl AbdmApp {
                                 if folder_picker_row_labeled(
                                     ui,
                                     &mut state.folder,
-                                    345.0,
+                                    folder_text_w,
                                     s.add_dialog.browse,
+                                    p,
                                 ) {
                                     state.folder_manual = true;
                                 }
@@ -508,19 +515,23 @@ impl AbdmApp {
                         if state.show_advanced {
                             ui.add_space(4.0);
                             card_frame(p).show(ui, |ui| {
+                                let adv_w = ui.available_width();
+                                let adv_input_w = (adv_w - 128.0).max(150.0);
                                 egui::Grid::new("add_dl_adv_grid")
                                     .num_columns(2)
-                                    .spacing([12.0, 8.0])
+                                    .spacing([12.0, 10.0])
                                     .show(ui, |ui| {
                                         ui.label(s.add_dialog.threads);
-                                        ui.add(
+                                        ui.add_sized(
+                                            [90.0, 24.0],
                                             egui::DragValue::new(&mut state.threads).range(1..=32),
                                         );
                                         ui.end_row();
 
                                         ui.label(s.add_dialog.speed_limit_kbps);
                                         ui.horizontal(|ui| {
-                                            ui.add(
+                                            ui.add_sized(
+                                                [90.0, 24.0],
                                                 egui::DragValue::new(&mut state.speed_limit_kbps)
                                                     .range(0..=1_000_000),
                                             );
@@ -566,7 +577,7 @@ impl AbdmApp {
                                         ui.label(s.add_dialog.download_page);
                                         ui.add(
                                             egui::TextEdit::singleline(&mut state.download_page)
-                                                .desired_width(420.0)
+                                                .desired_width(adv_input_w)
                                                 .hint_text(s.add_dialog.download_page_placeholder),
                                         );
                                         ui.end_row();
@@ -583,7 +594,7 @@ impl AbdmApp {
                                                     egui::TextEdit::multiline(
                                                         &mut state.headers_text,
                                                     )
-                                                    .desired_width(420.0)
+                                                    .desired_width(adv_input_w)
                                                     .desired_rows(4)
                                                     .hint_text(s.add_dialog.headers_placeholder),
                                                 );
@@ -639,7 +650,7 @@ impl AbdmApp {
                                 submit_action = Some(AddAction::DownloadLater);
                             }
                         }
-                        if ui.button(s.add_dialog.cancel).clicked() {
+                        if secondary_button(ui, s.add_dialog.cancel, p).clicked() {
                             cancel_clicked = true;
                         }
                     });

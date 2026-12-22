@@ -1,6 +1,6 @@
 use egui::{RichText, Stroke};
 
-use super::widgets::sidebar_item;
+use super::widgets::{mini_button, sidebar_item};
 use super::AbdmApp;
 use crate::view_model::{RowSummary, SidebarFilter};
 
@@ -28,7 +28,15 @@ impl AbdmApp {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.label(RichText::new(s.sidebar.section_downloads).small().color(p.muted));
+                    let heading = |ui: &mut egui::Ui, label: &str| {
+                        ui.label(
+                            RichText::new(label.to_uppercase())
+                                .strong()
+                                .small()
+                                .color(p.muted),
+                        );
+                    };
+                    heading(ui, s.sidebar.section_downloads);
                     ui.add_space(4.0);
                     sidebar_item(
                         ui,
@@ -68,12 +76,15 @@ impl AbdmApp {
 
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(s.sidebar.section_queues).small().color(p.muted));
+                        heading(ui, s.sidebar.section_queues);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button(s.sidebar.new_item)
-                                .on_hover_text(s.sidebar.manage_queue_tooltip)
-                                .clicked()
+                            if mini_button(
+                                ui,
+                                s.sidebar.new_item,
+                                s.sidebar.manage_queue_tooltip,
+                                p,
+                            )
+                            .clicked()
                             {
                                 self.open_queue_dialog(None);
                             }
@@ -118,16 +129,15 @@ impl AbdmApp {
 
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(s.sidebar.section_categories)
-                                .small()
-                                .color(p.muted),
-                        );
+                        heading(ui, s.sidebar.section_categories);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button(s.sidebar.new_item)
-                                .on_hover_text(s.sidebar.new_category_tooltip)
-                                .clicked()
+                            if mini_button(
+                                ui,
+                                s.sidebar.new_item,
+                                s.sidebar.new_category_tooltip,
+                                p,
+                            )
+                            .clicked()
                             {
                                 self.open_category_dialog(None);
                             }
@@ -150,7 +160,10 @@ impl AbdmApp {
                                 self.open_category_dialog(Some(c.id));
                                 ui.close_menu();
                             }
-                            if ui.button(s.sidebar.delete_category).clicked() {
+                            if ui
+                                .button(RichText::new(s.sidebar.delete_category).color(p.error))
+                                .clicked()
+                            {
                                 self.categories.write().retain(|x| x.id != c.id);
                                 self.item_categories.write().retain(|_, v| *v != c.id);
                                 if self.filter == SidebarFilter::Category(c.id) {

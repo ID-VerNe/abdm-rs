@@ -359,9 +359,10 @@ mod tests {
             assert_non_empty("fmt_bridge_pill_offline", &s.fmt_bridge_pill_offline());
             assert!(s.fmt_bridge_listening(15151).contains("15151"));
             assert!(s.fmt_sidebar_count("All", 7).contains('7'));
+            assert!(s.fmt_shortcut_hint("Add", "Ctrl+N").contains("Ctrl+N"));
             assert!(s.fmt_table_header_count("All", 5, 5).contains('5'));
             assert!(s.fmt_table_header_count("All", 2, 5).contains("2"));
-            assert!(s.fmt_status_bar_kv("Active", "2").contains('2'));
+            assert!(s.fmt_status_bar_label("Active").contains("Active"));
             assert!(s.fmt_speed_limit_badge(Some("512 KB")).contains("512 KB"));
             assert_non_empty("fmt_speed_limit_badge(None)", &s.fmt_speed_limit_badge(None));
             assert!(s.fmt_probe_result("12 MB", true).contains("12 MB"));

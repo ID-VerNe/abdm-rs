@@ -1,7 +1,10 @@
 use abdm_core::Category;
 use egui::{RichText, Vec2};
 
-use super::widgets::{folder_picker_row_labeled, form_error_label, primary_button};
+use super::widgets::{
+    dialog_screen_limit, folder_picker_row_labeled, form_error_label, modal_scrim,
+    primary_button, secondary_button,
+};
 use super::AbdmApp;
 
 pub(super) struct CategoryDialogState {
@@ -65,21 +68,28 @@ impl AbdmApp {
         } else {
             s.category.title_new
         };
+        let limit = dialog_screen_limit(ctx);
+        modal_scrim(ctx, p);
         egui::Window::new(title)
             .open(&mut keep_open)
             .collapsible(false)
-            .default_width(500.0)
+            .default_width(500.0_f32.min(limit.x))
+            .max_width(limit.x)
+            .max_height(limit.y)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                let content_w = ui.available_width();
+                let input_w = (content_w - 140.0).max(160.0);
+                let folder_w = (input_w - 84.0).max(120.0);
                 egui::Grid::new("cat_edit_grid")
                     .num_columns(2)
-                    .spacing([12.0, 8.0])
+                    .spacing([12.0, 10.0])
                     .show(ui, |ui| {
                         ui.label(s.category.name);
                         ui.add(
                             egui::TextEdit::singleline(&mut state.name)
                                 .hint_text(s.category.name_placeholder)
-                                .desired_width(290.0),
+                                .desired_width(input_w),
                         );
                         ui.end_row();
 
@@ -87,7 +97,7 @@ impl AbdmApp {
                         ui.vertical(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut state.extensions_csv)
-                                    .desired_width(290.0)
+                                    .desired_width(input_w)
                                     .hint_text(s.category.extensions_placeholder),
                             );
                             ui.label(
@@ -101,7 +111,7 @@ impl AbdmApp {
                         ui.label(s.category.url_patterns);
                         ui.add(
                             egui::TextEdit::singleline(&mut state.url_patterns_csv)
-                                .desired_width(290.0)
+                                .desired_width(input_w)
                                 .hint_text(s.category.url_patterns_placeholder),
                         );
                         ui.end_row();
@@ -113,8 +123,9 @@ impl AbdmApp {
                                 folder_picker_row_labeled(
                                     ui,
                                     &mut state.path,
-                                    210.0,
+                                    folder_w,
                                     s.common.browse,
+                                    p,
                                 );
                             });
                         });
@@ -137,7 +148,7 @@ impl AbdmApp {
                                 saved = true;
                             }
                         }
-                        if ui.button(s.category.cancel).clicked() {
+                        if secondary_button(ui, s.category.cancel, p).clicked() {
                             close_clicked = true;
                         }
                     });

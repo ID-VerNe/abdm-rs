@@ -21,7 +21,18 @@ impl Strings {
     }
 
     pub fn fmt_sidebar_count(&self, label: &str, count: usize) -> String {
-        format!("{label} ({count})")
+        match self.locale {
+            Locale::En => format!("{label} ({count})"),
+            Locale::ZhCn => format!("{label}（{count}）"),
+        }
+    }
+
+    /// Formats an action label with its keyboard shortcut hint, e.g. `Add URL (Ctrl+N)`.
+    pub fn fmt_shortcut_hint(&self, action: &str, keys: &str) -> String {
+        match self.locale {
+            Locale::En => format!("{action} ({keys})"),
+            Locale::ZhCn => format!("{action}（{keys}）"),
+        }
     }
 
     pub fn fmt_table_header_count(&self, view_title: &str, shown: usize, total: usize) -> String {
@@ -38,10 +49,11 @@ impl Strings {
         }
     }
 
-    pub fn fmt_status_bar_kv(&self, label: &str, value: &str) -> String {
+    /// Label part of a status-bar key/value pair, so the value can be rendered with tabular digits.
+    pub fn fmt_status_bar_label(&self, label: &str) -> String {
         match self.locale {
-            Locale::En => format!("{label}: {value}"),
-            Locale::ZhCn => format!("{label}：{value}"),
+            Locale::En => format!("{label}:"),
+            Locale::ZhCn => format!("{label}："),
         }
     }
 
@@ -122,7 +134,7 @@ impl Strings {
 
     pub fn fmt_update_downloading(&self, percent: u8) -> String {
         match self.locale {
-            Locale::En => format!("Downloading update... {percent}%"),
+            Locale::En => format!("Downloading update… {percent}%"),
             Locale::ZhCn => format!("正在下载更新… {percent}%"),
         }
     }

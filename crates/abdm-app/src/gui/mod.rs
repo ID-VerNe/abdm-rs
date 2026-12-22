@@ -97,6 +97,7 @@ pub struct AbdmApp {
     sort_col: SortColumn,
     sort_order: SortOrder,
     selected_id: Option<DownloadId>,
+    scroll_to_selected: bool,
     snapshot: MonitorSnapshot,
     open_progress_windows: HashSet<DownloadId>,
     pending_progress_opens: HashMap<DownloadId, std::time::Instant>,
@@ -240,6 +241,7 @@ impl AbdmApp {
             sort_col: SortColumn::DateAdded,
             sort_order: SortOrder::Desc,
             selected_id: None,
+            scroll_to_selected: false,
             snapshot: MonitorSnapshot::default(),
             open_progress_windows: HashSet::new(),
             pending_progress_opens: HashMap::new(),
@@ -427,7 +429,7 @@ impl eframe::App for AbdmApp {
             .and_then(|id| rows.iter().find(|r| r.id == id))
             .cloned();
 
-        self.handle_shortcuts(ctx, selected_row.as_ref());
+        self.handle_shortcuts(ctx, &rows, selected_row.as_ref());
 
         self.render_toolbar(ctx, selected_row.as_ref());
         self.render_status_bar(ctx, rows.len());

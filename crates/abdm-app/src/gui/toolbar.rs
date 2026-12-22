@@ -4,7 +4,10 @@ use egui::{RichText, Stroke};
 
 use super::download_table::DeleteConfirmState;
 use super::settings_dialog::SettingsTab;
-use super::widgets::{pill_button, primary_button, secondary_button};
+use super::widgets::{
+    danger_outline_button_enabled, icon_button, pill_button, primary_button, secondary_button,
+    secondary_button_enabled,
+};
 use super::{AbdmApp, ToastKind};
 use crate::i18n::LanguagePref;
 use crate::theme::ThemePreference;
@@ -35,7 +38,7 @@ impl AbdmApp {
                     ui.separator();
 
                     if primary_button(ui, s.toolbar.add_url, true, p)
-                        .on_hover_text("Ctrl+N")
+                        .on_hover_text(s.fmt_shortcut_hint(s.toolbar.add_url, "Ctrl+N"))
                         .clicked()
                     {
                         self.open_add_dialog_with_prefills(vec![]);
@@ -43,9 +46,8 @@ impl AbdmApp {
 
                     let can_resume = selected_row
                         .is_some_and(|r| !r.status.is_finished() && !r.status.is_active());
-                    if ui
-                        .add_enabled(can_resume, egui::Button::new(s.toolbar.resume))
-                        .on_hover_text("Space")
+                    if secondary_button_enabled(ui, s.toolbar.resume, can_resume, p)
+                        .on_hover_text(s.fmt_shortcut_hint(s.toolbar.resume, "Space"))
                         .clicked()
                     {
                         if let Some(id) = self.selected_id {
@@ -54,9 +56,8 @@ impl AbdmApp {
                     }
 
                     let can_pause = selected_row.is_some_and(|r| r.status.is_active());
-                    if ui
-                        .add_enabled(can_pause, egui::Button::new(s.toolbar.pause))
-                        .on_hover_text("Space")
+                    if secondary_button_enabled(ui, s.toolbar.pause, can_pause, p)
+                        .on_hover_text(s.fmt_shortcut_hint(s.toolbar.pause, "Space"))
                         .clicked()
                     {
                         if let Some(id) = self.selected_id {
@@ -65,9 +66,8 @@ impl AbdmApp {
                     }
 
                     let has_sel = selected_row.is_some();
-                    if ui
-                        .add_enabled(has_sel, egui::Button::new(s.toolbar.delete))
-                        .on_hover_text("Delete")
+                    if danger_outline_button_enabled(ui, s.toolbar.delete, has_sel, p)
+                        .on_hover_text(s.fmt_shortcut_hint(s.toolbar.delete, "Delete"))
                         .clicked()
                     {
                         if let Some(r) = selected_row {
@@ -133,7 +133,7 @@ impl AbdmApp {
                                 s.toolbar.bridge_tooltip_offline,
                             )
                         };
-                        if pill_button(ui, &pill_text, fg, bg, tip).clicked() {
+                        if pill_button(ui, &pill_text, fg, bg, tip, p).clicked() {
                             self.open_settings_at_tab(SettingsTab::Browser);
                         }
 
@@ -146,6 +146,7 @@ impl AbdmApp {
                             p.on_surface,
                             p.neutral_bg,
                             s.toolbar.lang_toggle_tooltip,
+                            p,
                         )
                         .clicked()
                         {
@@ -169,6 +170,7 @@ impl AbdmApp {
                             p.on_surface,
                             p.neutral_bg,
                             s.toolbar.theme_toggle_tooltip,
+                            p,
                         )
                         .clicked()
                         {
@@ -177,10 +179,7 @@ impl AbdmApp {
 
                         // Clear button when search is non-empty
                         if !self.search.is_empty()
-                            && ui
-                                .small_button("×")
-                                .on_hover_text(s.toolbar.clear_search)
-                                .clicked()
+                            && icon_button(ui, "×", s.toolbar.clear_search, p).clicked()
                         {
                             self.search.clear();
                         }

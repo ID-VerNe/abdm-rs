@@ -2,7 +2,10 @@ use abdm_core::{DayOfWeek, QueueModel};
 use chrono::NaiveTime;
 use egui::{RichText, Vec2};
 
-use super::widgets::{form_error_label, primary_button, secondary_button};
+use super::widgets::{
+    danger_outline_button, dialog_screen_limit, form_error_label, modal_scrim, primary_button,
+    secondary_button, section_heading,
+};
 use super::AbdmApp;
 use crate::i18n::Strings;
 
@@ -84,18 +87,26 @@ impl AbdmApp {
         let mut keep_open = true;
         let mut close_clicked = false;
 
+        let limit = dialog_screen_limit(ctx);
+        modal_scrim(ctx, p);
         egui::Window::new(s.queue.title)
             .open(&mut keep_open)
             .collapsible(false)
-            .default_width(540.0)
+            .default_width(540.0_f32.min(limit.x))
+            .max_width(limit.x)
+            .default_height(460.0_f32.min(limit.y))
+            .max_height(limit.y)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                let content_w = ui.available_width();
+                let input_w = (content_w - 130.0).max(160.0);
                 ui.horizontal(|ui| {
                     ui.label(s.queue.new_queue);
+                    let new_w = (ui.available_width() - 90.0).max(140.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut state.new_queue_name)
                             .hint_text(s.queue.new_queue_placeholder)
-                            .desired_width(220.0),
+                            .desired_width(new_w),
                     );
                     if secondary_button(ui, s.queue.create, p).clicked() {
                         let name = state.new_queue_name.trim().to_string();
@@ -132,15 +143,15 @@ impl AbdmApp {
 
                     let is_running = self.running_queues.contains(&state.selected_id);
                     if is_running {
-                        if ui.button(s.queue.stop).clicked() {
+                        if secondary_button(ui, s.queue.stop, p).clicked() {
                             self.running_queues.remove(&state.selected_id);
                         }
-                    } else if ui.button(s.queue.start).clicked() {
+                    } else if secondary_button(ui, s.queue.start, p).clicked() {
                         self.running_queues.insert(state.selected_id);
                     }
 
                     if qm.can_delete(state.selected_id) {
-                        if ui.button(s.queue.delete).clicked() {
+                        if danger_outline_button(ui, s.queue.delete, p).clicked() {
                             let _ = self.rt.block_on(qm.delete_queue(state.selected_id));
                             self.running_queues.remove(&state.selected_id);
                             if let Ok(main) = qm.get_main_queue() {
@@ -156,18 +167,21 @@ impl AbdmApp {
                 ui.add_space(6.0);
                 egui::Grid::new("q_edit_grid")
                     .num_columns(2)
-                    .spacing([12.0, 6.0])
+                    .spacing([12.0, 10.0])
                     .show(ui, |ui| {
                         ui.label(s.queue.name);
-                        ui.add(egui::TextEdit::singleline(&mut state.edit_name).desired_width(220.0));
+                        ui.add(egui::TextEdit::singleline(&mut state.edit_name).desired_width(input_w));
                         ui.end_row();
                         ui.label(s.queue.max_concurrent);
-                        ui.add(egui::DragValue::new(&mut state.edit_max_concurrent).range(1..=16));
+                        ui.add_sized(
+                            [90.0, 24.0],
+                            egui::DragValue::new(&mut state.edit_max_concurrent).range(1..=16),
+                        );
                         ui.end_row();
                     });
                 ui.checkbox(&mut state.edit_stop_on_empty, s.queue.stop_on_empty);
                 ui.add_space(6.0);
-                ui.label(RichText::new(s.queue.schedule_heading).strong());
+                section_heading(ui, s.queue.schedule_heading, p);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut state.edit_sched_start_enabled, s.queue.auto_start);
                     ui.add(
@@ -210,7 +224,7 @@ impl AbdmApp {
                         if primary_button(ui, s.queue.save, errs.is_empty(), p).clicked() {
                             self.save_queue_edits(&mut state);
                         }
-                        if ui.button(s.queue.close).clicked() {
+                        if secondary_button(ui, s.queue.close, p).clicked() {
                             close_clicked = true;
                         }
                     });

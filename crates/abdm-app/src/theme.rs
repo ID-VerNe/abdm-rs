@@ -133,7 +133,10 @@ pub struct ThemePalette {
     pub hover_bg: Color32,
     pub selected_bg: Color32,
     pub divider: Color32,
+    /// Decorative surface/card outline (subtle, non-interactive).
     pub border: Color32,
+    /// Interactive control boundary (>= 3:1 contrast against adjacent surfaces, WCAG 1.4.11).
+    pub control_border: Color32,
     pub focus_ring: Color32,
     // Semantic foregrounds (WCAG AA >= 4.5:1 on surfaces & matching *_bg)
     pub error: Color32,
@@ -169,6 +172,7 @@ impl ThemePalette {
                 selected_bg: Color32::from_rgb(0x1F, 0x36, 0x4A),
                 divider: Color32::from_rgb(0x2D, 0x32, 0x3E),
                 border: Color32::from_rgb(0x3E, 0x45, 0x56),
+                control_border: Color32::from_rgb(0x7A, 0x82, 0x96),
                 focus_ring: Color32::from_rgb(0x78, 0xC2, 0xF8),
                 error: Color32::from_rgb(0xFC, 0xA5, 0xA5),
                 on_error: Color32::WHITE,
@@ -198,6 +202,7 @@ impl ThemePalette {
                 selected_bg: Color32::from_rgb(0xDC, 0xEB, 0xFB),
                 divider: Color32::from_rgb(0xE2, 0xE8, 0xF0),
                 border: Color32::from_rgb(0xC6, 0xCF, 0xDC),
+                control_border: Color32::from_rgb(0x76, 0x82, 0x91),
                 focus_ring: Color32::from_rgb(0x1D, 0x6F, 0xA5),
                 error: Color32::from_rgb(0xB9, 0x1C, 0x1C),
                 on_error: Color32::WHITE,
@@ -227,6 +232,7 @@ impl ThemePalette {
                 selected_bg: Color32::from_rgb(0x1A, 0x31, 0x47),
                 divider: Color32::from_rgb(0x24, 0x28, 0x36),
                 border: Color32::from_rgb(0x36, 0x3C, 0x50),
+                control_border: Color32::from_rgb(0x7B, 0x83, 0xA0),
                 focus_ring: Color32::from_rgb(0x7C, 0xC4, 0xFA),
                 error: Color32::from_rgb(0xFD, 0xA4, 0xAF),
                 on_error: Color32::WHITE,
@@ -256,6 +262,7 @@ impl ThemePalette {
                 selected_bg: Color32::from_rgb(0x1D, 0x3E, 0x5C),
                 divider: Color32::from_rgb(0x25, 0x38, 0x4B),
                 border: Color32::from_rgb(0x36, 0x50, 0x69),
+                control_border: Color32::from_rgb(0x71, 0x90, 0xAE),
                 focus_ring: Color32::from_rgb(0x7A, 0xC6, 0xFA),
                 error: Color32::from_rgb(0xFC, 0xA5, 0xA5),
                 on_error: Color32::WHITE,
@@ -285,6 +292,21 @@ impl ThemePalette {
     pub fn danger_hover_fill(self) -> Color32 {
         Color32::from_rgb(0x99, 0x1B, 0x1B)
     }
+
+    /// Picks the higher-contrast foreground token (white or the theme's dark ink)
+    /// for text drawn on top of a saturated fill such as a progress bar segment.
+    pub fn readable_on(self, fill: Color32) -> Color32 {
+        let dark_ink = if self.is_light {
+            self.on_background
+        } else {
+            self.background
+        };
+        if contrast_ratio(self.on_primary, fill) >= contrast_ratio(dark_ink, fill) {
+            self.on_primary
+        } else {
+            dark_ink
+        }
+    }
 }
 
 /// Builds the egui [`Visuals`] for a palette.
@@ -297,6 +319,7 @@ fn visuals_for_palette(p: ThemePalette) -> Visuals {
 
     visuals.dark_mode = !p.is_light;
     visuals.override_text_color = None;
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     visuals.panel_fill = p.background;
     visuals.window_fill = p.surface_elevated;
     visuals.faint_bg_color = p.panel_alt;
@@ -359,7 +382,7 @@ fn visuals_for_palette(p: ThemePalette) -> Visuals {
 
     visuals.widgets.inactive.bg_fill = p.surface;
     visuals.widgets.inactive.weak_bg_fill = p.surface;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.control_border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
@@ -630,12 +653,65 @@ mod tests {
     }
 
     #[test]
+    fn all_themes_meet_control_boundary_non_text_contrast() {
+        const WCAG_NON_TEXT: f32 = 3.0;
+        for kind in AppThemeKind::ALL {
+            let p = ThemePalette::for_kind(kind);
+            let adjacent = [
+                ("background", p.background),
+                ("panel_alt", p.panel_alt),
+                ("surface", p.surface),
+                ("surface_elevated", p.surface_elevated),
+                ("hover_bg", p.hover_bg),
+            ];
+            for (name, bg) in adjacent {
+                let ratio = contrast_ratio(p.control_border, bg);
+                assert!(
+                    ratio >= WCAG_NON_TEXT,
+                    "Theme {:?} control_border/{name} failed WCAG 1.4.11: {ratio:.2}:1 < {WCAG_NON_TEXT}:1",
+                    kind
+                );
+            }
+            assert_ne!(p.primary_hover, p.primary, "Theme {:?} needs a distinct primary hover fill", kind);
+            assert_ne!(p.control_border, p.border, "Theme {:?} keeps decorative border subtle", kind);
+        }
+    }
+
+    #[test]
+    fn readable_on_picks_aa_text_for_semantic_fills() {
+        for kind in AppThemeKind::ALL {
+            let p = ThemePalette::for_kind(kind);
+            for (name, fill) in [
+                ("primary", p.primary),
+                ("info", p.info),
+                ("success", p.success),
+                ("warning", p.warning),
+                ("error", p.error),
+                ("muted", p.muted),
+            ] {
+                let fg = p.readable_on(fill);
+                let ratio = contrast_ratio(fg, fill);
+                assert!(
+                    ratio >= WCAG_AA_TEXT,
+                    "Theme {:?} readable_on({name}) failed: {ratio:.2}:1",
+                    kind
+                );
+            }
+        }
+    }
+
+    #[test]
     fn apply_theme_sets_scale_and_comfortable_targets() {
         let ctx = egui::Context::default();
         for kind in AppThemeKind::ALL {
             let p = apply_theme(&ctx, kind);
             let style = ctx.style();
             assert_eq!(style.visuals.dark_mode, !p.is_light);
+            assert_eq!(
+                style.visuals.interact_cursor,
+                Some(egui::CursorIcon::PointingHand)
+            );
+            assert_eq!(style.visuals.widgets.inactive.bg_stroke.color, p.control_border);
             assert!(style.spacing.interact_size.y >= 28.0);
             assert!(style.spacing.scroll.floating);
             assert_eq!(style.text_styles[&TextStyle::Heading].size, 18.0);

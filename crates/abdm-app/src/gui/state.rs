@@ -164,7 +164,12 @@ impl AbdmApp {
         }
     }
 
-    pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, selected_row: Option<&RowSummary>) {
+    pub(super) fn handle_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        rows: &[RowSummary],
+        selected_row: Option<&RowSummary>,
+    ) {
         let ctrl_n = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N));
         let ctrl_f = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -205,6 +210,24 @@ impl AbdmApp {
 
         let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
         let del = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+        let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        let down = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+
+        if (up || down) && !rows.is_empty() {
+            let cur = self
+                .selected_id
+                .and_then(|id| rows.iter().position(|r| r.id == id));
+            let next = match (cur, up) {
+                (Some(i), true) => i.saturating_sub(1),
+                (None, true) => 0,
+                (Some(i), false) => (i + 1).min(rows.len() - 1),
+                (None, false) => 0,
+            };
+            self.selected_id = Some(rows[next].id);
+            self.scroll_to_selected = true;
+            ctx.request_repaint();
+            return;
+        }
 
         if space {
             if let Some(row) = selected_row {
@@ -227,9 +250,13 @@ impl AbdmApp {
     pub(super) fn execute_row_action(&mut self, ctx: &egui::Context, action: RowAction) {
         let s = self.strings;
         match action {
-            RowAction::Select(id) => self.selected_id = Some(id),
+            RowAction::Select(id) => {
+                self.selected_id = Some(id);
+                self.scroll_to_selected = true;
+            }
             RowAction::OpenProgress(id) => {
                 self.selected_id = Some(id);
+                self.scroll_to_selected = true;
                 self.open_progress_windows.insert(id);
             }
             RowAction::Resume(id) => self.spawn_resume(id),

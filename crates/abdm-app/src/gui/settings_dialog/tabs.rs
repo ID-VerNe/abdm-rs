@@ -4,7 +4,8 @@ use egui::RichText;
 
 use super::{SettingsDraft, DEEPLINK_SCHEME, STARTUP_APP_NAME};
 use crate::gui::widgets::{
-    folder_picker_row_labeled, form_error_label, inline_banner, section_heading, status_badge,
+    danger_outline_button, folder_picker_row_labeled, form_error_label, inline_banner,
+    secondary_button, section_heading, status_badge,
 };
 use crate::i18n::{LanguagePref, Strings};
 use crate::native_host::{
@@ -79,6 +80,7 @@ pub(super) fn render_general_tab(
                     &mut draft.settings.default_download_folder,
                     310.0,
                     s.common.browse,
+                    p,
                 );
                 ui.label(
                     RichText::new(s.settings.default_folder_hint)
@@ -163,13 +165,17 @@ pub(super) fn render_download_tab(
         .spacing([12.0, 10.0])
         .show(ui, |ui| {
             ui.label(s.settings.max_concurrent);
-            ui.add(
+            ui.add_sized(
+                [90.0, 24.0],
                 egui::DragValue::new(&mut draft.settings.max_concurrent_downloads).range(1..=32),
             );
             ui.end_row();
 
             ui.label(s.settings.default_threads);
-            ui.add(egui::DragValue::new(&mut draft.settings.thread_count).range(1..=32));
+            ui.add_sized(
+                [90.0, 24.0],
+                egui::DragValue::new(&mut draft.settings.thread_count).range(1..=32),
+            );
             ui.end_row();
         });
     ui.add_space(10.0);
@@ -219,7 +225,7 @@ pub(super) fn render_network_tab(
 ) {
     egui::Grid::new("set_net_grid")
         .num_columns(2)
-        .spacing([12.0, 8.0])
+        .spacing([12.0, 10.0])
         .show(ui, |ui| {
             ui.label(s.settings.proxy_strategy);
             let mode = &mut draft.proxy.proxy_mode;
@@ -274,17 +280,26 @@ pub(super) fn render_network_tab(
                         SpeedLimitMode::Disabled
                     };
                 }
-                ui.add(egui::DragValue::new(&mut draft.speed_limit_kbps).range(0..=1_000_000));
+                ui.add_sized(
+                    [90.0, 24.0],
+                    egui::DragValue::new(&mut draft.speed_limit_kbps).range(0..=1_000_000),
+                );
                 ui.label(s.settings.speed_limit_unit);
             });
             ui.end_row();
 
             ui.label(s.settings.max_retries);
-            ui.add(egui::DragValue::new(&mut draft.settings.max_download_retry_count).range(0..=50));
+            ui.add_sized(
+                [90.0, 24.0],
+                egui::DragValue::new(&mut draft.settings.max_download_retry_count).range(0..=50),
+            );
             ui.end_row();
 
             ui.label(s.settings.timeout_secs);
-            ui.add(egui::DragValue::new(&mut draft.settings.request_timeout_secs).range(5..=600));
+            ui.add_sized(
+                [90.0, 24.0],
+                egui::DragValue::new(&mut draft.settings.request_timeout_secs).range(5..=600),
+            );
             ui.end_row();
 
             ui.label(s.settings.user_agent);
@@ -332,10 +347,13 @@ pub(super) fn render_browser_tab(
     ui.add_space(4.0);
     egui::Grid::new("set_br_grid")
         .num_columns(2)
-        .spacing([12.0, 6.0])
+        .spacing([12.0, 10.0])
         .show(ui, |ui| {
             ui.label(s.settings.browser_http_port);
-            ui.add(egui::DragValue::new(&mut draft.settings.api_port).range(1024..=65535));
+            ui.add_sized(
+                [90.0, 24.0],
+                egui::DragValue::new(&mut draft.settings.api_port).range(1024..=65535),
+            );
             ui.end_row();
 
             ui.label(s.settings.browser_api_auth);
@@ -376,7 +394,7 @@ pub(super) fn render_browser_tab(
             ),
         ];
         for (btn_lbl, browsers, msg_lbl) in targets {
-            if ui.button(btn_lbl).clicked() {
+            if secondary_button(ui, btn_lbl, p).clicked() {
                 draft.feedback = Some(match install_native_messaging(browsers, ext_id) {
                     Ok(_) => (true, s.fmt_native_host_installed(msg_lbl)),
                     Err(e) => (false, s.fmt_native_host_failed(&e.to_string())),
@@ -384,7 +402,7 @@ pub(super) fn render_browser_tab(
                 draft.manifest_statuses = query_all_manifest_statuses().unwrap_or_default();
             }
         }
-        if ui.button(s.settings.browser_uninstall_all).clicked() {
+        if danger_outline_button(ui, s.settings.browser_uninstall_all, p).clicked() {
             draft.feedback = Some(match uninstall_native_messaging(Browser::ALL.to_vec()) {
                 Ok(()) => (true, s.settings.browser_uninstalled_ok.to_string()),
                 Err(e) => (false, s.fmt_native_host_failed(&e.to_string())),
@@ -435,7 +453,7 @@ pub(super) fn render_windows_tab(
             p,
         );
         if draft.auto_start_registered {
-            if ui.button(s.common.disable).clicked() {
+            if danger_outline_button(ui, s.common.disable, p).clicked() {
                 draft.feedback = Some(match abdm_win::startup::unregister(STARTUP_APP_NAME) {
                     Ok(_) => {
                         draft.auto_start_registered = false;
@@ -445,7 +463,7 @@ pub(super) fn render_windows_tab(
                     Err(e) => (false, e.to_string()),
                 });
             }
-        } else if ui.button(s.common.enable).clicked() {
+        } else if secondary_button(ui, s.common.enable, p).clicked() {
             if let Ok(exe) = std::env::current_exe() {
                 draft.feedback = Some(
                     match abdm_win::startup::register(STARTUP_APP_NAME, &exe, &["--background"]) {
@@ -473,7 +491,7 @@ pub(super) fn render_windows_tab(
             p,
         );
         if draft.deeplink_registered {
-            if ui.button(s.common.unregister).clicked() {
+            if danger_outline_button(ui, s.common.unregister, p).clicked() {
                 draft.feedback = Some(match abdm_win::deeplink::unregister(DEEPLINK_SCHEME) {
                     Ok(_) => {
                         draft.deeplink_registered = false;
@@ -482,7 +500,7 @@ pub(super) fn render_windows_tab(
                     Err(e) => (false, e.to_string()),
                 });
             }
-        } else if ui.button(s.common.register).clicked() {
+        } else if secondary_button(ui, s.common.register, p).clicked() {
             if let Ok(exe) = std::env::current_exe() {
                 draft.feedback = Some(
                     match abdm_win::deeplink::register(DEEPLINK_SCHEME, s.common.app_title, &exe) {

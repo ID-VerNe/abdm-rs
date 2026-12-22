@@ -8,7 +8,8 @@ use abdm_core::{AppSettings, ProxyData, ProxyMode, ProxyStorage};
 use egui::{RichText, Vec2};
 
 use super::widgets::{
-    build_http_config, inline_banner, primary_button, secondary_button, secondary_button_enabled,
+    build_http_config, dialog_screen_limit, inline_banner, modal_scrim, primary_button,
+    secondary_button, secondary_button_enabled, tab_button,
 };
 use super::{AbdmApp, ToastKind};
 use crate::i18n::{LanguagePref, Strings};
@@ -104,24 +105,34 @@ impl AbdmApp {
         let update_status = self.update_status_text(&update_state);
         let update_busy = update_state.is_busy();
 
+        let limit = dialog_screen_limit(ctx);
+        let dialog_w = 700.0_f32.min(limit.x);
+        let dialog_h = 560.0_f32.min(limit.y);
+        modal_scrim(ctx, p);
+
         egui::Window::new(s.settings.title)
             .open(&mut keep_open)
             .collapsible(false)
             .resizable(true)
-            .default_width(700.0)
-            .default_height(560.0)
+            .default_width(dialog_w)
+            .default_height(dialog_h)
+            .max_width(limit.x)
+            .max_height(limit.y)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut draft.tab, SettingsTab::General, s.settings.tab_general);
-                    ui.selectable_value(
-                        &mut draft.tab,
-                        SettingsTab::Download,
-                        s.settings.tab_download,
-                    );
-                    ui.selectable_value(&mut draft.tab, SettingsTab::Network, s.settings.tab_network);
-                    ui.selectable_value(&mut draft.tab, SettingsTab::Browser, s.settings.tab_browser);
-                    ui.selectable_value(&mut draft.tab, SettingsTab::Windows, s.settings.tab_windows);
+                    let tabs = [
+                        (SettingsTab::General, s.settings.tab_general),
+                        (SettingsTab::Download, s.settings.tab_download),
+                        (SettingsTab::Network, s.settings.tab_network),
+                        (SettingsTab::Browser, s.settings.tab_browser),
+                        (SettingsTab::Windows, s.settings.tab_windows),
+                    ];
+                    for (tab, label) in tabs {
+                        if tab_button(ui, label, draft.tab == tab, p).clicked() {
+                            draft.tab = tab;
+                        }
+                    }
                 });
                 ui.separator();
 
@@ -136,8 +147,9 @@ impl AbdmApp {
                     ui.add_space(4.0);
                 }
 
+                let scroll_max_h = (dialog_h - 140.0).max(140.0);
                 egui::ScrollArea::vertical()
-                    .max_height(420.0)
+                    .max_height(scroll_max_h)
                     .show(ui, |ui| match draft.tab {
                         SettingsTab::General => tabs::render_general_tab(
                             ui,

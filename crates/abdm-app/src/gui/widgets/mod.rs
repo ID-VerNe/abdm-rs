@@ -1,4 +1,7 @@
+mod buttons;
+
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use abdm_core::{AppSettings, DownloadId, DownloadJobStatus, PartDownloadStatus, ProxyData};
@@ -7,6 +10,9 @@ use egui::{Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense,
 
 use crate::theme::ThemePalette;
 use crate::view_model::{RowStatusKind, SidebarFilter};
+
+pub use buttons::*;
+use buttons::paint_focus_ring;
 
 pub enum RowAction {
     Select(DownloadId),
@@ -20,114 +26,6 @@ pub enum RowAction {
     AskDelete(DownloadId, String, bool),
 }
 
-/// Shared primary accent button (Start Now, Save, + Add URL, etc.).
-pub fn primary_button(
-    ui: &mut egui::Ui,
-    text: &str,
-    enabled: bool,
-    p: ThemePalette,
-) -> egui::Response {
-    let (fill, fg) = if enabled {
-        (p.primary, p.on_primary)
-    } else {
-        (p.neutral_bg, p.muted)
-    };
-    let btn = egui::Button::new(RichText::new(text).strong().color(fg))
-        .fill(fill)
-        .stroke(if enabled {
-            Stroke::NONE
-        } else {
-            Stroke::new(1.0_f32, p.border)
-        })
-        .min_size(Vec2::new(0.0, 28.0))
-        .corner_radius(CornerRadius::same(6));
-    let resp = ui.add_enabled(enabled, btn);
-    if enabled && resp.hovered() {
-        ui.painter().rect_stroke(
-            resp.rect,
-            CornerRadius::same(6),
-            Stroke::new(1.5_f32, p.primary_variant),
-            egui::StrokeKind::Inside,
-        );
-    }
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
-    resp
-}
-
-/// Shared secondary outlined button (Cancel, Reset, Back, etc.).
-pub fn secondary_button(ui: &mut egui::Ui, text: &str, p: ThemePalette) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(text).color(p.on_surface))
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .min_size(Vec2::new(0.0, 28.0))
-        .corner_radius(CornerRadius::same(6));
-    let resp = ui.add(btn);
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
-    resp
-}
-
-/// Secondary outlined button with explicit enabled state (Apply, etc.).
-pub fn secondary_button_enabled(
-    ui: &mut egui::Ui,
-    text: &str,
-    enabled: bool,
-    p: ThemePalette,
-) -> egui::Response {
-    let fg = if enabled { p.on_surface } else { p.muted };
-    let btn = egui::Button::new(RichText::new(text).color(fg))
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .min_size(Vec2::new(0.0, 28.0))
-        .corner_radius(CornerRadius::same(6));
-    let resp = ui.add_enabled(enabled, btn);
-    if enabled {
-        paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
-    }
-    resp
-}
-
-/// Shared destructive button (Delete confirmation).
-pub fn danger_button(ui: &mut egui::Ui, text: &str, p: ThemePalette) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(text).strong().color(p.on_error))
-        .fill(p.danger_fill())
-        .stroke(Stroke::NONE)
-        .min_size(Vec2::new(0.0, 28.0))
-        .corner_radius(CornerRadius::same(6));
-    let resp = ui.add(btn);
-    if resp.hovered() {
-        ui.painter().rect_stroke(
-            resp.rect,
-            CornerRadius::same(6),
-            Stroke::new(1.5_f32, p.danger_hover_fill()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
-    resp
-}
-
-/// Rounded pill toggle button for compact toolbar controls (Bridge status, Theme, Language).
-pub fn pill_button(
-    ui: &mut egui::Ui,
-    label: &str,
-    fg: Color32,
-    bg: Color32,
-    tooltip: &str,
-) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(label).small().strong().color(fg))
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.35)))
-        .min_size(Vec2::new(0.0, 26.0))
-        .corner_radius(CornerRadius::same(13));
-    let resp = ui.add(btn);
-    paint_focus_ring(ui, &resp, CornerRadius::same(13), theme_from_ui(ui));
-    if !tooltip.is_empty() {
-        resp.on_hover_text(tooltip)
-    } else {
-        resp
-    }
-}
-
 /// Elevated card/section container frame with subtle border and comfortable padding.
 pub fn card_frame(p: ThemePalette) -> egui::Frame {
     egui::Frame::NONE
@@ -138,8 +36,14 @@ pub fn card_frame(p: ThemePalette) -> egui::Frame {
 }
 
 /// Crisp section heading with a subtle bottom hairline divider.
+/// English headings are rendered uppercase for a consistent hierarchy.
 pub fn section_heading(ui: &mut egui::Ui, title: &str, p: ThemePalette) {
-    ui.label(RichText::new(title).strong().small().color(p.muted));
+    ui.label(
+        RichText::new(title.to_uppercase())
+            .strong()
+            .small()
+            .color(p.muted),
+    );
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::ZERO, p.divider);
@@ -241,13 +145,7 @@ pub fn progress_bar(
             // contrasting text inside the filled segment so mid-bar splits stay readable.
             ui.painter()
                 .text(rect.center(), Align2::CENTER_CENTER, text, font.clone(), p.on_surface);
-            let on_fill = if crate::theme::contrast_ratio(Color32::WHITE, color)
-                >= crate::theme::contrast_ratio(Color32::from_rgb(0x18, 0x20, 0x2C), color)
-            {
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(0x18, 0x20, 0x2C)
-            };
+            let on_fill = p.readable_on(color);
             ui.painter().with_clip_rect(fill_rect).text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -274,6 +172,7 @@ pub fn folder_picker_row_labeled(
     path: &mut String,
     text_width: f32,
     button_label: &str,
+    p: ThemePalette,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -283,7 +182,7 @@ pub fn folder_picker_row_labeled(
         {
             changed = true;
         }
-        if secondary_button(ui, button_label, theme_from_ui(ui)).clicked() {
+        if secondary_button(ui, button_label, p).clicked() {
             let mut dialog = rfd::FileDialog::new();
             let current = Path::new(path.as_str());
             if current.is_dir() {
@@ -336,6 +235,42 @@ pub fn status_pill(ui: &mut egui::Ui, label: &str, kind: RowStatusKind, p: Theme
         });
 }
 
+/// Layouts `text` on a single line, truncating with an ellipsis when it exceeds `max_width`.
+/// Returns the laid-out galley and whether truncation occurred.
+pub fn fit_text_with_ellipsis(
+    ui: &egui::Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> (Arc<egui::Galley>, bool) {
+    let full = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
+    if full.size().x <= max_width {
+        return (full, false);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        let measured = ui
+            .fonts(|f| f.layout_no_wrap(candidate, font.clone(), color))
+            .size()
+            .x;
+        if measured <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut truncated: String = chars[..lo].iter().collect();
+    truncated.push('…');
+    let galley = ui.fonts(|f| f.layout_no_wrap(truncated, font, color));
+    (galley, true)
+}
+
 /// Shared selectable item for the left sidebar with a clear "you are here" left accent bar.
 pub fn sidebar_item(
     ui: &mut egui::Ui,
@@ -373,21 +308,30 @@ pub fn sidebar_item(
     } else {
         p.on_background
     };
-    let font_size = if selected { 13.5 } else { 13.0 };
-    ui.painter().text(
-        egui::pos2(rect.left() + 12.0, rect.center().y),
-        Align2::LEFT_CENTER,
+    let max_text_w = (rect.width() - 22.0).max(24.0);
+    let (galley, truncated) = fit_text_with_ellipsis(
+        ui,
         label,
-        FontId::proportional(font_size),
+        FontId::proportional(13.5),
         text_color,
+        max_text_w,
     );
+    let text_pos = egui::pos2(
+        rect.left() + 12.0,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, text_color);
 
     paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
 
     if resp.clicked() {
         *active = target;
     }
-    resp
+    if truncated {
+        resp.on_hover_text(label)
+    } else {
+        resp
+    }
 }
 
 /// Renders segmented per-connection download progress matching Kotlin `RenderParts`.
@@ -552,29 +496,32 @@ fn status_glyph(kind: RowStatusKind) -> &'static str {
     }
 }
 
-fn paint_focus_ring(
-    ui: &egui::Ui,
-    resp: &egui::Response,
-    radius: CornerRadius,
-    p: ThemePalette,
-) {
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            resp.rect.expand(1.5),
-            radius,
-            Stroke::new(2.0_f32, p.focus_ring),
-            egui::StrokeKind::Outside,
-        );
-    }
+/// Maximum centered-dialog footprint for a screen rectangle (keeps dialogs inside the viewport).
+pub fn dialog_screen_limit_for(screen: Rect) -> Vec2 {
+    Vec2::new(
+        (screen.width() - 32.0).max(360.0),
+        (screen.height() - 24.0).max(260.0),
+    )
 }
 
-fn theme_from_ui(ui: &egui::Ui) -> ThemePalette {
-    let kind = if ui.visuals().dark_mode {
-        crate::theme::AppThemeKind::Dark
-    } else {
-        crate::theme::AppThemeKind::Light
-    };
-    ThemePalette::for_kind(kind)
+/// Maximum centered-dialog footprint for the current viewport.
+pub fn dialog_screen_limit(ctx: &egui::Context) -> Vec2 {
+    dialog_screen_limit_for(ctx.screen_rect())
+}
+
+/// Dims and blocks pointer input behind centered dialogs.
+pub fn modal_scrim(ctx: &egui::Context, p: ThemePalette) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("abdm_modal_scrim"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+            let alpha = if p.is_light { 48 } else { 110 };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(alpha));
+        });
 }
 
 pub fn build_http_config(settings: &AppSettings, proxy: &ProxyData) -> HttpClientConfig {
@@ -587,5 +534,51 @@ pub fn build_http_config(settings: &AppSettings, proxy: &ProxyData) -> HttpClien
         enable_cookies: true,
         max_redirects: 10,
         danger_accept_invalid_certs: settings.ignore_ssl_certificates,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_limit_clamps_desired_window_into_small_screens() {
+        let small = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(820.0, 500.0));
+        let limit = dialog_screen_limit_for(small);
+        assert_eq!(limit, Vec2::new(788.0, 476.0));
+        assert!(limit.x < 820.0 && limit.y < 500.0);
+
+        let tiny = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 120.0));
+        let floor = dialog_screen_limit_for(tiny);
+        assert_eq!(floor, Vec2::new(360.0, 260.0));
+    }
+
+    #[test]
+    fn long_sidebar_labels_truncate_with_ellipsis_inside_available_width() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (galley, truncated) = fit_text_with_ellipsis(
+                    ui,
+                    "a-very-long-queue-name-that-would-overflow-the-sidebar",
+                    FontId::proportional(13.5),
+                    Color32::BLACK,
+                    90.0,
+                );
+                assert!(truncated);
+                assert!(galley.size().x <= 90.0, "width={}", galley.size().x);
+                assert!(galley.text().ends_with('…'));
+
+                let (short, truncated_short) = fit_text_with_ellipsis(
+                    ui,
+                    "All (3)",
+                    FontId::proportional(13.5),
+                    Color32::BLACK,
+                    90.0,
+                );
+                assert!(!truncated_short);
+                assert_eq!(short.text(), "All (3)");
+            });
+        });
     }
 }

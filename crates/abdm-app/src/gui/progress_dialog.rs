@@ -352,7 +352,7 @@ fn render_active_progress_body(
             actions.push(RowAction::OpenFolder(PathBuf::from(&a.save_location)));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(s.progress.close).clicked() {
+            if secondary_button(ui, s.progress.close, p).clicked() {
                 close_clicked = true;
             }
         });
@@ -393,7 +393,7 @@ fn render_completed_progress_body(
             actions.push(RowAction::OpenFolder(PathBuf::from(&c.save_location)));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(s.progress.close).clicked() {
+            if secondary_button(ui, s.progress.close, p).clicked() {
                 close_clicked = true;
             }
         });

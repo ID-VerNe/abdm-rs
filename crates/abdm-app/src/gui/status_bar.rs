@@ -3,6 +3,7 @@ use std::time::Duration;
 use abdm_core::SpeedLimitMode;
 use egui::{RichText, Stroke};
 
+use super::widgets::status_chip_button;
 use super::{AbdmApp, ToastKind};
 use crate::view_model::{format_bytes, format_speed};
 
@@ -21,37 +22,35 @@ impl AbdmApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new(
-                            s.fmt_status_bar_kv(
-                                s.status_bar.speed,
-                                &format_speed(self.snapshot.total_speed),
-                            ),
-                        )
-                        .small()
-                        .color(p.on_surface),
+                    let stat = |ui: &mut egui::Ui, label: &str, value: &str, value_color: egui::Color32| {
+                        ui.label(RichText::new(s.fmt_status_bar_label(label)).small().color(p.muted));
+                        ui.label(
+                            RichText::new(value)
+                                .small()
+                                .monospace()
+                                .color(value_color),
+                        );
+                    };
+
+                    stat(
+                        ui,
+                        s.status_bar.speed,
+                        &format_speed(self.snapshot.total_speed),
+                        p.on_surface,
                     );
                     ui.separator();
-                    ui.label(
-                        RichText::new(s.fmt_status_bar_kv(
-                            s.status_bar.active,
-                            &self.snapshot.active_count.to_string(),
-                        ))
-                        .small()
-                        .color(if self.snapshot.active_count > 0 {
+                    stat(
+                        ui,
+                        s.status_bar.active,
+                        &self.snapshot.active_count.to_string(),
+                        if self.snapshot.active_count > 0 {
                             p.success
                         } else {
                             p.muted
-                        }),
+                        },
                     );
                     ui.separator();
-                    ui.label(
-                        RichText::new(
-                            s.fmt_status_bar_kv(s.status_bar.items, &total_items.to_string()),
-                        )
-                        .small()
-                        .color(p.muted),
-                    );
+                    stat(ui, s.status_bar.items, &total_items.to_string(), p.muted);
 
                     if let Some((kind, msg, at)) = &self.toast {
                         if at.elapsed() < Duration::from_secs(4) {
@@ -69,9 +68,7 @@ impl AbdmApp {
                         let limited = self.settings.use_speed_limit != SpeedLimitMode::Disabled;
                         let rate_str = limited.then(|| format_bytes(self.settings.speed_limit));
                         let label = s.fmt_speed_limit_badge(rate_str.as_deref());
-                        if ui
-                            .selectable_label(limited, RichText::new(label).small())
-                            .on_hover_text(s.status_bar.limit_tooltip)
+                        if status_chip_button(ui, &label, limited, s.status_bar.limit_tooltip, p)
                             .clicked()
                         {
                             self.settings.use_speed_limit = if limited {
