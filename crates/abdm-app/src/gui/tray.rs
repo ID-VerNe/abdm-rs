@@ -44,6 +44,21 @@ pub(super) fn create_tray_icon(
 }
 
 impl AbdmApp {
+    /// Creates the tray icon once the main window handle is known, then keeps
+    /// adopting the main window's icon (eframe assigns it after window creation).
+    pub(super) fn ensure_tray_icon(&mut self, ctx: &egui::Context) {
+        let Some(hwnd) = self.root_hwnd else {
+            return;
+        };
+        if !self.tray_init_attempted {
+            self.tray_init_attempted = true;
+            self.tray_icon = create_tray_icon(ctx, self.strings, Arc::clone(&self.tray_commands));
+        }
+        if let Some(tray) = &mut self.tray_icon {
+            tray.set_icon_from_window(hwnd);
+        }
+    }
+
     /// Handles commands produced by clicks on the tray icon / its menu.
     pub(super) fn handle_tray_commands(&mut self, ctx: &egui::Context) {
         let commands: Vec<TrayCommand> = std::mem::take(&mut *self.tray_commands.lock());

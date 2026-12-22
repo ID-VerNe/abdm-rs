@@ -50,6 +50,8 @@ use settings_dialog::{SettingsDraft, SettingsTab};
 use widgets::build_http_config;
 
 const MUTEX_NAME: &str = "ABDM-rs-SingleInstance";
+const DEFAULT_WINDOW_SIZE: [f32; 2] = [1160.0, 700.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [820.0, 500.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToastKind {
@@ -117,6 +119,7 @@ pub struct AbdmApp {
     port_override: Option<u16>,
     shutdown_done: bool,
     tray_icon: Option<TrayIcon>,
+    tray_init_attempted: bool,
     tray_commands: Arc<Mutex<Vec<TrayCommand>>>,
     tray_hidden: bool,
     pending_hide_to_tray: bool,
@@ -222,7 +225,6 @@ impl AbdmApp {
         let strings = locale.strings();
 
         let tray_commands: Arc<Mutex<Vec<TrayCommand>>> = Arc::new(Mutex::new(Vec::new()));
-        let tray_icon = tray::create_tray_icon(&cc.egui_ctx, strings, Arc::clone(&tray_commands));
 
         let mut app = Self {
             rt,
@@ -273,7 +275,8 @@ impl AbdmApp {
             toast: None,
             port_override: opts.port_override,
             shutdown_done: false,
-            tray_icon,
+            tray_icon: None,
+            tray_init_attempted: false,
             tray_commands,
             tray_hidden: false,
             pending_hide_to_tray: false,
@@ -295,9 +298,7 @@ impl AbdmApp {
         if opts.minimized || opts.background {
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            if app.tray_icon.is_some() {
-                app.pending_hide_to_tray = true;
-            }
+            app.pending_hide_to_tray = true;
         }
         Ok(app)
     }
@@ -449,6 +450,7 @@ impl eframe::App for AbdmApp {
         if let Some(hwnd) = tray::root_window_hwnd(frame) {
             self.root_hwnd = Some(hwnd);
         }
+        self.ensure_tray_icon(ctx);
         self.handle_tray_commands(ctx);
         self.handle_close_request(ctx);
         self.sync_tray_state(ctx);
@@ -538,8 +540,26 @@ pub fn run_gui(opts: GuiLaunchOptions) -> anyhow::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ABDM-rs")
-            .with_inner_size([1160.0, 700.0])
-            .with_min_inner_size([820.0, 500.0]),
+            .with_inner_size(DEFAULT_WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE),
+        // Never persist the OS window geometry: while the app lives in the
+        // tray the window is minimized and reports a 0x0 inner size, which
+        // eframe used to save and then restore as a tiny 64x64 window.
+        persist_window: false,
+        // Ignore any stale "window" entry saved by older builds (eframe still
+        // loads it even when persist_window is off) and always start with a
+        // sane size and OS-chosen position.
+        window_builder: Some(Box::new(|mut builder| {
+            builder.position = None;
+            builder.inner_size = Some(egui::vec2(
+                DEFAULT_WINDOW_SIZE[0],
+                DEFAULT_WINDOW_SIZE[1],
+            ));
+            builder.min_inner_size = Some(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
+            builder.maximized = None;
+            builder.fullscreen = None;
+            builder
+        })),
         ..Default::default()
     };
     eframe::run_native(
