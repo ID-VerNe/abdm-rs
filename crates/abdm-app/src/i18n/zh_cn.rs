@@ -36,8 +36,6 @@ pub static ZH_CN: Strings = Strings {
         bridge_off: "桥接未启动",
         bridge_tooltip_online: "正在 127.0.0.1 本机监听（仅限本地扩展，不对局域网开放），点击打开设置",
         bridge_tooltip_offline: "本地浏览器桥接已停止，点击打开设置",
-        theme_toggle_tooltip: "切换浅色 / 深色主题",
-        lang_toggle_tooltip: "切换语言 (中文 / EN)",
     },
     sidebar: SidebarStrings {
         section_downloads: "下载",

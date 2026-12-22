@@ -60,8 +60,6 @@ pub struct ToolbarStrings {
     pub bridge_off: &'static str,
     pub bridge_tooltip_online: &'static str,
     pub bridge_tooltip_offline: &'static str,
-    pub theme_toggle_tooltip: &'static str,
-    pub lang_toggle_tooltip: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

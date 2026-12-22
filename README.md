@@ -63,6 +63,7 @@ See [`crates/abdm-bridge/README.md`](crates/abdm-bridge/README.md) for full prot
 
 - **Themes** (`crates/abdm-app/src/theme.rs`): `System`, `Dark`, `Light`, `Obsidian`, and `DeepOcean`. Text/surface, muted, `on_primary`, and semantic badge pairs are unit-tested for WCAG 2.1 contrast ratio `>= 4.5:1`.
 - **Localization** (`crates/abdm-app/src/i18n/`): English (`en`) and Simplified Chinese (`zh-CN`).
+- **Status bar chips**: the right side of the status bar pairs the browser bridge badge (`● 本地监听 :15151`, green when online / red when offline, click opens Browser Integration settings) directly left of the speed-limit chip; both use the same compact 20px chip geometry (`status_badge_button` / `status_chip_button`). Theme and language are switched from Settings → General (the former toolbar quick toggles were removed).
 - **Settings dialog**: `Apply` saves changes and keeps the dialog open; `Save` applies and closes; `Cancel` (or `Esc` / window close) discards the draft and closes.
 - **Clipboard pre-fill**: opening `Add URL` without an explicit prefill reads the Windows clipboard and fills the first HTTP(S) URL it contains.
 - **Delete default**: Settings → Download → "Delete local file by default" pre-checks "Also delete file from disk" for finished downloads.

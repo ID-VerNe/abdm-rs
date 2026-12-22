@@ -593,8 +593,8 @@ mod tests {
                         .height(),
                 ));
                 heights.push((
-                    "pill",
-                    pill_button(ui, "EN", p.on_surface, p.neutral_bg, "tip", p)
+                    "badge",
+                    status_badge_button(ui, "● Listening :15151", p.success, p.success_bg, "tip", p)
                         .rect
                         .height(),
                 ));
@@ -615,7 +615,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {name}: {heights:?}"))
         };
         assert_eq!(h("chip"), 20.0, "status chip fits the 24px status-bar inner height");
-        assert_eq!(h("pill"), 26.0);
+        assert_eq!(
+            h("badge"),
+            h("chip"),
+            "bridge badge matches the speed-limit chip geometry"
+        );
         assert_eq!(h("mini"), 22.0);
         assert_eq!(h("icon"), 24.0);
         assert_eq!(h("secondary"), 28.0);

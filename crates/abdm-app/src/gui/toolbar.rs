@@ -1,16 +1,11 @@
-use std::sync::atomic::Ordering;
-
 use egui::{RichText, Stroke};
 
 use super::download_table::DeleteConfirmState;
-use super::settings_dialog::SettingsTab;
 use super::widgets::{
-    danger_outline_button_enabled, icon_button, pill_button, primary_button, secondary_button,
+    danger_outline_button_enabled, icon_button, primary_button, secondary_button,
     secondary_button_enabled,
 };
 use super::{AbdmApp, ToastKind};
-use crate::i18n::LanguagePref;
-use crate::theme::ThemePreference;
 use crate::view_model::RowSummary;
 
 impl AbdmApp {
@@ -116,67 +111,6 @@ impl AbdmApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Browser Bridge pill: click jumps straight to Browser Integration settings
-                        let port = self.active_bridge_port.load(Ordering::Relaxed);
-                        let (fg, bg, pill_text, tip) = if port > 0 {
-                            (
-                                p.success,
-                                p.success_bg,
-                                s.fmt_bridge_pill_online(port),
-                                s.toolbar.bridge_tooltip_online,
-                            )
-                        } else {
-                            (
-                                p.error,
-                                p.error_bg,
-                                s.fmt_bridge_pill_offline(),
-                                s.toolbar.bridge_tooltip_offline,
-                            )
-                        };
-                        if pill_button(ui, &pill_text, fg, bg, tip, p).clicked() {
-                            self.open_settings_at_tab(SettingsTab::Browser);
-                        }
-
-                        // One-click Language switcher (EN / 中文)
-                        let next_locale = self.locale.toggled();
-                        let lang_btn_text = next_locale.short_label();
-                        if pill_button(
-                            ui,
-                            lang_btn_text,
-                            p.on_surface,
-                            p.neutral_bg,
-                            s.toolbar.lang_toggle_tooltip,
-                            p,
-                        )
-                        .clicked()
-                        {
-                            let pref = match next_locale {
-                                crate::i18n::Locale::En => LanguagePref::En,
-                                crate::i18n::Locale::ZhCn => LanguagePref::ZhCn,
-                            };
-                            self.apply_language_pref(pref, true);
-                        }
-
-                        // One-click Light/Dark theme toggle
-                        let (theme_lbl, next_theme) = if p.is_light {
-                            (s.common.theme_dark, ThemePreference::Dark)
-                        } else {
-                            (s.common.theme_light, ThemePreference::Light)
-                        };
-                        let glyph = if p.is_light { "🌙" } else { "☀" };
-                        if pill_button(
-                            ui,
-                            &format!("{glyph} {theme_lbl}"),
-                            p.on_surface,
-                            p.neutral_bg,
-                            s.toolbar.theme_toggle_tooltip,
-                            p,
-                        )
-                        .clicked()
-                        {
-                            self.apply_theme_pref(ctx, next_theme, true);
-                        }
-
                         // Clear button when search is non-empty
                         if !self.search.is_empty()
                             && icon_button(ui, "×", s.toolbar.clear_search, p).clicked()

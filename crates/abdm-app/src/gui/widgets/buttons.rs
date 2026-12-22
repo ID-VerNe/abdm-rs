@@ -226,38 +226,6 @@ pub fn danger_outline_button(ui: &mut egui::Ui, text: &str, p: ThemePalette) -> 
     danger_outline_button_enabled(ui, text, true, p)
 }
 
-/// Rounded pill toggle button for compact toolbar controls (Bridge status, Theme, Language).
-pub fn pill_button(
-    ui: &mut egui::Ui,
-    label: &str,
-    fg: Color32,
-    bg: Color32,
-    tooltip: &str,
-    p: ThemePalette,
-) -> Response {
-    let hover_fill = if bg == p.neutral_bg { p.hover_bg } else { bg };
-    let style = ButtonStyle {
-        normal_fill: bg,
-        hover_fill,
-        pressed_fill: hover_fill,
-        fg,
-        border: fg.linear_multiply(0.35),
-        hover_border: fg,
-        radius: CONTROL_CORNER_RADIUS,
-        strong: true,
-        small: true,
-        padding: None,
-        min_size: Vec2::new(0.0, 26.0),
-    };
-    let resp = styled_button(ui, label, true, style);
-    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
-    if tooltip.is_empty() {
-        resp
-    } else {
-        resp.on_hover_text(tooltip)
-    }
-}
-
 /// Tab control for the settings dialog with a persistent accent underline.
 pub fn tab_button(ui: &mut egui::Ui, label: &str, selected: bool, p: ThemePalette) -> Response {
     let base = ButtonStyle {
@@ -391,6 +359,45 @@ pub fn status_chip_button(
         hover_border: p.primary_variant,
         radius: CONTROL_CORNER_RADIUS,
         strong: active,
+        small: true,
+        padding: Some(Vec2::new(8.0, 2.0)),
+        min_size: Vec2::new(0.0, 20.0),
+    };
+    let resp = styled_button(ui, label, true, style);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
+}
+
+/// Compact status-bar badge with explicit semantic colors (e.g. the browser
+/// bridge online/offline indicator). Shares the geometry of
+/// [`status_chip_button`] so both chips on the right of the status bar render
+/// at the same height.
+pub fn status_badge_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    fg: Color32,
+    bg: Color32,
+    tooltip: &str,
+    p: ThemePalette,
+) -> Response {
+    let hover_fill = if bg == p.neutral_bg {
+        p.hover_bg
+    } else {
+        bg
+    };
+    let style = ButtonStyle {
+        normal_fill: bg,
+        hover_fill,
+        pressed_fill: p.selected_bg,
+        fg,
+        border: fg.linear_multiply(0.35),
+        hover_border: fg,
+        radius: CONTROL_CORNER_RADIUS,
+        strong: true,
         small: true,
         padding: Some(Vec2::new(8.0, 2.0)),
         min_size: Vec2::new(0.0, 20.0),

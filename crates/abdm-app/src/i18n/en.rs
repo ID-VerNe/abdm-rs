@@ -36,8 +36,6 @@ pub static EN: Strings = Strings {
         bridge_off: "Bridge Off",
         bridge_tooltip_online: "Listening on 127.0.0.1 for local browser extensions (not LAN) — click to configure",
         bridge_tooltip_offline: "Local browser bridge is stopped — click to configure",
-        theme_toggle_tooltip: "Switch Light / Dark theme",
-        lang_toggle_tooltip: "Switch language (EN / 中文)",
     },
     sidebar: SidebarStrings {
         section_downloads: "DOWNLOADS",

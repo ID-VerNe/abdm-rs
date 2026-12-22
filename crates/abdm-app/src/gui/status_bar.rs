@@ -1,9 +1,11 @@
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use abdm_core::SpeedLimitMode;
 use egui::{RichText, Stroke};
 
-use super::widgets::status_chip_button;
+use super::settings_dialog::SettingsTab;
+use super::widgets::{status_badge_button, status_chip_button};
 use super::{AbdmApp, ToastKind};
 use crate::view_model::{format_bytes, format_speed};
 
@@ -79,6 +81,28 @@ impl AbdmApp {
                             self.manager
                                 .limit_global_speed(self.settings.effective_global_speed_limit());
                             self.persist_settings();
+                        }
+
+                        // Browser bridge pill: sits left of the speed-limit chip with
+                        // matching geometry; clicking jumps to Browser Integration.
+                        let port = self.active_bridge_port.load(Ordering::Relaxed);
+                        let (fg, bg, pill_text, tip) = if port > 0 {
+                            (
+                                p.success,
+                                p.success_bg,
+                                s.fmt_bridge_pill_online(port),
+                                s.toolbar.bridge_tooltip_online,
+                            )
+                        } else {
+                            (
+                                p.error,
+                                p.error_bg,
+                                s.fmt_bridge_pill_offline(),
+                                s.toolbar.bridge_tooltip_offline,
+                            )
+                        };
+                        if status_badge_button(ui, &pill_text, fg, bg, tip, p).clicked() {
+                            self.open_settings_at_tab(SettingsTab::Browser);
                         }
                     });
                 });

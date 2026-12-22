@@ -60,8 +60,6 @@ mod tests {
         assert_non_empty("toolbar.bridge_off", s.toolbar.bridge_off);
         assert_non_empty("toolbar.bridge_tooltip_online", s.toolbar.bridge_tooltip_online);
         assert_non_empty("toolbar.bridge_tooltip_offline", s.toolbar.bridge_tooltip_offline);
-        assert_non_empty("toolbar.theme_toggle_tooltip", s.toolbar.theme_toggle_tooltip);
-        assert_non_empty("toolbar.lang_toggle_tooltip", s.toolbar.lang_toggle_tooltip);
 
         // Sidebar
         assert_non_empty("sidebar.section_downloads", s.sidebar.section_downloads);

@@ -29,27 +29,11 @@ impl Locale {
         }
     }
 
-    /// Short compact badge label for toolbar switcher buttons.
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Locale::En => "EN",
-            Locale::ZhCn => "中",
-        }
-    }
-
     /// Returns the static string catalog for this locale.
     pub const fn strings(self) -> &'static Strings {
         match self {
             Locale::En => &EN,
             Locale::ZhCn => &ZH_CN,
-        }
-    }
-
-    /// Returns the other supported locale (for one-click toolbar toggle).
-    pub const fn toggled(self) -> Self {
-        match self {
-            Locale::En => Locale::ZhCn,
-            Locale::ZhCn => Locale::En,
         }
     }
 }
