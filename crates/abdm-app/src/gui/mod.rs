@@ -40,6 +40,7 @@ use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::AddDialogState;
 use category_dialog::CategoryDialogState;
 use download_table::DeleteConfirmState;
+use progress_dialog::ProgressWindowMeta;
 use queue_dialog::QueueDialogState;
 use settings_dialog::{SettingsDraft, SettingsTab};
 use widgets::build_http_config;
@@ -97,6 +98,7 @@ pub struct AbdmApp {
     snapshot: MonitorSnapshot,
     open_progress_windows: HashSet<DownloadId>,
     pending_progress_opens: HashMap<DownloadId, std::time::Instant>,
+    progress_window_meta: ProgressWindowMeta,
     add_dialog: Option<AddDialogState>,
     settings_dialog: Option<SettingsDraft>,
     queue_dialog: Option<QueueDialogState>,
@@ -237,6 +239,7 @@ impl AbdmApp {
             snapshot: MonitorSnapshot::default(),
             open_progress_windows: HashSet::new(),
             pending_progress_opens: HashMap::new(),
+            progress_window_meta: ProgressWindowMeta::default(),
             add_dialog: None,
             settings_dialog: None,
             queue_dialog: None,
