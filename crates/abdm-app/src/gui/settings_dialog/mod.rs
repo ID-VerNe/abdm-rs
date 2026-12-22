@@ -38,6 +38,7 @@ pub(super) struct SettingsDraft {
     pub auto_start_registered: bool,
     pub deeplink_registered: bool,
     pub feedback: Option<(bool, String)>,
+    pub check_update_requested: bool,
 }
 
 impl SettingsDraft {
@@ -82,6 +83,7 @@ impl AbdmApp {
             auto_start_registered,
             deeplink_registered,
             feedback: None,
+            check_update_requested: false,
         });
     }
 
@@ -98,6 +100,9 @@ impl AbdmApp {
         let mut cancel_clicked = false;
         let mut save_clicked = false;
         let mut apply_clicked = false;
+        let update_state = self.update_state.lock().clone();
+        let update_status = self.update_status_text(&update_state);
+        let update_busy = update_state.is_busy();
 
         egui::Window::new(s.settings.title)
             .open(&mut keep_open)
@@ -134,7 +139,14 @@ impl AbdmApp {
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| match draft.tab {
-                        SettingsTab::General => tabs::render_general_tab(ui, &mut draft, s, p),
+                        SettingsTab::General => tabs::render_general_tab(
+                            ui,
+                            &mut draft,
+                            &update_status,
+                            update_busy,
+                            s,
+                            p,
+                        ),
                         SettingsTab::Download => tabs::render_download_tab(ui, &mut draft, s, p),
                         SettingsTab::Network => {
                             tabs::render_network_tab(ui, &mut draft, &net_errors, s, p);
@@ -176,6 +188,9 @@ impl AbdmApp {
                 });
             });
 
+        let check_requested = draft.check_update_requested;
+        draft.check_update_requested = false;
+
         // Cancel / window close discards the draft; Apply keeps editing; Save closes.
         let mut close_now = !keep_open || cancel_clicked;
         if !close_now && (save_clicked || apply_clicked) {
@@ -183,6 +198,9 @@ impl AbdmApp {
             if applied && save_clicked {
                 close_now = true;
             }
+        }
+        if check_requested {
+            self.spawn_update_check(ctx);
         }
         if !close_now {
             self.settings_dialog = Some(draft);
@@ -243,6 +261,7 @@ impl AbdmApp {
         }
 
         self.persist_settings();
+        self.maybe_auto_download_update(ctx);
         let p_store = Arc::clone(&self.proxy_storage);
         let p_clone = self.proxy_data.clone();
         self.rt.spawn(async move {

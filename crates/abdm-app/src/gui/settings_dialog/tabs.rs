@@ -25,6 +25,8 @@ fn theme_pref_label(pref: ThemePreference, s: &Strings) -> &'static str {
 pub(super) fn render_general_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
+    update_status: &str,
+    update_busy: bool,
     s: &Strings,
     p: ThemePalette,
 ) {
@@ -104,6 +106,47 @@ pub(super) fn render_general_tab(
     );
     ui.label(
         RichText::new(s.settings.use_average_speed_hint)
+            .small()
+            .color(p.muted),
+    );
+
+    ui.add_space(10.0);
+    section_heading(ui, s.update.section_title, p);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(s.fmt_current_version(crate::updater::current_version()))
+                .small()
+                .color(p.on_surface),
+        );
+        let check_label = if update_busy {
+            s.update.checking
+        } else {
+            s.update.check
+        };
+        if crate::gui::widgets::secondary_button_enabled(ui, check_label, !update_busy, p)
+            .clicked()
+        {
+            draft.check_update_requested = true;
+        }
+    });
+    ui.label(RichText::new(update_status).small().color(p.muted));
+    ui.add_space(4.0);
+    ui.checkbox(
+        &mut draft.settings.check_updates_on_startup,
+        s.update.startup_check,
+    );
+    ui.label(
+        RichText::new(s.update.startup_check_hint)
+            .small()
+            .color(p.muted),
+    );
+    ui.add_space(4.0);
+    ui.checkbox(
+        &mut draft.settings.auto_download_updates,
+        s.update.auto_download,
+    );
+    ui.label(
+        RichText::new(s.update.auto_download_hint)
             .small()
             .color(p.muted),
     );

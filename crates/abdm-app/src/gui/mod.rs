@@ -8,6 +8,7 @@ mod sidebar;
 mod state;
 mod status_bar;
 mod toolbar;
+mod update_banner;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -27,7 +28,7 @@ use abdm_win::appearance::{is_system_dark_mode, system_locale};
 use abdm_win::keep_awake::KeepAwakeGuard;
 use abdm_win::single_instance::SingleInstanceGuard;
 use eframe::egui;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
@@ -36,6 +37,7 @@ use crate::i18n::{LanguagePref, Locale, Strings};
 use crate::theme::{
     apply_theme, configure_windows_fonts, AppThemeKind, ThemePalette, ThemePreference,
 };
+use crate::updater;
 use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::AddDialogState;
 use category_dialog::CategoryDialogState;
@@ -99,6 +101,8 @@ pub struct AbdmApp {
     open_progress_windows: HashSet<DownloadId>,
     pending_progress_opens: HashMap<DownloadId, std::time::Instant>,
     progress_window_meta: ProgressWindowMeta,
+    update_state: updater::SharedUpdateState,
+    update_dismissed_version: Option<String>,
     add_dialog: Option<AddDialogState>,
     settings_dialog: Option<SettingsDraft>,
     queue_dialog: Option<QueueDialogState>,
@@ -240,6 +244,8 @@ impl AbdmApp {
             open_progress_windows: HashSet::new(),
             pending_progress_opens: HashMap::new(),
             progress_window_meta: ProgressWindowMeta::default(),
+            update_state: Arc::new(Mutex::new(updater::UpdateState::Idle)),
+            update_dismissed_version: None,
             add_dialog: None,
             settings_dialog: None,
             queue_dialog: None,
@@ -252,6 +258,9 @@ impl AbdmApp {
 
         if app.settings.api_enabled {
             app.start_bridge_server();
+        }
+        if app.settings.check_updates_on_startup {
+            app.spawn_update_check(&cc.egui_ctx);
         }
         if let Some(url) = opts.initial_add_url {
             app.open_add_dialog_with_prefills(vec![AddDownloadPrefill::from_url(url)]);

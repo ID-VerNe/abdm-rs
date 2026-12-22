@@ -105,6 +105,42 @@ impl Strings {
         }
     }
 
+
+    pub fn fmt_current_version(&self, version: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Current version: v{version}"),
+            Locale::ZhCn => format!("当前版本：v{version}"),
+        }
+    }
+
+    pub fn fmt_update_available(&self, version: &str) -> String {
+        match self.locale {
+            Locale::En => format!("New version v{version} is available."),
+            Locale::ZhCn => format!("发现新版本 v{version}"),
+        }
+    }
+
+    pub fn fmt_update_downloading(&self, percent: u8) -> String {
+        match self.locale {
+            Locale::En => format!("Downloading update... {percent}%"),
+            Locale::ZhCn => format!("正在下载更新… {percent}%"),
+        }
+    }
+
+    pub fn fmt_update_ready(&self, version: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Update v{version} is downloaded and ready to install."),
+            Locale::ZhCn => format!("新版本 v{version} 已下载，可重启安装"),
+        }
+    }
+
+    pub fn fmt_update_failed(&self, reason: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Update check failed: {reason}"),
+            Locale::ZhCn => format!("检查更新失败：{reason}"),
+        }
+    }
+
     pub fn fmt_progress_window_title(&self, percent: u8, name: &str) -> String {
         format!("{percent}% — {name}")
     }

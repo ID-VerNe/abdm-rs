@@ -19,6 +19,7 @@ pub struct Strings {
     pub queue: QueueStrings,
     pub category: CategoryStrings,
     pub delete_confirm: DeleteConfirmStrings,
+    pub update: UpdateStrings,
     pub toast: ToastStrings,
 }
 
@@ -330,6 +331,23 @@ pub struct DeleteConfirmStrings {
     pub also_delete_file_hint: &'static str,
     pub cancel: &'static str,
     pub delete: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UpdateStrings {
+    pub section_title: &'static str,
+    pub check: &'static str,
+    pub checking: &'static str,
+    pub status_idle: &'static str,
+    pub up_to_date: &'static str,
+    pub startup_check: &'static str,
+    pub startup_check_hint: &'static str,
+    pub auto_download: &'static str,
+    pub auto_download_hint: &'static str,
+    pub download: &'static str,
+    pub install_restart: &'static str,
+    pub open_release: &'static str,
+    pub later: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute release version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $text = Get-Content -Raw -Path 'Cargo.toml'
+          $pkgMatch = [regex]::Match($text, '(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\z)')
+          if (-not $pkgMatch.Success) { throw 'workspace.package section not found in Cargo.toml' }
+          $verMatch = [regex]::Match($pkgMatch.Groups[1].Value, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $verMatch.Success) { throw 'workspace.package.version not found in Cargo.toml' }
+          $cargoRaw = $verMatch.Groups[1].Value.Trim()
+
+          function ConvertTo-SemVer([string]$raw) {
+            $clean = $raw.Trim().TrimStart('v', 'V')
+            $parts = $clean.Split('.')
+            if ($parts.Count -ne 3) { throw "Unsupported version '$raw' (expected MAJOR.MINOR.PATCH)" }
+            return @([int]$parts[0], [int]$parts[1], [int]$parts[2])
+          }
+          function Compare-SemVer($a, $b) {
+            for ($i = 0; $i -lt 3; $i++) {
+              if ($a[$i] -ne $b[$i]) { return $a[$i].CompareTo($b[$i]) }
+            }
+            return 0
+          }
+
+          $cargo = ConvertTo-SemVer $cargoRaw
+          $latest = $null
+          foreach ($tag in @(git tag --list 'v*')) {
+            try { $parsed = ConvertTo-SemVer $tag } catch { continue }
+            if ($null -eq $latest -or (Compare-SemVer $parsed $latest) -gt 0) { $latest = $parsed }
+          }
+
+          # Bump Cargo.toml version when it is ahead of every tag, otherwise bump the latest tag's patch.
+          if ($null -eq $latest -or (Compare-SemVer $cargo $latest) -gt 0) {
+            $next = $cargo
+          } else {
+            $next = @($latest[0], $latest[1], $latest[2] + 1)
+          }
+          while (git tag --list ("v" + ($next -join '.'))) {
+            $next[2] = $next[2] + 1
+          }
+          $version = $next -join '.'
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Next release: v$version (Cargo.toml: $cargoRaw)"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        env:
+          ABDM_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: cargo build --release --workspace --locked
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco upgrade innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc 'installer\abdm-rs.iss' "/DAppVersion=${{ steps.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Package portable build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ steps.version.outputs.version }}'
+          $stage = "dist\portable\abdm-rs-$version"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'target\release\abdm-rs.exe' $stage
+          Copy-Item 'README.md', 'LICENSE' $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\abdm-rs-$version-portable-x64.zip" -Force
+          Remove-Item -Recurse -Force 'dist\portable'
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ABDM-rs ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/abdm-rs-${{ steps.version.outputs.version }}-setup.exe
+            dist/abdm-rs-${{ steps.version.outputs.version }}-portable-x64.zip

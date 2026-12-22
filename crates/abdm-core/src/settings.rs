@@ -83,6 +83,10 @@ pub struct AppSettings {
     pub user_agent: String,
     pub block_add_when_loading: bool,
     pub request_timeout_secs: u64,
+    /// Check GitHub Releases for a newer version on startup.
+    pub check_updates_on_startup: bool,
+    /// Automatically download a newer release installer once detected.
+    pub auto_download_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -133,6 +137,8 @@ impl Default for AppSettings {
             user_agent: String::new(),
             block_add_when_loading: true,
             request_timeout_secs: 30,
+            check_updates_on_startup: true,
+            auto_download_updates: true,
         }
     }
 }

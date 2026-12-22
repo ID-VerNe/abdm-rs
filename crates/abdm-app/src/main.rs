@@ -5,6 +5,7 @@ mod headless;
 mod i18n;
 mod native_host;
 mod theme;
+mod updater;
 mod view_model;
 
 use std::sync::Arc;

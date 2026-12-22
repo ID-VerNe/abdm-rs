@@ -10,7 +10,7 @@ Windows-only Rust port of ABDownloadManager, built as a 5-crate Cargo workspace 
 | `crates/abdm-win` | Windows OS integration with isolated test hooks and `UnsupportedPlatform` fallbacks on non-Windows targets | `registry`, `sparse_file`, `startup`, `deeplink`, `paths`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `idle_time`, `shell`, `single_instance` |
 | `crates/abdm-bridge` | Browser extension compatibility bridge (local HTTP REST server + Chrome/Firefox Native Messaging stdio host & manifest installer) | `models`, `backend`, `http_server`, `client`, `native_messaging/` (`messages`, `stdio`, `router`, `host`, `manifest`) |
 | `crates/abdm-engine` | Async download engine (HTTP multi-connection + dynamic part splitting, HLS M3U8), persistence lifecycle, and progress monitor | `http_client`, `destination`, `hls_parser`, `job`, `job_common`, `http_downloader/` (`mod`, `prepare`, `pool`, `part_worker`), `hls_downloader/` (`mod`, `prepare`, `segment_worker`), `manager`, `monitor` |
-| `crates/abdm-app` | Runnable Windows desktop binary (`abdm-rs.exe`): `clap` CLI, `eframe`/`egui` GUI, themes, EN/zh-CN i18n, and bridge wiring | `main`, `cli`, `backend`, `headless`, `native_host`, `theme`, `view_model`, `i18n/` (`locale`, `catalog`, `en`, `zh_cn`, `format`), `gui/` (`mod`, `state`, `toolbar`, `sidebar`, `download_table`, `status_bar`, `add_download_dialog`, `progress_dialog`, `settings_dialog/`, `queue_dialog`, `category_dialog`, `widgets`) |
+| `crates/abdm-app` | Runnable Windows desktop binary (`abdm-rs.exe`): `clap` CLI, `eframe`/`egui` GUI, themes, EN/zh-CN i18n, auto-updater, and bridge wiring | `main`, `cli`, `backend`, `headless`, `native_host`, `theme`, `updater`, `view_model`, `i18n/` (`locale`, `catalog`, `en`, `zh_cn`, `format`), `gui/` (`mod`, `state`, `toolbar`, `sidebar`, `download_table`, `status_bar`, `update_banner`, `add_download_dialog`, `progress_dialog`, `settings_dialog/`, `queue_dialog`, `category_dialog`, `widgets`) |
 
 ## Quick Start & CLI Usage
 
@@ -73,6 +73,18 @@ See [`crates/abdm-bridge/README.md`](crates/abdm-bridge/README.md) for full prot
   - `Delete` — open delete confirmation for selected download (when no dialog or text input is focused)
   - `Esc` — close the topmost open dialog (`delete_confirm` -> `add` -> `category` -> `queue` -> `settings`) or clear the search filter
 
+## Releases & Auto-Update
+
+- **CI release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): every push to `main` (or manual `workflow_dispatch`) builds the Windows binaries on `windows-latest`, compiles the Inno Setup installer (`installer/abdm-rs.iss`), packages a portable zip, and publishes a GitHub Release with:
+  - `abdm-rs-<version>-setup.exe` — per-user installer (`%LOCALAPPDATA%\Programs\ABDM-rs`, no admin required, Start Menu shortcut, optional desktop icon, uninstaller)
+  - `abdm-rs-<version>-portable-x64.zip` — `abdm-rs.exe` + `README.md` + `LICENSE`
+- **Versioning**: workspace version in `Cargo.toml` is the base. CI uses it when it is ahead of every `v*` tag; otherwise it bumps the latest tag's patch (e.g. `v0.1.0` → `v0.1.1`). The release version is injected at compile time via `ABDM_RELEASE_VERSION`, along with the installer filename and tag.
+- **In-app updater** (`crates/abdm-app/src/updater.rs`):
+  - On startup (toggle: Settings → General → "Check for updates on startup"), the app requests `https://api.github.com/repos/ID-VerNe/abdm-rs/releases/latest`, parses the tag as semantic version, and compares it with the compiled version.
+  - When a newer release exists, a banner above the download table shows the new version. With "Download updates automatically" enabled (default), the installer is fetched in the background into `%LOCALAPPDATA%\ABDM-rs\updates\` with progress; otherwise the banner offers a manual download button.
+  - "Restart and install" launches the staged installer silently (`/VERYSILENT /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART`) and closes the app; the installer relaunches the updated app.
+  - Without an installer asset, the banner falls back to opening the GitHub Release page.
+
 ## Build & Verification
 
 ```powershell
@@ -83,7 +95,7 @@ cargo build --release --workspace
 
 ## Verification Status & Caveats
 
-- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (24), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (26).
+- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (24), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (35, including updater version/asset parsing).
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo build --release --workspace` pass with 0 warnings.
 - Verified against a live GitHub Releases redirect (`ABDownloadManager_1.12.0_windows_x64.exe`, 78,746,114 bytes) with matching SHA-256 across two downloaded copies.
 - Not auto-tested in CI/unit tests: live Chrome/Edge extension popup & capture UI, Explorer/ShellExecute GUI launch calls (`reveal_in_explorer`, `open_path`, `open_folder`, `open_url`), external real HTTP/SOCKS proxy forwarding, and disk-full `NoSpaceInStorage` fault injection.

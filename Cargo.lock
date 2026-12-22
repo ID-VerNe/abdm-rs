@@ -34,6 +34,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "parking_lot",
+ "reqwest",
  "rfd",
  "serde",
  "serde_json",
