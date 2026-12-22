@@ -287,9 +287,8 @@ impl ThemePalette {
     }
 }
 
-/// Applies the resolved theme visuals, typographic scale, spacing, and scrollbar styling.
-pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
-    let p = ThemePalette::for_kind(kind);
+/// Builds the egui [`Visuals`] for a palette.
+fn visuals_for_palette(p: ThemePalette) -> Visuals {
     let mut visuals = if p.is_light {
         Visuals::light()
     } else {
@@ -382,8 +381,23 @@ pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
     visuals.widgets.open.corner_radius = CornerRadius::same(6);
 
-    let mut style = (*ctx.style()).clone();
-    style.visuals = visuals;
+    visuals
+}
+
+/// Applies the resolved theme visuals, typographic scale, spacing, and scrollbar styling.
+///
+/// Writes the same metrics/typography into both egui style slots and pins the
+/// active theme, so toggling dark/light or an OS theme change can never swap
+/// in a differently-configured style slot and shift the layout.
+pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
+    let p = ThemePalette::for_kind(kind);
+    let active_theme = if p.is_light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    };
+    let mut style = (*ctx.style_of(active_theme)).clone();
+    style.visuals = visuals_for_palette(p);
 
     style
         .text_styles
@@ -425,7 +439,9 @@ pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
         ..egui::style::ScrollStyle::floating()
     };
 
-    ctx.set_style(style);
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style);
+    ctx.set_theme(active_theme);
     p
 }
 
@@ -627,5 +643,34 @@ mod tests {
             assert_eq!(style.text_styles[&TextStyle::Small].size, 11.5);
             assert_eq!(style.text_styles[&TextStyle::Monospace].size, 12.5);
         }
+    }
+
+    #[test]
+    fn toggling_theme_keeps_layout_metrics_stable_in_both_style_slots() {
+        let ctx = egui::Context::default();
+
+        // Simulate startup in light, then toggling dark -> light like the toolbar button.
+        let _ = apply_theme(&ctx, AppThemeKind::Light);
+        let dark = apply_theme(&ctx, AppThemeKind::Dark);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert_eq!(ctx.style().visuals.panel_fill, dark.background);
+
+        let light = apply_theme(&ctx, AppThemeKind::Light);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        assert_eq!(ctx.style().visuals.panel_fill, light.background);
+
+        for slot in [egui::Theme::Dark, egui::Theme::Light] {
+            let style = ctx.style_of(slot);
+            assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 6.0), "{slot:?}");
+            assert_eq!(style.spacing.item_spacing, egui::vec2(8.0, 6.0), "{slot:?}");
+            assert_eq!(style.spacing.interact_size, egui::vec2(44.0, 28.0), "{slot:?}");
+            assert_eq!(style.spacing.window_margin, Margin::same(14), "{slot:?}");
+            assert_eq!(style.text_styles[&TextStyle::Body].size, 13.5, "{slot:?}");
+            assert_eq!(style.text_styles[&TextStyle::Button].size, 13.5, "{slot:?}");
+        }
+        // Custom dark palettes also target the dark slot.
+        let obsidian = apply_theme(&ctx, AppThemeKind::Obsidian);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert_eq!(ctx.style().visuals.panel_fill, obsidian.background);
     }
 }

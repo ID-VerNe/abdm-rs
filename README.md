@@ -83,7 +83,7 @@ cargo build --release --workspace
 
 ## Verification Status & Caveats
 
-- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (24), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (25).
+- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (24), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (26).
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo build --release --workspace` pass with 0 warnings.
 - Verified against a live GitHub Releases redirect (`ABDownloadManager_1.12.0_windows_x64.exe`, 78,746,114 bytes) with matching SHA-256 across two downloaded copies.
 - Not auto-tested in CI/unit tests: live Chrome/Edge extension popup & capture UI, Explorer/ShellExecute GUI launch calls (`reveal_in_explorer`, `open_path`, `open_folder`, `open_url`), external real HTTP/SOCKS proxy forwarding, and disk-full `NoSpaceInStorage` fault injection.
