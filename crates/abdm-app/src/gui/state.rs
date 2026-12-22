@@ -156,8 +156,15 @@ impl AbdmApp {
                     self.open_add_dialog_with_prefills(prefills);
                 }
                 UiIncomingEvent::FocusWindow => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if self.add_dialog.is_some() {
+                        // Browser wake-ups must only surface the standalone
+                        // add-download window; leave the main window minimized.
+                        self.request_add_dialog_focus();
+                        ctx.request_repaint();
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
                 }
                 UiIncomingEvent::StatusMessage(msg) => self.set_toast(ToastKind::Info, msg),
             }
@@ -185,8 +192,6 @@ impl AbdmApp {
         if esc {
             if self.delete_confirm.is_some() {
                 self.delete_confirm = None;
-            } else if self.add_dialog.is_some() {
-                self.add_dialog = None;
             } else if self.category_dialog.is_some() {
                 self.category_dialog = None;
             } else if self.queue_dialog.is_some() {
@@ -200,7 +205,6 @@ impl AbdmApp {
         }
 
         let any_dialog_open = self.delete_confirm.is_some()
-            || self.add_dialog.is_some()
             || self.category_dialog.is_some()
             || self.queue_dialog.is_some()
             || self.settings_dialog.is_some();

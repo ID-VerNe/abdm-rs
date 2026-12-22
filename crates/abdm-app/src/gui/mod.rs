@@ -39,7 +39,7 @@ use crate::theme::{
 };
 use crate::updater;
 use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
-use add_download_dialog::AddDialogState;
+use add_download_dialog::{AddDialogState, AddDialogWindowMeta};
 use category_dialog::CategoryDialogState;
 use download_table::DeleteConfirmState;
 use progress_dialog::ProgressWindowMeta;
@@ -105,6 +105,8 @@ pub struct AbdmApp {
     update_state: updater::SharedUpdateState,
     update_dismissed_version: Option<String>,
     add_dialog: Option<AddDialogState>,
+    add_dialog_window: AddDialogWindowMeta,
+    focus_add_dialog_frames: u8,
     settings_dialog: Option<SettingsDraft>,
     queue_dialog: Option<QueueDialogState>,
     category_dialog: Option<CategoryDialogState>,
@@ -249,6 +251,8 @@ impl AbdmApp {
             update_state: Arc::new(Mutex::new(updater::UpdateState::Idle)),
             update_dismissed_version: None,
             add_dialog: None,
+            add_dialog_window: AddDialogWindowMeta::default(),
+            focus_add_dialog_frames: 0,
             settings_dialog: None,
             queue_dialog: None,
             category_dialog: None,

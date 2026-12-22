@@ -511,10 +511,15 @@ pub fn dialog_screen_limit(ctx: &egui::Context) -> Vec2 {
 }
 
 /// Dims and blocks pointer input behind centered dialogs.
+///
+/// Must stay in [`egui::Order::Background`]: `egui::Window` renders in
+/// `Order::Middle`, and any interactable layer that is moved above the window
+/// (egui promotes a layer to the top of its own order when it is clicked)
+/// would swallow every click meant for the dialog forever.
 pub fn modal_scrim(ctx: &egui::Context, p: ThemePalette) {
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new("abdm_modal_scrim"))
-        .order(egui::Order::Middle)
+        .order(egui::Order::Background)
         .fixed_pos(screen.min)
         .interactable(true)
         .show(ctx, |ui| {
@@ -595,6 +600,76 @@ mod tests {
         assert_eq!(h("icon"), 24.0);
         assert_eq!(h("secondary"), 28.0);
         assert_eq!(h("primary"), 28.0);
+    }
+
+    #[test]
+    fn modal_scrim_never_blocks_clicks_on_dialogs_after_scrim_click() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Light);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let win_pos = egui::pos2(200.0, 150.0);
+        let win_size = Vec2::new(320.0, 200.0);
+        let win_center = win_pos + win_size * 0.5;
+        let mut dialog_clicked = false;
+
+        let frame = |events: Vec<egui::Event>, clicked: &mut bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                modal_scrim(ctx, p);
+                egui::Window::new("dialog")
+                    .title_bar(false)
+                    .fixed_pos(win_pos)
+                    .fixed_size(win_size)
+                    .show(ctx, |ui| {
+                        let resp = ui.add(
+                            egui::Button::new("OK")
+                                .min_size(win_size - Vec2::new(16.0, 16.0)),
+                        );
+                        if resp.clicked() {
+                            *clicked = true;
+                        }
+                    });
+            });
+        };
+        let press = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let release = |pos: egui::Pos2| {
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }]
+        };
+
+        // Warm-up frame so both the dialog and the scrim are already visible.
+        frame(vec![], &mut dialog_clicked);
+        // Click the dimmed scrim outside the dialog (egui promotes a clicked
+        // area to the top of its order on the following frames).
+        let scrim_pt = egui::pos2(40.0, 40.0);
+        frame(press(scrim_pt), &mut dialog_clicked);
+        frame(release(scrim_pt), &mut dialog_clicked);
+        // Then click inside the dialog: it must still receive the click.
+        frame(press(win_center), &mut dialog_clicked);
+        frame(release(win_center), &mut dialog_clicked);
+
+        assert!(
+            dialog_clicked,
+            "dialog controls must stay clickable after clicking the scrim"
+        );
     }
 
     #[test]

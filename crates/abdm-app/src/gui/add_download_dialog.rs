@@ -8,18 +8,86 @@ use abdm_core::{
     OnDuplicateStrategy, DEFAULT_QUEUE_ID,
 };
 use abdm_engine::{is_hls_content_type, HttpResponseInfo, RequestCredentials};
-use egui::{RichText, Vec2};
+use egui::RichText;
 use tokio::sync::mpsc;
 
 use super::widgets::{
-    card_frame, dialog_screen_limit, folder_picker_row_labeled, form_error_label, inline_banner,
-    modal_scrim, primary_button, secondary_button, secondary_button_enabled,
+    card_frame, folder_picker_row_labeled, form_error_label, inline_banner, primary_button,
+    secondary_button, secondary_button_enabled,
 };
 use super::{AbdmApp, ToastKind};
 use crate::backend::AddDownloadPrefill;
 use crate::cli::parse_header_arg;
 use crate::i18n::Strings;
 use crate::view_model::format_bytes;
+
+/// Preferred footprint of the standalone add-download window.
+const ADD_DIALOG_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(600.0, 400.0);
+const ADD_DIALOG_MIN_SIZE: egui::Vec2 = egui::Vec2::new(480.0, 320.0);
+/// Approximate native title bar height (egui points) used when centering the
+/// outer window rectangle on the parent window.
+const ADD_DIALOG_TITLE_BAR_ALLOWANCE: f32 = 32.0;
+
+/// Bookkeeping for the standalone add-download native window: cached title and
+/// the initial position chosen when the dialog opens.
+#[derive(Default)]
+pub(super) struct AddDialogWindowMeta {
+    title: Option<String>,
+    position: Option<egui::Pos2>,
+}
+
+impl AddDialogWindowMeta {
+    fn position_for(&mut self, ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
+        if let Some(pos) = self.position {
+            return pos;
+        }
+        let pos = centered_dialog_position(ctx, size);
+        self.position = Some(pos);
+        pos
+    }
+
+    fn sync_title(&mut self, ctx: &egui::Context, viewport: egui::ViewportId, title: &str) {
+        match self.title.as_deref() {
+            Some(prev) if prev == title => {}
+            Some(_) => {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Title(title.to_owned()));
+                self.title = Some(title.to_owned());
+            }
+            None => self.title = Some(title.to_owned()),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.title = None;
+        self.position = None;
+    }
+}
+
+fn add_dialog_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("abdm_add_download_window")
+}
+
+/// Centers a native dialog over the main window when it sits on a real screen;
+/// otherwise (e.g. the main window is minimized or hidden in the background,
+/// where Windows parks it far off-screen) centers it on the primary monitor.
+fn centered_dialog_position(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
+    let (outer_center, monitor_size) = ctx.input(|i| {
+        let vp = i.viewport();
+        (vp.outer_rect.map(|r| r.center()), vp.monitor_size)
+    });
+    let visible_center = outer_center.filter(|c| {
+        c.x.is_finite()
+            && c.y.is_finite()
+            && (-10_000.0..60_000.0).contains(&c.x)
+            && (-10_000.0..60_000.0).contains(&c.y)
+    });
+    let total_h = size.y + ADD_DIALOG_TITLE_BAR_ALLOWANCE;
+    match (visible_center, monitor_size) {
+        (Some(c), _) => egui::pos2(c.x - size.x * 0.5, c.y - total_h * 0.5),
+        (None, Some(m)) => egui::pos2((m.x - size.x) * 0.5, (m.y - total_h) * 0.5),
+        (None, None) => egui::pos2(320.0, 220.0),
+    }
+}
 
 pub(super) enum ProbeResult {
     Ok(Box<HttpResponseInfo>),
@@ -283,6 +351,10 @@ fn clipboard_url_from_text(text: &str) -> Option<String> {
     Some(candidate.to_string())
 }
 
+fn add_dialog_panel_frame(p: crate::theme::ThemePalette, margin: egui::Margin) -> egui::Frame {
+    egui::Frame::NONE.fill(p.background).inner_margin(margin)
+}
+
 impl AbdmApp {
     pub(super) fn open_add_dialog_with_prefills(&mut self, mut prefills: Vec<AddDownloadPrefill>) {
         if prefills.is_empty() {
@@ -303,10 +375,18 @@ impl AbdmApp {
             &cats,
             prefills,
         ));
+        self.request_add_dialog_focus();
+    }
+
+    /// Asks the add-download window to take focus on the next two frames.
+    pub(super) fn request_add_dialog_focus(&mut self) {
+        self.focus_add_dialog_frames = 2;
     }
 
     pub(super) fn render_add_download_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut state) = self.add_dialog.take() else {
+            self.add_dialog_window.reset();
+            self.focus_add_dialog_frames = 0;
             return;
         };
         let p = self.palette;
@@ -321,37 +401,103 @@ impl AbdmApp {
             }
         }
 
-        let mut keep_open = true;
-        let mut cancel_clicked = false;
-        let mut submit_action: Option<AddAction> = None;
+        let queued = self.manager.queue_manager().get_all();
         let errors = state.validate(s);
+        let root_ctx = ctx.clone();
+        let viewport_id = add_dialog_viewport_id();
+        let title = s.add_dialog.title;
+        let pos = self
+            .add_dialog_window
+            .position_for(ctx, ADD_DIALOG_DEFAULT_SIZE);
+        self.add_dialog_window.sync_title(ctx, viewport_id, title);
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(ADD_DIALOG_DEFAULT_SIZE)
+            .with_min_inner_size(ADD_DIALOG_MIN_SIZE)
+            .with_resizable(true)
+            .with_position(pos);
 
-        // Keep the dialog inside the viewport: the form body scrolls while the
-        // title bar and the primary actions stay visible.
-        let limit = dialog_screen_limit(ctx);
-        let max_window_w = limit.x;
-        let max_window_h = limit.y;
-        let body_max_h = (max_window_h - 116.0).max(160.0);
-        let default_w = 600.0_f32.min(max_window_w);
-        modal_scrim(ctx, p);
+        let mut cancel_clicked = false;
+        let mut closed_by_os = false;
+        let mut submit_action: Option<AddAction> = None;
+        let mut focus_frames = self.focus_add_dialog_frames;
+        let mut sent_focus = false;
 
-        egui::Window::new(s.add_dialog.title)
-            .open(&mut keep_open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(default_w)
-            .max_width(max_window_w)
-            .max_height(max_window_h)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        ctx.show_viewport_immediate(viewport_id, builder, |vp_ctx, _class| {
+            closed_by_os = vp_ctx.input(|i| i.viewport().close_requested());
+            if vp_ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                && !vp_ctx.memory(|m| m.any_popup_open())
+            {
+                cancel_clicked = true;
+            }
+            if focus_frames > 0 {
+                // First frame queues the command while the native window is
+                // still being created; the follow-up frame applies it.
+                focus_frames -= 1;
+                sent_focus = true;
+                vp_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                vp_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+
+            // Pin the actions to the bottom edge: the form body scrolls while
+            // the dialog buttons stay reachable at any window size.
+            egui::TopBottomPanel::bottom(egui::Id::new("add_dl_footer"))
+                .frame(add_dialog_panel_frame(p, egui::Margin::symmetric(14, 10)))
+                .show(vp_ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if !state.remaining_prefills.is_empty() {
+                            ui.label(
+                                RichText::new(s.fmt_pending_prefills(
+                                    state.remaining_prefills.len(),
+                                ))
+                                .small()
+                                .color(p.muted),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if primary_button(ui, s.add_dialog.start_now, true, p).clicked() {
+                                state.submitted_once = true;
+                                if errors.is_empty() {
+                                    submit_action = Some(AddAction::StartNow);
+                                }
+                            }
+                            if secondary_button(ui, s.add_dialog.add_to_queue, p).clicked() {
+                                state.submitted_once = true;
+                                if errors.is_empty() {
+                                    submit_action = Some(AddAction::AddToQueue);
+                                }
+                            }
+                            if secondary_button(ui, s.add_dialog.add_paused, p).clicked() {
+                                state.submitted_once = true;
+                                if errors.is_empty() {
+                                    submit_action = Some(AddAction::DownloadLater);
+                                }
+                            }
+                            if secondary_button(ui, s.add_dialog.cancel, p).clicked() {
+                                cancel_clicked = true;
+                            }
+                        });
+                    });
+                });
+
+            egui::CentralPanel::default()
+                .frame(add_dialog_panel_frame(
+                    p,
+                    egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 12,
+                        bottom: 4,
+                    },
+                ))
+                .show(vp_ctx, |ui| {
                 let content_w = ui.available_width();
                 let input_w = (content_w - 128.0).max(150.0);
                 let probe_text_w = (input_w - 108.0).max(120.0);
                 let folder_text_w = (input_w - 84.0).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("add_dl_body_scroll")
-                    .max_height(body_max_h)
-                    .auto_shrink([false, true])
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Grid::new("add_dl_grid")
                             .num_columns(2)
@@ -379,7 +525,7 @@ impl AbdmApp {
                                     .clicked()
                                     {
                                         state.auto_probe_due = None;
-                                        self.start_probe(ctx, &mut state);
+                                        self.start_probe(&root_ctx, &mut state);
                                     }
                                 });
                                 ui.end_row();
@@ -449,10 +595,9 @@ impl AbdmApp {
                                 ui.end_row();
 
                                 ui.label(s.add_dialog.queue);
-                                let queues = self.manager.queue_manager().get_all();
                                 let selected_q_label = state
                                     .queue_id
-                                    .and_then(|qid| queues.iter().find(|q| q.id == qid))
+                                    .and_then(|qid| queued.iter().find(|q| q.id == qid))
                                     .map(|q| q.name.clone())
                                     .unwrap_or_else(|| s.common.none.to_string());
                                 egui::ComboBox::from_id_salt("add_q_combo")
@@ -463,7 +608,7 @@ impl AbdmApp {
                                             None,
                                             s.common.none,
                                         );
-                                        for q in &queues {
+                                        for q in &queued {
                                             ui.selectable_value(
                                                 &mut state.queue_id,
                                                 Some(q.id),
@@ -620,49 +765,21 @@ impl AbdmApp {
                             );
                         }
                     });
-
-                ui.add_space(6.0);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if !state.remaining_prefills.is_empty() {
-                        ui.label(
-                            RichText::new(s.fmt_pending_prefills(state.remaining_prefills.len()))
-                                .small()
-                                .color(p.muted),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(ui, s.add_dialog.start_now, true, p).clicked() {
-                            state.submitted_once = true;
-                            if errors.is_empty() {
-                                submit_action = Some(AddAction::StartNow);
-                            }
-                        }
-                        if secondary_button(ui, s.add_dialog.add_to_queue, p).clicked() {
-                            state.submitted_once = true;
-                            if errors.is_empty() {
-                                submit_action = Some(AddAction::AddToQueue);
-                            }
-                        }
-                        if secondary_button(ui, s.add_dialog.add_paused, p).clicked() {
-                            state.submitted_once = true;
-                            if errors.is_empty() {
-                                submit_action = Some(AddAction::DownloadLater);
-                            }
-                        }
-                        if secondary_button(ui, s.add_dialog.cancel, p).clicked() {
-                            cancel_clicked = true;
-                        }
-                    });
                 });
-            });
+        });
+
+        let closed = submit_action.is_some() || cancel_clicked || closed_by_os;
+        self.focus_add_dialog_frames = if closed { 0 } else { focus_frames };
+        if sent_focus {
+            ctx.request_repaint();
+        }
 
         if let Some(action) = submit_action {
             self.submit_add_download(&state, action);
             if !state.remaining_prefills.is_empty() {
                 self.open_add_dialog_with_prefills(state.remaining_prefills);
             }
-        } else if keep_open && !cancel_clicked {
+        } else if !cancel_clicked && !closed_by_os {
             self.add_dialog = Some(state);
         } else if !state.remaining_prefills.is_empty() {
             self.open_add_dialog_with_prefills(state.remaining_prefills);
