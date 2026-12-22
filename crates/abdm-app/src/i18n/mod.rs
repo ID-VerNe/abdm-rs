@@ -355,6 +355,10 @@ mod tests {
             assert!(s.fmt_probe_result("12 MB", false).contains("12 MB"));
             assert!(s.fmt_probe_failed("timeout").contains("timeout"));
             assert!(s.fmt_pending_prefills(3).contains('3'));
+            assert!(s.fmt_ext_prefill_note(21, true).contains("21"));
+            assert!(s.fmt_ext_prefill_note(1, false).contains('1'));
+            assert!(!s.fmt_ext_prefill_note(0, true).is_empty());
+            assert!(s.fmt_ext_prefill_note(0, false).is_empty());
             assert!(s.fmt_progress_window_title(42, "a.zip").contains("42%"));
             assert!(s.fmt_completed_window_title("a.zip").contains("a.zip"));
             assert!(s.fmt_speed_with_avg("2 MB/s", "1 MB/s").contains("2 MB/s"));

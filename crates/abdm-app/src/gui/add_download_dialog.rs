@@ -45,6 +45,10 @@ pub(super) struct AddDialogState {
     pub duplicate_strategy: OnDuplicateStrategy,
     pub is_hls: bool,
     pub show_advanced: bool,
+    /// Headers attached by the browser extension (kept folded under Advanced).
+    pub browser_header_count: usize,
+    /// Whether a referer/source page was attached by the browser extension.
+    pub browser_has_page: bool,
     pub submitted_once: bool,
     pub probing: bool,
     pub probe_result: Option<(bool, String)>,
@@ -90,13 +94,14 @@ impl AddDialogState {
                     .map(ToString::to_string)
             })
             .unwrap_or_else(|| default_folder.to_string());
+        let browser_header_count = prefill.headers.len();
+        let browser_has_page = prefill.download_page.is_some();
         let headers_text = prefill
             .headers
             .iter()
             .map(|(k, v)| format!("{k}: {v}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let show_advanced = !headers_text.is_empty() || prefill.download_page.is_some();
 
         let has_initial_url = validate_http_url(prefill.url.trim()).is_ok();
         let auto_probe_due = has_initial_url.then(std::time::Instant::now);
@@ -122,7 +127,9 @@ impl AddDialogState {
             speed_limit_kbps: 0,
             duplicate_strategy: OnDuplicateStrategy::AddNumber,
             is_hls: prefill.is_hls,
-            show_advanced,
+            show_advanced: false,
+            browser_header_count,
+            browser_has_page,
             submitted_once: false,
             probing: false,
             probe_result: None,
@@ -317,225 +324,293 @@ impl AbdmApp {
         let mut keep_open = true;
         let mut cancel_clicked = false;
         let mut submit_action: Option<AddAction> = None;
+        let errors = state.validate(s);
+
+        // Keep the dialog inside the viewport: the form body scrolls while the
+        // title bar and the primary actions stay visible.
+        let screen = ctx.screen_rect();
+        let max_window_w = (screen.width() - 32.0).max(460.0);
+        let max_window_h = (screen.height() - 16.0).max(320.0);
+        let body_max_h = (max_window_h - 116.0).max(160.0);
+        let default_w = 600.0_f32.min(max_window_w);
 
         egui::Window::new(s.add_dialog.title)
             .open(&mut keep_open)
             .collapsible(false)
             .resizable(true)
-            .default_width(560.0)
+            .default_width(default_w)
+            .max_width(max_window_w)
+            .max_height(max_window_h)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                egui::Grid::new("add_dl_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
+                egui::ScrollArea::vertical()
+                    .id_salt("add_dl_body_scroll")
+                    .max_height(body_max_h)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.label(s.add_dialog.url);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut state.url)
-                                    .desired_width(325.0)
-                                    .hint_text(s.add_dialog.url_placeholder),
-                            );
-                            let btn_text = if state.probing {
-                                s.add_dialog.probing
-                            } else {
-                                s.add_dialog.probe
-                            };
-                            let url_ok = validate_http_url(state.url.trim()).is_ok();
-                            if ui
-                                .add_enabled(!state.probing && url_ok, egui::Button::new(btn_text))
-                                .clicked()
-                            {
-                                state.auto_probe_due = None;
-                                self.start_probe(ctx, &mut state);
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label(s.add_dialog.filename);
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut state.filename)
-                                    .desired_width(410.0)
-                                    .hint_text(s.add_dialog.filename_placeholder),
-                            )
-                            .changed()
-                        {
-                            state.filename_manual = !state.filename.trim().is_empty();
-                        }
-                        ui.end_row();
-
-                        ui.label(s.add_dialog.folder);
-                        if folder_picker_row_labeled(
-                            ui,
-                            &mut state.folder,
-                            325.0,
-                            s.add_dialog.browse,
-                        ) {
-                            state.folder_manual = true;
-                        }
-                        ui.end_row();
-
-                        ui.label(s.add_dialog.category);
-                        let cats = &cats_snapshot;
-                        let selected_cat_label = state
-                            .category_id
-                            .and_then(|cid| cats.iter().find(|c| c.id == cid))
-                            .map(|c| c.name.clone())
-                            .unwrap_or_else(|| s.common.none.to_string());
-                        egui::ComboBox::from_id_salt("add_cat_combo")
-                            .selected_text(selected_cat_label)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_value(&mut state.category_id, None, s.common.none)
-                                    .clicked()
-                                {
-                                    state.category_manual = true;
-                                }
-                                for c in cats {
-                                    if ui
-                                        .selectable_value(&mut state.category_id, Some(c.id), &c.name)
-                                        .clicked()
-                                    {
-                                        state.category_manual = true;
-                                        if c.use_path {
-                                            state.folder = c.path.clone();
-                                            state.folder_manual = false;
-                                        }
-                                    }
-                                }
-                            });
-                        ui.end_row();
-
-                        ui.label(s.add_dialog.queue);
-                        let queues = self.manager.queue_manager().get_all();
-                        let selected_q_label = state
-                            .queue_id
-                            .and_then(|qid| queues.iter().find(|q| q.id == qid))
-                            .map(|q| q.name.clone())
-                            .unwrap_or_else(|| s.common.none.to_string());
-                        egui::ComboBox::from_id_salt("add_q_combo")
-                            .selected_text(selected_q_label)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut state.queue_id, None, s.common.none);
-                                for q in &queues {
-                                    ui.selectable_value(&mut state.queue_id, Some(q.id), &q.name);
-                                }
-                            });
-                        ui.end_row();
-                    });
-
-                if let Some((ok, msg)) = &state.probe_result {
-                    ui.add_space(4.0);
-                    let (fg, bg) = if *ok {
-                        (p.info, p.info_bg)
-                    } else {
-                        (p.error, p.error_bg)
-                    };
-                    inline_banner(ui, msg, fg, bg, fg.linear_multiply(0.45));
-                }
-
-                // Progressive disclosure: Advanced section collapsed by default
-                ui.add_space(6.0);
-                let toggle_lbl = if state.show_advanced {
-                    s.add_dialog.advanced_hide
-                } else {
-                    s.add_dialog.advanced_show
-                };
-                if ui.small_button(toggle_lbl).clicked() {
-                    state.show_advanced = !state.show_advanced;
-                }
-
-                if state.show_advanced {
-                    ui.add_space(4.0);
-                    card_frame(p).show(ui, |ui| {
-                        egui::Grid::new("add_dl_adv_grid")
+                        egui::Grid::new("add_dl_grid")
                             .num_columns(2)
                             .spacing([12.0, 8.0])
                             .show(ui, |ui| {
-                                ui.label(s.add_dialog.threads);
-                                ui.add(egui::DragValue::new(&mut state.threads).range(1..=32));
-                                ui.end_row();
-
-                                ui.label(s.add_dialog.speed_limit_kbps);
+                                ui.label(s.add_dialog.url);
                                 ui.horizontal(|ui| {
                                     ui.add(
-                                        egui::DragValue::new(&mut state.speed_limit_kbps)
-                                            .range(0..=1_000_000),
+                                        egui::TextEdit::singleline(&mut state.url)
+                                            .desired_width(345.0)
+                                            .hint_text(s.add_dialog.url_placeholder),
                                     );
-                                    ui.label(
-                                        RichText::new(s.add_dialog.speed_limit_hint)
-                                            .small()
-                                            .color(p.muted),
-                                    );
+                                    let btn_text = if state.probing {
+                                        s.add_dialog.probing
+                                    } else {
+                                        s.add_dialog.probe
+                                    };
+                                    let url_ok = validate_http_url(state.url.trim()).is_ok();
+                                    if ui
+                                        .add_enabled(
+                                            !state.probing && url_ok,
+                                            egui::Button::new(btn_text),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.auto_probe_due = None;
+                                        self.start_probe(ctx, &mut state);
+                                    }
                                 });
                                 ui.end_row();
 
-                                ui.label(s.add_dialog.duplicate_strategy);
-                                let dup_lbl = match state.duplicate_strategy {
-                                    OnDuplicateStrategy::AddNumber => s.add_dialog.dup_add_number,
-                                    OnDuplicateStrategy::Override => s.add_dialog.dup_override,
-                                    OnDuplicateStrategy::Abort => s.add_dialog.dup_abort,
-                                };
-                                egui::ComboBox::from_id_salt("add_dup_combo")
-                                    .selected_text(dup_lbl)
+                                ui.label(s.add_dialog.filename);
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut state.filename)
+                                            .desired_width(440.0)
+                                            .hint_text(s.add_dialog.filename_placeholder),
+                                    )
+                                    .changed()
+                                {
+                                    state.filename_manual = !state.filename.trim().is_empty();
+                                }
+                                ui.end_row();
+
+                                ui.label(s.add_dialog.folder);
+                                if folder_picker_row_labeled(
+                                    ui,
+                                    &mut state.folder,
+                                    345.0,
+                                    s.add_dialog.browse,
+                                ) {
+                                    state.folder_manual = true;
+                                }
+                                ui.end_row();
+
+                                ui.label(s.add_dialog.category);
+                                let cats = &cats_snapshot;
+                                let selected_cat_label = state
+                                    .category_id
+                                    .and_then(|cid| cats.iter().find(|c| c.id == cid))
+                                    .map(|c| c.name.clone())
+                                    .unwrap_or_else(|| s.common.none.to_string());
+                                egui::ComboBox::from_id_salt("add_cat_combo")
+                                    .selected_text(selected_cat_label)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut state.duplicate_strategy,
-                                            OnDuplicateStrategy::AddNumber,
-                                            s.add_dialog.dup_add_number,
-                                        );
-                                        ui.selectable_value(
-                                            &mut state.duplicate_strategy,
-                                            OnDuplicateStrategy::Override,
-                                            s.add_dialog.dup_override,
-                                        );
-                                        ui.selectable_value(
-                                            &mut state.duplicate_strategy,
-                                            OnDuplicateStrategy::Abort,
-                                            s.add_dialog.dup_abort,
-                                        );
+                                        if ui
+                                            .selectable_value(
+                                                &mut state.category_id,
+                                                None,
+                                                s.common.none,
+                                            )
+                                            .clicked()
+                                        {
+                                            state.category_manual = true;
+                                        }
+                                        for c in cats {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut state.category_id,
+                                                    Some(c.id),
+                                                    &c.name,
+                                                )
+                                                .clicked()
+                                            {
+                                                state.category_manual = true;
+                                                if c.use_path {
+                                                    state.folder = c.path.clone();
+                                                    state.folder_manual = false;
+                                                }
+                                            }
+                                        }
                                     });
                                 ui.end_row();
 
-                                ui.label(s.add_dialog.download_page);
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.download_page)
-                                        .desired_width(350.0)
-                                        .hint_text(s.add_dialog.download_page_placeholder),
-                                );
-                                ui.end_row();
-
-                                ui.label(s.add_dialog.headers);
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut state.headers_text)
-                                        .desired_width(350.0)
-                                        .desired_rows(3)
-                                        .hint_text(s.add_dialog.headers_placeholder),
-                                );
+                                ui.label(s.add_dialog.queue);
+                                let queues = self.manager.queue_manager().get_all();
+                                let selected_q_label = state
+                                    .queue_id
+                                    .and_then(|qid| queues.iter().find(|q| q.id == qid))
+                                    .map(|q| q.name.clone())
+                                    .unwrap_or_else(|| s.common.none.to_string());
+                                egui::ComboBox::from_id_salt("add_q_combo")
+                                    .selected_text(selected_q_label)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut state.queue_id,
+                                            None,
+                                            s.common.none,
+                                        );
+                                        for q in &queues {
+                                            ui.selectable_value(
+                                                &mut state.queue_id,
+                                                Some(q.id),
+                                                &q.name,
+                                            );
+                                        }
+                                    });
                                 ui.end_row();
                             });
-                        ui.checkbox(&mut state.is_hls, s.add_dialog.is_hls);
+
+                        if let Some((ok, msg)) = &state.probe_result {
+                            ui.add_space(4.0);
+                            let (fg, bg) = if *ok {
+                                (p.info, p.info_bg)
+                            } else {
+                                (p.error, p.error_bg)
+                            };
+                            inline_banner(ui, msg, fg, bg, fg.linear_multiply(0.45));
+                        }
+
+                        // Extension payloads stay folded: tell the user what was
+                        // attached instead of dumping dozens of headers into the form.
+                        if state.browser_header_count > 0 || state.browser_has_page {
+                            ui.add_space(4.0);
+                            let note = s.fmt_ext_prefill_note(
+                                state.browser_header_count,
+                                state.browser_has_page,
+                            );
+                            inline_banner(
+                                ui,
+                                &note,
+                                p.info,
+                                p.info_bg,
+                                p.info.linear_multiply(0.45),
+                            );
+                        }
+
+                        // Progressive disclosure: Advanced starts collapsed.
+                        ui.add_space(6.0);
+                        let toggle_lbl = if state.show_advanced {
+                            s.add_dialog.advanced_hide
+                        } else {
+                            s.add_dialog.advanced_show
+                        };
+                        if secondary_button(ui, toggle_lbl, p).clicked() {
+                            state.show_advanced = !state.show_advanced;
+                        }
+
+                        if state.show_advanced {
+                            ui.add_space(4.0);
+                            card_frame(p).show(ui, |ui| {
+                                egui::Grid::new("add_dl_adv_grid")
+                                    .num_columns(2)
+                                    .spacing([12.0, 8.0])
+                                    .show(ui, |ui| {
+                                        ui.label(s.add_dialog.threads);
+                                        ui.add(
+                                            egui::DragValue::new(&mut state.threads).range(1..=32),
+                                        );
+                                        ui.end_row();
+
+                                        ui.label(s.add_dialog.speed_limit_kbps);
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::DragValue::new(&mut state.speed_limit_kbps)
+                                                    .range(0..=1_000_000),
+                                            );
+                                            ui.label(
+                                                RichText::new(s.add_dialog.speed_limit_hint)
+                                                    .small()
+                                                    .color(p.muted),
+                                            );
+                                        });
+                                        ui.end_row();
+
+                                        ui.label(s.add_dialog.duplicate_strategy);
+                                        let dup_lbl = match state.duplicate_strategy {
+                                            OnDuplicateStrategy::AddNumber => {
+                                                s.add_dialog.dup_add_number
+                                            }
+                                            OnDuplicateStrategy::Override => {
+                                                s.add_dialog.dup_override
+                                            }
+                                            OnDuplicateStrategy::Abort => s.add_dialog.dup_abort,
+                                        };
+                                        egui::ComboBox::from_id_salt("add_dup_combo")
+                                            .selected_text(dup_lbl)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut state.duplicate_strategy,
+                                                    OnDuplicateStrategy::AddNumber,
+                                                    s.add_dialog.dup_add_number,
+                                                );
+                                                ui.selectable_value(
+                                                    &mut state.duplicate_strategy,
+                                                    OnDuplicateStrategy::Override,
+                                                    s.add_dialog.dup_override,
+                                                );
+                                                ui.selectable_value(
+                                                    &mut state.duplicate_strategy,
+                                                    OnDuplicateStrategy::Abort,
+                                                    s.add_dialog.dup_abort,
+                                                );
+                                            });
+                                        ui.end_row();
+
+                                        ui.label(s.add_dialog.download_page);
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut state.download_page)
+                                                .desired_width(420.0)
+                                                .hint_text(s.add_dialog.download_page_placeholder),
+                                        );
+                                        ui.end_row();
+
+                                        ui.label(s.add_dialog.headers);
+                                        // Cap the height: long browser header lists scroll
+                                        // inside this field instead of blowing up the dialog.
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("add_dl_headers_scroll")
+                                            .max_height(112.0)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::TextEdit::multiline(
+                                                        &mut state.headers_text,
+                                                    )
+                                                    .desired_width(420.0)
+                                                    .desired_rows(4)
+                                                    .hint_text(s.add_dialog.headers_placeholder),
+                                                );
+                                            });
+                                        ui.end_row();
+                                    });
+                                ui.checkbox(&mut state.is_hls, s.add_dialog.is_hls);
+                            });
+                        }
+
+                        // Inline 3-part validation errors
+                        if state.submitted_once && !errors.is_empty() {
+                            ui.add_space(6.0);
+                            for err in &errors {
+                                form_error_label(ui, err, p);
+                            }
+                        } else if state.filename.trim().is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(s.add_dialog.hint_auto_filename)
+                                    .small()
+                                    .color(p.muted),
+                            );
+                        }
                     });
-                }
 
-                // Inline 3-part validation errors
-                let errors = state.validate(s);
-                if state.submitted_once && !errors.is_empty() {
-                    ui.add_space(6.0);
-                    for err in &errors {
-                        form_error_label(ui, err, p);
-                    }
-                } else if state.filename.trim().is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(s.add_dialog.hint_auto_filename)
-                            .small()
-                            .color(p.muted),
-                    );
-                }
-
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 ui.separator();
                 ui.horizontal(|ui| {
                     if !state.remaining_prefills.is_empty() {
@@ -742,6 +817,27 @@ mod tests {
         assert_eq!(state.category_id, Some(1)); // Programs
         assert!(state.folder.ends_with("Programs"));
         assert!(state.auto_probe_due.is_some());
+    }
+
+    #[test]
+    fn browser_prefill_keeps_advanced_collapsed_and_records_attachments() {
+        let dl_dir = r"C:\Downloads\ABDM";
+        let cats = default_categories(Path::new(dl_dir));
+        let mut prefill = AddDownloadPrefill::from_url("https://example.com/file.zip");
+        prefill
+            .headers
+            .insert("Referer".into(), "https://example.com/".into());
+        prefill
+            .headers
+            .insert("User-Agent".into(), "Mozilla/5.0".into());
+        prefill.download_page = Some("https://example.com/".into());
+
+        let state = AddDialogState::from_prefill(prefill, dl_dir, 8, &cats, vec![]);
+
+        assert!(!state.show_advanced, "extension prefills must start folded");
+        assert_eq!(state.browser_header_count, 2);
+        assert!(state.browser_has_page);
+        assert!(state.headers_text.contains("User-Agent: Mozilla/5.0"));
     }
 
     #[test]

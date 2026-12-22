@@ -84,6 +84,27 @@ impl Strings {
         }
     }
 
+    /// Explains that browser-extension data was attached and stays folded under Advanced.
+    pub fn fmt_ext_prefill_note(&self, header_count: usize, has_page: bool) -> String {
+        match (self.locale, header_count > 0, has_page) {
+            (Locale::En, true, true) => format!(
+                "From the browser extension: {header_count} request header(s) and a referer page were attached. Review them under Advanced."
+            ),
+            (Locale::En, true, false) => format!(
+                "From the browser extension: {header_count} request header(s) were attached. Review them under Advanced."
+            ),
+            (Locale::En, false, true) => "From the browser extension: a referer page was attached. Review it under Advanced.".to_string(),
+            (Locale::ZhCn, true, true) => format!(
+                "来自浏览器扩展：已附带 {header_count} 项请求头与来源页面，可在“高级选项”中查看或修改。"
+            ),
+            (Locale::ZhCn, true, false) => format!(
+                "来自浏览器扩展：已附带 {header_count} 项请求头，可在“高级选项”中查看或修改。"
+            ),
+            (Locale::ZhCn, false, true) => "来自浏览器扩展：已附带来源页面，可在“高级选项”中查看或修改。".to_string(),
+            _ => String::new(),
+        }
+    }
+
     pub fn fmt_progress_window_title(&self, percent: u8, name: &str) -> String {
         format!("{percent}% — {name}")
     }
