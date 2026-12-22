@@ -311,4 +311,11 @@ pub static EN: Strings = Strings {
         queue_started: "Queue started.",
         queue_stopped: "Queue stopped.",
     },
+    tray: TrayStrings {
+        tooltip: "ABDM-rs — Download Manager",
+        show_window: "Show main window",
+        exit: "Exit",
+        balloon_title: "ABDM-rs is still running",
+        balloon_body: "Click the tray icon to reopen the window, or right-click it to exit.",
+    },
 };

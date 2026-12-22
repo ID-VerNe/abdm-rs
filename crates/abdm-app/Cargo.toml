@@ -32,6 +32,7 @@ url = { workspace = true }
 uuid = { workspace = true }
 parking_lot = { workspace = true }
 reqwest = { workspace = true }
+raw-window-handle = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

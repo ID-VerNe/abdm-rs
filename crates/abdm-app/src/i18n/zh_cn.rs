@@ -311,4 +311,11 @@ pub static ZH_CN: Strings = Strings {
         queue_started: "队列已启动。",
         queue_stopped: "队列已停止。",
     },
+    tray: TrayStrings {
+        tooltip: "ABDM-rs 下载管理器",
+        show_window: "显示主窗口",
+        exit: "退出程序",
+        balloon_title: "ABDM-rs 仍在后台运行",
+        balloon_body: "点击托盘图标可重新打开窗口，右键点击图标可退出程序。",
+    },
 };

@@ -13,10 +13,13 @@ pub mod shell;
 pub mod single_instance;
 pub mod sparse_file;
 pub mod startup;
+pub mod taskbar;
+pub mod tray;
 
 pub use error::{WinError, WinResult};
 pub use keep_awake::KeepAwakeGuard;
 pub use proxy::SystemProxySettings;
 pub use registry::RegRoot;
 pub use shell::DiskSpaceInfo;
+pub use tray::{TrayCommand, TrayIcon, TrayLabels};
 pub use single_instance::SingleInstanceGuard;

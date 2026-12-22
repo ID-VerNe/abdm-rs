@@ -10,7 +10,7 @@ Windows-only Rust port of ABDownloadManager, built as a 5-crate Cargo workspace 
 | `crates/abdm-win` | Windows OS integration with isolated test hooks and `UnsupportedPlatform` fallbacks on non-Windows targets | `registry`, `sparse_file`, `startup`, `deeplink`, `paths`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `idle_time`, `shell`, `single_instance` |
 | `crates/abdm-bridge` | Browser extension compatibility bridge (local HTTP REST server + Chrome/Firefox Native Messaging stdio host & manifest installer) | `models`, `backend`, `http_server`, `client`, `native_messaging/` (`messages`, `stdio`, `router`, `host`, `manifest`) |
 | `crates/abdm-engine` | Async download engine (HTTP multi-connection + dynamic part splitting, HLS M3U8), persistence lifecycle, and progress monitor | `http_client`, `destination`, `hls_parser`, `job`, `job_common`, `http_downloader/` (`mod`, `prepare`, `pool`, `part_worker`), `hls_downloader/` (`mod`, `prepare`, `segment_worker`), `manager`, `monitor` |
-| `crates/abdm-app` | Runnable Windows desktop binary (`abdm-rs.exe`): `clap` CLI, `eframe`/`egui` GUI, themes, EN/zh-CN i18n, auto-updater, and bridge wiring | `main`, `cli`, `backend`, `headless`, `native_host`, `theme`, `updater`, `view_model`, `i18n/` (`locale`, `catalog`, `en`, `zh_cn`, `format`), `gui/` (`mod`, `state`, `toolbar`, `sidebar`, `download_table`, `status_bar`, `update_banner`, `add_download_dialog`, `progress_dialog`, `settings_dialog/`, `queue_dialog`, `category_dialog`, `widgets`) |
+| `crates/abdm-app` | Runnable Windows desktop binary (`abdm-rs.exe`): `clap` CLI, `eframe`/`egui` GUI, themes, EN/zh-CN i18n, auto-updater, and bridge wiring | `main`, `cli`, `backend`, `headless`, `native_host`, `theme`, `updater`, `view_model`, `i18n/` (`locale`, `catalog`, `en`, `zh_cn`, `format`), `gui/` (`mod`, `state`, `tray`, `toolbar`, `sidebar`, `download_table`, `status_bar`, `update_banner`, `add_download_dialog`, `progress_dialog`, `settings_dialog/`, `queue_dialog`, `category_dialog`, `widgets`) |
 
 ## Quick Start & CLI Usage
 
@@ -26,8 +26,8 @@ Exact CLI flags and subcommands from [`crates/abdm-app/src/cli.rs`](crates/abdm-
 abdm-rs [OPTIONS] [COMMAND]
 
 Options:
-  --minimized           Launch minimized to taskbar/tray
-  --background          Launch in background mode (silent startup)
+  --minimized           Launch minimized to the system tray
+  --background          Launch silently in the background (minimized to the system tray)
   --add <URL>           Pre-fill the Add Download dialog with this URL on launch
   --port <PORT>         Override the browser integration HTTP server port
   --debug               Enable verbose debug logging
@@ -66,6 +66,7 @@ See [`crates/abdm-bridge/README.md`](crates/abdm-bridge/README.md) for full prot
 - **Settings dialog**: `Apply` saves changes and keeps the dialog open; `Save` applies and closes; `Cancel` (or `Esc` / window close) discards the draft and closes.
 - **Clipboard pre-fill**: opening `Add URL` without an explicit prefill reads the Windows clipboard and fills the first HTTP(S) URL it contains.
 - **Delete default**: Settings → Download → "Delete local file by default" pre-checks "Also delete file from disk" for finished downloads.
+- **Close to tray** (`crates/abdm-app/src/gui/tray.rs`, `crates/abdm-win/src/tray.rs`, `crates/abdm-win/src/taskbar.rs`): clicking the main window's close button does not exit the app. The window is minimized while its taskbar button is removed (`ITaskbarList`), and a notification-area icon (left click restores the main window, right click opens "Show main window" / "Exit", tooltip and menu follow the UI language) keeps the app reachable. Browser wake-ups still open only the standalone Add Download window while the main window stays in the tray. Only tray "Exit" and the updater's "Restart and install" (which call the same internal quit path) terminate the process. `--minimized` / `--background` start directly in the tray.
 - **Keyboard shortcuts** (`crates/abdm-app/src/gui/state.rs`):
   - `Ctrl+N` — open Add Download dialog
   - `Ctrl+F` — focus search box
@@ -95,10 +96,10 @@ cargo build --release --workspace
 
 ## Verification Status & Caveats
 
-- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (24), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (41, including updater timestamp version/asset parsing).
+- Automated tests cover all 5 crates: `abdm-core` (16), `abdm-win` (27), `abdm-bridge` (14 unit + 5 integration), `abdm-engine` (11 unit + 15 integration, including local embedded `axum` HTTP/HLS/redirect/retry/ETag/monitor tests), and `abdm-app` (43, including updater timestamp version/asset parsing and i18n catalog completeness).
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo build --release --workspace` pass with 0 warnings.
 - Verified against a live GitHub Releases redirect (`ABDownloadManager_1.12.0_windows_x64.exe`, 78,746,114 bytes) with matching SHA-256 across two downloaded copies.
-- Not auto-tested in CI/unit tests: live Chrome/Edge extension popup & capture UI, Explorer/ShellExecute GUI launch calls (`reveal_in_explorer`, `open_path`, `open_folder`, `open_url`), external real HTTP/SOCKS proxy forwarding, and disk-full `NoSpaceInStorage` fault injection.
+- Not auto-tested in CI/unit tests: live Chrome/Edge extension popup & capture UI, real mouse clicks on the notification-area icon / its context menu (the Win32 callback path, restore, close-to-tray state and quit flow were verified manually with synthetic window messages), Explorer/ShellExecute GUI launch calls (`reveal_in_explorer`, `open_path`, `open_folder`, `open_url`), external real HTTP/SOCKS proxy forwarding, and disk-full `NoSpaceInStorage` fault injection.
 
 ## Acknowledgements
 

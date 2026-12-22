@@ -8,6 +8,7 @@ mod sidebar;
 mod state;
 mod status_bar;
 mod toolbar;
+mod tray;
 mod update_banner;
 mod widgets;
 
@@ -27,6 +28,7 @@ use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, Monit
 use abdm_win::appearance::{is_system_dark_mode, system_locale};
 use abdm_win::keep_awake::KeepAwakeGuard;
 use abdm_win::single_instance::SingleInstanceGuard;
+use abdm_win::tray::{TrayCommand, TrayIcon};
 use eframe::egui;
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Runtime;
@@ -114,6 +116,14 @@ pub struct AbdmApp {
     toast: Option<(ToastKind, String, std::time::Instant)>,
     port_override: Option<u16>,
     shutdown_done: bool,
+    tray_icon: Option<TrayIcon>,
+    tray_commands: Arc<Mutex<Vec<TrayCommand>>>,
+    tray_hidden: bool,
+    pending_hide_to_tray: bool,
+    tray_balloon_pending: bool,
+    tray_hint_shown: bool,
+    allow_close: bool,
+    root_hwnd: Option<isize>,
 }
 
 impl AbdmApp {
@@ -211,6 +221,9 @@ impl AbdmApp {
         let locale = lang_pref.resolve(system_locale().as_deref());
         let strings = locale.strings();
 
+        let tray_commands: Arc<Mutex<Vec<TrayCommand>>> = Arc::new(Mutex::new(Vec::new()));
+        let tray_icon = tray::create_tray_icon(&cc.egui_ctx, strings, Arc::clone(&tray_commands));
+
         let mut app = Self {
             rt,
             manager,
@@ -260,6 +273,14 @@ impl AbdmApp {
             toast: None,
             port_override: opts.port_override,
             shutdown_done: false,
+            tray_icon,
+            tray_commands,
+            tray_hidden: false,
+            pending_hide_to_tray: false,
+            tray_balloon_pending: false,
+            tray_hint_shown: false,
+            allow_close: false,
+            root_hwnd: None,
         };
 
         if app.settings.api_enabled {
@@ -274,6 +295,9 @@ impl AbdmApp {
         if opts.minimized || opts.background {
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            if app.tray_icon.is_some() {
+                app.pending_hide_to_tray = true;
+            }
         }
         Ok(app)
     }
@@ -322,6 +346,7 @@ impl AbdmApp {
         self.settings.language = pref.to_option();
         self.locale = pref.resolve(system_locale().as_deref());
         self.strings = self.locale.strings();
+        self.refresh_tray_labels();
         if persist {
             self.persist_settings();
         }
@@ -407,6 +432,7 @@ impl AbdmApp {
             return;
         }
         self.shutdown_done = true;
+        drop(self.tray_icon.take());
         self.stop_bridge_server();
         if let Some(monitor) = self.monitor.take() {
             monitor.stop();
@@ -419,7 +445,14 @@ impl AbdmApp {
 }
 
 impl eframe::App for AbdmApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(hwnd) = tray::root_window_hwnd(frame) {
+            self.root_hwnd = Some(hwnd);
+        }
+        self.handle_tray_commands(ctx);
+        self.handle_close_request(ctx);
+        self.sync_tray_state(ctx);
+
         if let Some(mon) = &self.monitor {
             self.snapshot = mon.snapshot();
         }

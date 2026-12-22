@@ -21,6 +21,7 @@ pub struct Strings {
     pub delete_confirm: DeleteConfirmStrings,
     pub update: UpdateStrings,
     pub toast: ToastStrings,
+    pub tray: TrayStrings,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -357,4 +358,13 @@ pub struct ToastStrings {
     pub link_copied: &'static str,
     pub queue_started: &'static str,
     pub queue_stopped: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrayStrings {
+    pub tooltip: &'static str,
+    pub show_window: &'static str,
+    pub exit: &'static str,
+    pub balloon_title: &'static str,
+    pub balloon_body: &'static str,
 }

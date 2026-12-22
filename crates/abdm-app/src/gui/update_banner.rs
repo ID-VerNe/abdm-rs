@@ -74,7 +74,7 @@ impl AbdmApp {
         };
         match updater::launch_installer(&installer) {
             Ok(()) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.begin_quit(ctx);
             }
             Err(e) => {
                 let msg = self.strings.fmt_update_failed(&e.to_string());

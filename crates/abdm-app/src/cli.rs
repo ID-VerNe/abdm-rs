@@ -10,11 +10,11 @@ use clap::{Parser, Subcommand, ValueEnum};
     long_about = "Windows desktop download manager with multi-connection segmented downloads, HLS support, queues, categories, and Chrome/Edge browser extension bridge compatibility."
 )]
 pub struct Cli {
-    /// Launch minimized to taskbar/tray
+    /// Launch minimized to the system tray
     #[arg(long)]
     pub minimized: bool,
 
-    /// Launch in background mode (silent startup)
+    /// Launch silently in the background (minimized to the system tray)
     #[arg(long)]
     pub background: bool,
 

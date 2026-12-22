@@ -73,12 +73,14 @@ eframe = { version = "0.31", default-features = false, features = ["default_font
 egui = "0.31"
 egui_extras = { version = "0.31", features = ["default"] }
 rfd = "0.15"
+raw-window-handle = "0.6"
 
 # Windows & OS
 dirs = "6"
 winreg = "0.55"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Globalization",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -86,6 +88,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_DataExchange",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Power",

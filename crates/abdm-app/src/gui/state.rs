@@ -162,8 +162,7 @@ impl AbdmApp {
                         self.request_add_dialog_focus();
                         ctx.request_repaint();
                     } else {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        self.restore_main_window(ctx);
                     }
                 }
                 UiIncomingEvent::StatusMessage(msg) => self.set_toast(ToastKind::Info, msg),

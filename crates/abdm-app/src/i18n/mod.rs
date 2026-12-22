@@ -306,6 +306,13 @@ mod tests {
         assert_non_empty("toast.link_copied", s.toast.link_copied);
         assert_non_empty("toast.queue_started", s.toast.queue_started);
         assert_non_empty("toast.queue_stopped", s.toast.queue_stopped);
+
+        // Tray
+        assert_non_empty("tray.tooltip", s.tray.tooltip);
+        assert_non_empty("tray.show_window", s.tray.show_window);
+        assert_non_empty("tray.exit", s.tray.exit);
+        assert_non_empty("tray.balloon_title", s.tray.balloon_title);
+        assert_non_empty("tray.balloon_body", s.tray.balloon_body);
     }
 
     #[test]
