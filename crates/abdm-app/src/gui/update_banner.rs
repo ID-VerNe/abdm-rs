@@ -125,7 +125,9 @@ impl AbdmApp {
         egui::Frame::NONE
             .fill(p.info_bg)
             .stroke(egui::Stroke::new(1.0_f32, p.info.linear_multiply(0.45)))
-            .corner_radius(egui::CornerRadius::same(6))
+            .corner_radius(egui::CornerRadius::same(
+                crate::theme::CONTROL_CORNER_RADIUS,
+            ))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());

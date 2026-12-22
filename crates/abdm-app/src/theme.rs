@@ -5,6 +5,12 @@ use egui::{
     TextStyle, Visuals,
 };
 
+/// Shared corner radius for every in-panel control and surface:
+/// buttons, inputs, pills, chips, tabs, badges, cards, banners, progress bars and sidebar rows.
+pub const CONTROL_CORNER_RADIUS: u8 = 6;
+/// Shared corner radius for elevated overlay containers (windows and menus).
+pub const CONTAINER_CORNER_RADIUS: u8 = 8;
+
 /// User-facing theme preference persisted in `AppSettings.theme`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemePreference {
@@ -340,8 +346,8 @@ fn visuals_for_palette(p: ThemePalette) -> Visuals {
     visuals.selection.stroke = Stroke::new(1.5_f32, p.focus_ring);
 
     visuals.window_stroke = Stroke::new(1.0_f32, p.border);
-    visuals.window_corner_radius = CornerRadius::same(10);
-    visuals.menu_corner_radius = CornerRadius::same(8);
+    visuals.window_corner_radius = CornerRadius::same(CONTAINER_CORNER_RADIUS);
+    visuals.menu_corner_radius = CornerRadius::same(CONTAINER_CORNER_RADIUS);
 
     visuals.window_shadow = if p.is_light {
         Shadow {
@@ -378,31 +384,31 @@ fn visuals_for_palette(p: ThemePalette) -> Visuals {
     visuals.widgets.noninteractive.weak_bg_fill = p.panel_alt;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.divider);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.on_background);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(4);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     visuals.widgets.inactive.bg_fill = p.surface;
     visuals.widgets.inactive.weak_bg_fill = p.surface;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.control_border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     visuals.widgets.hovered.bg_fill = p.hover_bg;
     visuals.widgets.hovered.weak_bg_fill = p.hover_bg;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.primary_variant);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     visuals.widgets.active.bg_fill = p.selected_bg;
     visuals.widgets.active.weak_bg_fill = p.selected_bg;
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, p.focus_ring);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.corner_radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     visuals.widgets.open.bg_fill = p.surface_elevated;
     visuals.widgets.open.weak_bg_fill = p.surface_elevated;
     visuals.widgets.open.bg_stroke = Stroke::new(1.5_f32, p.focus_ring);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
-    visuals.widgets.open.corner_radius = CornerRadius::same(6);
+    visuals.widgets.open.corner_radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     visuals
 }
@@ -712,6 +718,19 @@ mod tests {
                 Some(egui::CursorIcon::PointingHand)
             );
             assert_eq!(style.visuals.widgets.inactive.bg_stroke.color, p.control_border);
+            let control = CornerRadius::same(CONTROL_CORNER_RADIUS);
+            let container = CornerRadius::same(CONTAINER_CORNER_RADIUS);
+            for w in [
+                &style.visuals.widgets.noninteractive,
+                &style.visuals.widgets.inactive,
+                &style.visuals.widgets.hovered,
+                &style.visuals.widgets.active,
+                &style.visuals.widgets.open,
+            ] {
+                assert_eq!(w.corner_radius, control, "theme {kind:?} control corners unified");
+            }
+            assert_eq!(style.visuals.window_corner_radius, container);
+            assert_eq!(style.visuals.menu_corner_radius, container);
             assert!(style.spacing.interact_size.y >= 28.0);
             assert!(style.spacing.scroll.floating);
             assert_eq!(style.text_styles[&TextStyle::Heading].size, 18.0);

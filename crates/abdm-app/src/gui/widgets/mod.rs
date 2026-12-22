@@ -8,7 +8,7 @@ use abdm_core::{AppSettings, DownloadId, DownloadJobStatus, PartDownloadStatus, 
 use abdm_engine::{HttpClientConfig, UiPart};
 use egui::{Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::theme::ThemePalette;
+use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS};
 use crate::view_model::{RowStatusKind, SidebarFilter};
 
 pub use buttons::*;
@@ -31,7 +31,7 @@ pub fn card_frame(p: ThemePalette) -> egui::Frame {
     egui::Frame::NONE
         .fill(p.surface_elevated)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(CONTROL_CORNER_RADIUS))
         .inner_margin(Margin::same(12))
 }
 
@@ -61,7 +61,7 @@ pub fn inline_banner(
     egui::Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(CONTROL_CORNER_RADIUS))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -124,7 +124,7 @@ pub fn progress_bar(
     let h = height.max(6.0);
     let desired = Vec2::new(ui.available_width().max(48.0), h);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
-    let radius = CornerRadius::same((h / 2.0).round().clamp(3.0, 10.0) as u8);
+    let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     ui.painter().rect_filled(rect, radius, p.neutral_bg);
     ui.painter().rect_stroke(
@@ -214,7 +214,7 @@ pub fn status_badge(
     egui::Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.32)))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(CONTROL_CORNER_RADIUS))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(format!("{dot} {txt}")).small().strong().color(fg));
@@ -228,7 +228,7 @@ pub fn status_pill(ui: &mut egui::Ui, label: &str, kind: RowStatusKind, p: Theme
     egui::Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.28)))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(CONTROL_CORNER_RADIUS))
         .inner_margin(Margin::symmetric(7, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(format!("{glyph} {label}")).small().color(fg));
@@ -291,7 +291,8 @@ pub fn sidebar_item(
         Color32::TRANSPARENT
     };
     if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(CONTROL_CORNER_RADIUS), fill);
     }
 
     if selected {
@@ -322,7 +323,7 @@ pub fn sidebar_item(
     );
     ui.painter().galley(text_pos, galley, text_color);
 
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
 
     if resp.clicked() {
         *active = target;
@@ -343,7 +344,7 @@ pub fn render_segmented_part_bar_labeled(
 ) {
     let desired = Vec2::new(ui.available_width().max(120.0), 22.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     ui.painter().rect_filled(rect, radius, p.neutral_bg);
 
@@ -551,6 +552,49 @@ mod tests {
         let tiny = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 120.0));
         let floor = dialog_screen_limit_for(tiny);
         assert_eq!(floor, Vec2::new(360.0, 260.0));
+    }
+
+    #[test]
+    fn compact_buttons_keep_compact_heights_with_uniform_corners() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Light);
+        let mut heights = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                heights.push((
+                    "chip",
+                    status_chip_button(ui, "限速：不限速", true, "tip", p)
+                        .rect
+                        .height(),
+                ));
+                heights.push((
+                    "pill",
+                    pill_button(ui, "EN", p.on_surface, p.neutral_bg, "tip", p)
+                        .rect
+                        .height(),
+                ));
+                heights.push(("mini", mini_button(ui, "+ New", "tip", p).rect.height()));
+                heights.push(("icon", icon_button(ui, "×", "tip", p).rect.height()));
+                heights.push(("secondary", secondary_button(ui, "Cancel", p).rect.height()));
+                heights.push((
+                    "primary",
+                    primary_button(ui, "+ Add URL", true, p).rect.height(),
+                ));
+            });
+        });
+        let h = |name: &str| {
+            heights
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| panic!("missing {name}: {heights:?}"))
+        };
+        assert_eq!(h("chip"), 20.0, "status chip fits the 24px status-bar inner height");
+        assert_eq!(h("pill"), 26.0);
+        assert_eq!(h("mini"), 22.0);
+        assert_eq!(h("icon"), 24.0);
+        assert_eq!(h("secondary"), 28.0);
+        assert_eq!(h("primary"), 28.0);
     }
 
     #[test]

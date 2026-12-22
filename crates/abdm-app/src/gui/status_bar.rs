@@ -13,11 +13,11 @@ impl AbdmApp {
         let s = self.strings;
 
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(30.0)
+            .exact_height(32.0)
             .frame(
                 egui::Frame::NONE
                     .fill(p.surface)
-                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .inner_margin(egui::Margin::symmetric(12, 4))
                     .stroke(Stroke::new(1.0_f32, p.divider)),
             )
             .show(ctx, |ui| {

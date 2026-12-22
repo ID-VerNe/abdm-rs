@@ -1,6 +1,6 @@
 use egui::{Color32, CornerRadius, Response, RichText, Stroke, Vec2};
 
-use crate::theme::ThemePalette;
+use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS};
 
 #[derive(Clone, Copy)]
 struct ButtonStyle {
@@ -67,12 +67,15 @@ fn styled_button(ui: &mut egui::Ui, text: &str, enabled: bool, style: ButtonStyl
         if style.small {
             rich = rich.small();
         }
-        ui.add_enabled(
-            enabled,
-            egui::Button::new(rich)
-                .min_size(style.min_size)
-                .corner_radius(corner),
-        )
+        let mut button = egui::Button::new(rich)
+            .min_size(style.min_size)
+            .corner_radius(corner);
+        // `Button::small` skips egui's `interact_size.y` floor (28px) so compact
+        // controls (status chip, pills, sidebar mini buttons) keep their own height.
+        if style.small {
+            button = button.small();
+        }
+        ui.add_enabled(enabled, button)
     })
     .inner
 }
@@ -85,7 +88,7 @@ fn disabled_style(p: ThemePalette, strong: bool) -> ButtonStyle {
         fg: p.muted,
         border: p.border,
         hover_border: p.border,
-        radius: 6,
+        radius: CONTROL_CORNER_RADIUS,
         strong,
         small: false,
         padding: None,
@@ -102,7 +105,7 @@ fn secondary_style(p: ThemePalette, enabled: bool) -> ButtonStyle {
             fg: p.on_surface,
             border: p.control_border,
             hover_border: p.primary_variant,
-            radius: 6,
+            radius: CONTROL_CORNER_RADIUS,
             strong: false,
             small: false,
             padding: None,
@@ -127,7 +130,7 @@ fn danger_outline_style(p: ThemePalette, enabled: bool) -> ButtonStyle {
             fg: p.error,
             border: p.error,
             hover_border: p.error,
-            radius: 6,
+            radius: CONTROL_CORNER_RADIUS,
             strong: false,
             small: false,
             padding: None,
@@ -153,7 +156,7 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool, p: ThemePale
             fg: p.on_primary,
             border: p.primary,
             hover_border: p.primary_hover,
-            radius: 6,
+            radius: CONTROL_CORNER_RADIUS,
             strong: true,
             small: false,
             padding: None,
@@ -163,14 +166,14 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool, p: ThemePale
         disabled_style(p, true)
     };
     let resp = styled_button(ui, text, enabled, style);
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     resp
 }
 
 /// Shared secondary outlined button (Cancel, Reset, Back, etc.).
 pub fn secondary_button(ui: &mut egui::Ui, text: &str, p: ThemePalette) -> Response {
     let resp = styled_button(ui, text, true, secondary_style(p, true));
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     resp
 }
 
@@ -182,7 +185,7 @@ pub fn secondary_button_enabled(
     p: ThemePalette,
 ) -> Response {
     let resp = styled_button(ui, text, enabled, secondary_style(p, enabled));
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     resp
 }
 
@@ -195,14 +198,14 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str, p: ThemePalette) -> Response
         fg: p.on_error,
         border: p.danger_fill(),
         hover_border: p.danger_hover_fill(),
-        radius: 6,
+        radius: CONTROL_CORNER_RADIUS,
         strong: true,
         small: false,
         padding: None,
         min_size: Vec2::new(0.0, 28.0),
     };
     let resp = styled_button(ui, text, true, style);
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     resp
 }
 
@@ -214,7 +217,7 @@ pub fn danger_outline_button_enabled(
     p: ThemePalette,
 ) -> Response {
     let resp = styled_button(ui, text, enabled, danger_outline_style(p, enabled));
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     resp
 }
 
@@ -240,14 +243,14 @@ pub fn pill_button(
         fg,
         border: fg.linear_multiply(0.35),
         hover_border: fg,
-        radius: 13,
+        radius: CONTROL_CORNER_RADIUS,
         strong: true,
         small: true,
         padding: None,
         min_size: Vec2::new(0.0, 26.0),
     };
     let resp = styled_button(ui, label, true, style);
-    paint_focus_ring(ui, &resp, CornerRadius::same(13), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     if tooltip.is_empty() {
         resp
     } else {
@@ -258,7 +261,7 @@ pub fn pill_button(
 /// Tab control for the settings dialog with a persistent accent underline.
 pub fn tab_button(ui: &mut egui::Ui, label: &str, selected: bool, p: ThemePalette) -> Response {
     let base = ButtonStyle {
-        radius: 6,
+        radius: CONTROL_CORNER_RADIUS,
         strong: selected,
         small: false,
         padding: Some(Vec2::new(12.0, 5.0)),
@@ -293,7 +296,7 @@ pub fn tab_button(ui: &mut egui::Ui, label: &str, selected: bool, p: ThemePalett
         );
         ui.painter().rect_filled(bar, CornerRadius::same(1), p.primary_variant);
     }
-    paint_focus_ring(ui, &resp, CornerRadius::same(6), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     resp
 }
 
@@ -305,7 +308,7 @@ pub fn sort_header_button(
     align_right: bool,
     p: ThemePalette,
 ) -> Response {
-    let corner = CornerRadius::same(4);
+    let corner = CornerRadius::same(CONTROL_CORNER_RADIUS);
     let layout = if align_right {
         egui::Layout::right_to_left(egui::Align::Center)
     } else {
@@ -386,14 +389,14 @@ pub fn status_chip_button(
         fg: if active { p.warning } else { p.muted },
         border: if active { p.warning } else { p.control_border },
         hover_border: p.primary_variant,
-        radius: 10,
+        radius: CONTROL_CORNER_RADIUS,
         strong: active,
         small: true,
         padding: Some(Vec2::new(8.0, 2.0)),
         min_size: Vec2::new(0.0, 20.0),
     };
     let resp = styled_button(ui, label, true, style);
-    paint_focus_ring(ui, &resp, CornerRadius::same(10), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     if tooltip.is_empty() {
         resp
     } else {
@@ -411,11 +414,12 @@ pub fn icon_button(
     let style = ButtonStyle {
         padding: Some(Vec2::new(6.0, 2.0)),
         min_size: Vec2::new(24.0, 24.0),
-        radius: 5,
+        radius: CONTROL_CORNER_RADIUS,
+        small: true,
         ..secondary_style(p, true)
     };
     let resp = styled_button(ui, glyph, true, style);
-    paint_focus_ring(ui, &resp, CornerRadius::same(5), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     if tooltip.is_empty() {
         resp
     } else {
@@ -428,12 +432,12 @@ pub fn mini_button(ui: &mut egui::Ui, label: &str, tooltip: &str, p: ThemePalett
     let style = ButtonStyle {
         padding: Some(Vec2::new(8.0, 2.0)),
         min_size: Vec2::new(0.0, 22.0),
-        radius: 5,
+        radius: CONTROL_CORNER_RADIUS,
         small: true,
         ..secondary_style(p, true)
     };
     let resp = styled_button(ui, label, true, style);
-    paint_focus_ring(ui, &resp, CornerRadius::same(5), p);
+    paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     if tooltip.is_empty() {
         resp
     } else {
