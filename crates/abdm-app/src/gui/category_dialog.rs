@@ -1,0 +1,192 @@
+use abdm_core::Category;
+use egui::{RichText, Vec2};
+
+use super::widgets::{folder_picker_row_labeled, form_error_label, primary_button};
+use super::AbdmApp;
+
+pub(super) struct CategoryDialogState {
+    selected_id: Option<i64>,
+    name: String,
+    path: String,
+    use_path: bool,
+    extensions_csv: String,
+    url_patterns_csv: String,
+    submitted_once: bool,
+}
+
+impl CategoryDialogState {
+    fn new_empty(default_folder: &str) -> Self {
+        Self {
+            selected_id: None,
+            name: String::new(),
+            path: default_folder.to_string(),
+            use_path: true,
+            extensions_csv: String::new(),
+            url_patterns_csv: String::new(),
+            submitted_once: false,
+        }
+    }
+
+    fn from_category(c: &Category) -> Self {
+        Self {
+            selected_id: Some(c.id),
+            name: c.name.clone(),
+            path: c.path.clone(),
+            use_path: c.use_path,
+            extensions_csv: c.accepted_file_types.join(", "),
+            url_patterns_csv: c.accepted_url_patterns.join(", "),
+            submitted_once: false,
+        }
+    }
+}
+
+impl AbdmApp {
+    pub(super) fn open_category_dialog(&mut self, initial_id: Option<i64>) {
+        let cats = self.categories.read();
+        let state = initial_id
+            .and_then(|cid| cats.iter().find(|c| c.id == cid))
+            .map(CategoryDialogState::from_category)
+            .unwrap_or_else(|| CategoryDialogState::new_empty(&self.settings.default_download_folder));
+        self.category_dialog = Some(state);
+    }
+
+    pub(super) fn render_category_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.category_dialog.take() else {
+            return;
+        };
+        let p = self.palette;
+        let s = self.strings;
+        let mut keep_open = true;
+        let mut close_clicked = false;
+        let mut saved = false;
+
+        let title = if state.selected_id.is_some() {
+            s.category.title_edit
+        } else {
+            s.category.title_new
+        };
+        egui::Window::new(title)
+            .open(&mut keep_open)
+            .collapsible(false)
+            .default_width(500.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("cat_edit_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(s.category.name);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.name)
+                                .hint_text(s.category.name_placeholder)
+                                .desired_width(290.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(s.category.extensions);
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.extensions_csv)
+                                    .desired_width(290.0)
+                                    .hint_text(s.category.extensions_placeholder),
+                            );
+                            ui.label(
+                                RichText::new(s.category.extensions_hint)
+                                    .small()
+                                    .color(p.muted),
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label(s.category.url_patterns);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.url_patterns_csv)
+                                .desired_width(290.0)
+                                .hint_text(s.category.url_patterns_placeholder),
+                        );
+                        ui.end_row();
+
+                        ui.label(s.category.folder);
+                        ui.vertical(|ui| {
+                            ui.checkbox(&mut state.use_path, s.category.use_folder_override);
+                            ui.add_enabled_ui(state.use_path, |ui| {
+                                folder_picker_row_labeled(
+                                    ui,
+                                    &mut state.path,
+                                    210.0,
+                                    s.common.browse,
+                                );
+                            });
+                        });
+                        ui.end_row();
+                    });
+
+                let name_empty = state.name.trim().is_empty();
+                if state.submitted_once && name_empty {
+                    ui.add_space(6.0);
+                    form_error_label(ui, s.category.err_name_empty, p);
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, s.category.save, true, p).clicked() {
+                            state.submitted_once = true;
+                            if !name_empty {
+                                self.save_category_edits(&state);
+                                saved = true;
+                            }
+                        }
+                        if ui.button(s.category.cancel).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        if !saved && keep_open && !close_clicked {
+            self.category_dialog = Some(state);
+        }
+    }
+
+    fn save_category_edits(&self, state: &CategoryDialogState) {
+        let name = state.name.trim().to_string();
+        let exts: Vec<String> = state
+            .extensions_csv
+            .split(',')
+            .map(|s| s.trim().trim_start_matches('.').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let patterns: Vec<String> = state
+            .url_patterns_csv
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        {
+            let mut cats = self.categories.write();
+            if let Some(cid) = state.selected_id {
+                if let Some(c) = cats.iter_mut().find(|c| c.id == cid) {
+                    c.name = name;
+                    c.path = state.path.trim().to_string();
+                    c.use_path = state.use_path;
+                    c.accepted_file_types = exts;
+                    c.accepted_url_patterns = patterns;
+                }
+            } else {
+                let next_id = cats.iter().map(|c| c.id).max().unwrap_or(-1) + 1;
+                cats.push(Category {
+                    id: next_id,
+                    name,
+                    icon: "folder".to_string(),
+                    path: state.path.trim().to_string(),
+                    use_path: state.use_path,
+                    accepted_file_types: exts,
+                    accepted_url_patterns: patterns,
+                    items: Vec::new(),
+                });
+            }
+        }
+        self.persist_categories();
+    }
+}

@@ -1,0 +1,384 @@
+pub mod catalog;
+mod en;
+mod format;
+pub mod locale;
+mod zh_cn;
+
+pub use catalog::Strings;
+pub use locale::{LanguagePref, Locale};
+
+/// Returns the static string catalog for the given resolved locale.
+#[allow(dead_code)]
+pub const fn get(locale: Locale) -> &'static Strings {
+    locale.strings()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_non_empty(field: &str, value: &str) {
+        assert!(
+            !value.trim().is_empty(),
+            "i18n field '{field}' must not be empty or whitespace"
+        );
+    }
+
+    fn verify_catalog_populated(s: &Strings) {
+        // Common
+        assert_non_empty("common.app_title", s.common.app_title);
+        assert_non_empty("common.lang_system", s.common.lang_system);
+        assert_non_empty("common.theme_system", s.common.theme_system);
+        assert_non_empty("common.theme_dark", s.common.theme_dark);
+        assert_non_empty("common.theme_light", s.common.theme_light);
+        assert_non_empty("common.theme_obsidian", s.common.theme_obsidian);
+        assert_non_empty("common.theme_deep_ocean", s.common.theme_deep_ocean);
+        assert_non_empty("common.reset", s.common.reset);
+        assert_non_empty("common.browse", s.common.browse);
+        assert_non_empty("common.enable", s.common.enable);
+        assert_non_empty("common.disable", s.common.disable);
+        assert_non_empty("common.register", s.common.register);
+        assert_non_empty("common.unregister", s.common.unregister);
+        assert_non_empty("common.yes", s.common.yes);
+        assert_non_empty("common.no", s.common.no);
+        assert_non_empty("common.none", s.common.none);
+        assert_non_empty("common.unknown", s.common.unknown);
+        for (i, d) in s.common.days_short.iter().enumerate() {
+            assert_non_empty(&format!("common.days_short[{i}]"), d);
+        }
+
+        // Toolbar
+        assert_non_empty("toolbar.add_url", s.toolbar.add_url);
+        assert_non_empty("toolbar.resume", s.toolbar.resume);
+        assert_non_empty("toolbar.pause", s.toolbar.pause);
+        assert_non_empty("toolbar.delete", s.toolbar.delete);
+        assert_non_empty("toolbar.move_to_queue", s.toolbar.move_to_queue);
+        assert_non_empty("toolbar.remove_from_queue", s.toolbar.remove_from_queue);
+        assert_non_empty("toolbar.settings", s.toolbar.settings);
+        assert_non_empty("toolbar.search_placeholder", s.toolbar.search_placeholder);
+        assert_non_empty("toolbar.clear_search", s.toolbar.clear_search);
+        assert_non_empty("toolbar.bridge_off", s.toolbar.bridge_off);
+        assert_non_empty("toolbar.bridge_tooltip_online", s.toolbar.bridge_tooltip_online);
+        assert_non_empty("toolbar.bridge_tooltip_offline", s.toolbar.bridge_tooltip_offline);
+        assert_non_empty("toolbar.theme_toggle_tooltip", s.toolbar.theme_toggle_tooltip);
+        assert_non_empty("toolbar.lang_toggle_tooltip", s.toolbar.lang_toggle_tooltip);
+
+        // Sidebar
+        assert_non_empty("sidebar.section_downloads", s.sidebar.section_downloads);
+        assert_non_empty("sidebar.section_queues", s.sidebar.section_queues);
+        assert_non_empty("sidebar.section_categories", s.sidebar.section_categories);
+        assert_non_empty("sidebar.all", s.sidebar.all);
+        assert_non_empty("sidebar.downloading", s.sidebar.downloading);
+        assert_non_empty("sidebar.finished", s.sidebar.finished);
+        assert_non_empty("sidebar.paused", s.sidebar.paused);
+        assert_non_empty("sidebar.error", s.sidebar.error);
+        assert_non_empty("sidebar.new_item", s.sidebar.new_item);
+        assert_non_empty("sidebar.manage_queue_tooltip", s.sidebar.manage_queue_tooltip);
+        assert_non_empty("sidebar.new_category_tooltip", s.sidebar.new_category_tooltip);
+        assert_non_empty("sidebar.start_queue", s.sidebar.start_queue);
+        assert_non_empty("sidebar.stop_queue", s.sidebar.stop_queue);
+        assert_non_empty("sidebar.manage_queue", s.sidebar.manage_queue);
+        assert_non_empty("sidebar.edit_category", s.sidebar.edit_category);
+        assert_non_empty("sidebar.delete_category", s.sidebar.delete_category);
+
+        // Table
+        assert_non_empty("table.col_name", s.table.col_name);
+        assert_non_empty("table.col_size", s.table.col_size);
+        assert_non_empty("table.col_progress", s.table.col_progress);
+        assert_non_empty("table.col_speed", s.table.col_speed);
+        assert_non_empty("table.col_time_left", s.table.col_time_left);
+        assert_non_empty("table.col_status", s.table.col_status);
+        assert_non_empty("table.col_added", s.table.col_added);
+        assert_non_empty("table.col_category", s.table.col_category);
+        assert_non_empty("table.status_downloading", s.table.status_downloading);
+        assert_non_empty("table.status_resuming", s.table.status_resuming);
+        assert_non_empty("table.status_preparing", s.table.status_preparing);
+        assert_non_empty("table.status_retrying", s.table.status_retrying);
+        assert_non_empty("table.status_waiting", s.table.status_waiting);
+        assert_non_empty("table.status_waiting_in_queue", s.table.status_waiting_in_queue);
+        assert_non_empty("table.status_paused", s.table.status_paused);
+        assert_non_empty("table.status_added", s.table.status_added);
+        assert_non_empty("table.status_error", s.table.status_error);
+        assert_non_empty("table.status_finished", s.table.status_finished);
+        assert_non_empty("table.status_idle", s.table.status_idle);
+        assert_non_empty("table.menu_resume", s.table.menu_resume);
+        assert_non_empty("table.menu_pause", s.table.menu_pause);
+        assert_non_empty("table.menu_open_file", s.table.menu_open_file);
+        assert_non_empty("table.menu_show_in_folder", s.table.menu_show_in_folder);
+        assert_non_empty("table.menu_copy_link", s.table.menu_copy_link);
+        assert_non_empty("table.menu_details", s.table.menu_details);
+        assert_non_empty("table.menu_reset", s.table.menu_reset);
+        assert_non_empty("table.menu_delete", s.table.menu_delete);
+
+        // Status bar & empty states
+        assert_non_empty("status_bar.speed", s.status_bar.speed);
+        assert_non_empty("status_bar.active", s.status_bar.active);
+        assert_non_empty("status_bar.items", s.status_bar.items);
+        assert_non_empty("status_bar.limit", s.status_bar.limit);
+        assert_non_empty("status_bar.unlimited", s.status_bar.unlimited);
+        assert_non_empty("status_bar.limit_tooltip", s.status_bar.limit_tooltip);
+        assert_non_empty("empty.no_downloads_title", s.empty.no_downloads_title);
+        assert_non_empty("empty.no_downloads_desc", s.empty.no_downloads_desc);
+        assert_non_empty("empty.no_downloads_cta", s.empty.no_downloads_cta);
+        assert_non_empty("empty.no_matches_title", s.empty.no_matches_title);
+        assert_non_empty("empty.no_matches_desc", s.empty.no_matches_desc);
+        assert_non_empty("empty.no_matches_cta", s.empty.no_matches_cta);
+
+        // Add dialog
+        assert_non_empty("add_dialog.title", s.add_dialog.title);
+        assert_non_empty("add_dialog.url", s.add_dialog.url);
+        assert_non_empty("add_dialog.url_placeholder", s.add_dialog.url_placeholder);
+        assert_non_empty("add_dialog.probe", s.add_dialog.probe);
+        assert_non_empty("add_dialog.probing", s.add_dialog.probing);
+        assert_non_empty("add_dialog.filename", s.add_dialog.filename);
+        assert_non_empty("add_dialog.filename_placeholder", s.add_dialog.filename_placeholder);
+        assert_non_empty("add_dialog.folder", s.add_dialog.folder);
+        assert_non_empty("add_dialog.browse", s.add_dialog.browse);
+        assert_non_empty("add_dialog.category", s.add_dialog.category);
+        assert_non_empty("add_dialog.queue", s.add_dialog.queue);
+        assert_non_empty("add_dialog.threads", s.add_dialog.threads);
+        assert_non_empty("add_dialog.advanced_show", s.add_dialog.advanced_show);
+        assert_non_empty("add_dialog.advanced_hide", s.add_dialog.advanced_hide);
+        assert_non_empty("add_dialog.headers", s.add_dialog.headers);
+        assert_non_empty("add_dialog.headers_placeholder", s.add_dialog.headers_placeholder);
+        assert_non_empty("add_dialog.download_page", s.add_dialog.download_page);
+        assert_non_empty(
+            "add_dialog.download_page_placeholder",
+            s.add_dialog.download_page_placeholder,
+        );
+        assert_non_empty("add_dialog.speed_limit_kbps", s.add_dialog.speed_limit_kbps);
+        assert_non_empty("add_dialog.speed_limit_hint", s.add_dialog.speed_limit_hint);
+        assert_non_empty("add_dialog.duplicate_strategy", s.add_dialog.duplicate_strategy);
+        assert_non_empty("add_dialog.dup_add_number", s.add_dialog.dup_add_number);
+        assert_non_empty("add_dialog.dup_override", s.add_dialog.dup_override);
+        assert_non_empty("add_dialog.dup_abort", s.add_dialog.dup_abort);
+        assert_non_empty("add_dialog.is_hls", s.add_dialog.is_hls);
+        assert_non_empty("add_dialog.start_now", s.add_dialog.start_now);
+        assert_non_empty("add_dialog.add_to_queue", s.add_dialog.add_to_queue);
+        assert_non_empty("add_dialog.add_paused", s.add_dialog.add_paused);
+        assert_non_empty("add_dialog.cancel", s.add_dialog.cancel);
+        assert_non_empty("add_dialog.err_url_empty", s.add_dialog.err_url_empty);
+        assert_non_empty("add_dialog.err_url_invalid", s.add_dialog.err_url_invalid);
+        assert_non_empty("add_dialog.err_folder_empty", s.add_dialog.err_folder_empty);
+        assert_non_empty("add_dialog.err_header_invalid", s.add_dialog.err_header_invalid);
+        assert_non_empty("add_dialog.hint_auto_filename", s.add_dialog.hint_auto_filename);
+
+        // Progress
+        assert_non_empty("progress.completed_heading", s.progress.completed_heading);
+        assert_non_empty("progress.status", s.progress.status);
+        assert_non_empty("progress.downloaded", s.progress.downloaded);
+        assert_non_empty("progress.speed", s.progress.speed);
+        assert_non_empty("progress.eta_elapsed", s.progress.eta_elapsed);
+        assert_non_empty("progress.resume_support", s.progress.resume_support);
+        assert_non_empty("progress.resume_yes", s.progress.resume_yes);
+        assert_non_empty("progress.resume_no", s.progress.resume_no);
+        assert_non_empty("progress.resume_unknown", s.progress.resume_unknown);
+        assert_non_empty("progress.save_path", s.progress.save_path);
+        assert_non_empty("progress.error_label", s.progress.error_label);
+        assert_non_empty("progress.error_fix_hint", s.progress.error_fix_hint);
+        assert_non_empty("progress.segments_title", s.progress.segments_title);
+        assert_non_empty("progress.no_segments", s.progress.no_segments);
+        assert_non_empty("progress.open_file", s.progress.open_file);
+        assert_non_empty("progress.show_in_folder", s.progress.show_in_folder);
+        assert_non_empty("progress.pause", s.progress.pause);
+        assert_non_empty("progress.resume", s.progress.resume);
+        assert_non_empty("progress.reset", s.progress.reset);
+        assert_non_empty("progress.close", s.progress.close);
+
+        // Settings
+        assert_non_empty("settings.title", s.settings.title);
+        assert_non_empty("settings.tab_general", s.settings.tab_general);
+        assert_non_empty("settings.tab_download", s.settings.tab_download);
+        assert_non_empty("settings.tab_network", s.settings.tab_network);
+        assert_non_empty("settings.tab_browser", s.settings.tab_browser);
+        assert_non_empty("settings.tab_windows", s.settings.tab_windows);
+        assert_non_empty("settings.unsaved_banner", s.settings.unsaved_banner);
+        assert_non_empty("settings.apply", s.settings.apply);
+        assert_non_empty("settings.save", s.settings.save);
+        assert_non_empty("settings.cancel", s.settings.cancel);
+        assert_non_empty("settings.language", s.settings.language);
+        assert_non_empty("settings.language_hint", s.settings.language_hint);
+        assert_non_empty("settings.theme", s.settings.theme);
+        assert_non_empty("settings.theme_hint", s.settings.theme_hint);
+        assert_non_empty("settings.default_folder", s.settings.default_folder);
+        assert_non_empty("settings.default_folder_hint", s.settings.default_folder_hint);
+        assert_non_empty("settings.show_progress_dialog", s.settings.show_progress_dialog);
+        assert_non_empty("settings.use_average_speed", s.settings.use_average_speed);
+        assert_non_empty("settings.max_concurrent", s.settings.max_concurrent);
+        assert_non_empty("settings.default_threads", s.settings.default_threads);
+        assert_non_empty("settings.sparse_file", s.settings.sparse_file);
+        assert_non_empty("settings.incomplete_suffix", s.settings.incomplete_suffix);
+        assert_non_empty("settings.dynamic_part_split", s.settings.dynamic_part_split);
+        assert_non_empty("settings.delete_file_by_default", s.settings.delete_file_by_default);
+        assert_non_empty(
+            "settings.delete_file_by_default_hint",
+            s.settings.delete_file_by_default_hint,
+        );
+        assert_non_empty("settings.global_speed_limit", s.settings.global_speed_limit);
+        assert_non_empty("settings.speed_limit_enable", s.settings.speed_limit_enable);
+        assert_non_empty("settings.speed_limit_unit", s.settings.speed_limit_unit);
+        assert_non_empty("settings.max_retries", s.settings.max_retries);
+        assert_non_empty("settings.timeout_secs", s.settings.timeout_secs);
+        assert_non_empty("settings.proxy_strategy", s.settings.proxy_strategy);
+        assert_non_empty("settings.proxy_direct", s.settings.proxy_direct);
+        assert_non_empty("settings.proxy_system", s.settings.proxy_system);
+        assert_non_empty("settings.proxy_manual", s.settings.proxy_manual);
+        assert_non_empty("settings.proxy_pac", s.settings.proxy_pac);
+        assert_non_empty("settings.proxy_type", s.settings.proxy_type);
+        assert_non_empty("settings.proxy_http", s.settings.proxy_http);
+        assert_non_empty("settings.proxy_socks5", s.settings.proxy_socks5);
+        assert_non_empty("settings.proxy_host_port", s.settings.proxy_host_port);
+        assert_non_empty("settings.proxy_host_empty", s.settings.proxy_host_empty);
+        assert_non_empty("settings.proxy_port_invalid", s.settings.proxy_port_invalid);
+        assert_non_empty("settings.user_agent", s.settings.user_agent);
+        assert_non_empty("settings.user_agent_placeholder", s.settings.user_agent_placeholder);
+        assert_non_empty("settings.ignore_ssl", s.settings.ignore_ssl);
+        assert_non_empty("settings.browser_enable_bridge", s.settings.browser_enable_bridge);
+        assert_non_empty("settings.browser_status_stopped", s.settings.browser_status_stopped);
+        assert_non_empty("settings.browser_http_port", s.settings.browser_http_port);
+        assert_non_empty("settings.browser_api_auth", s.settings.browser_api_auth);
+        assert_non_empty("settings.browser_require_key", s.settings.browser_require_key);
+        assert_non_empty("settings.browser_extra_ext_id", s.settings.browser_extra_ext_id);
+        assert_non_empty("settings.browser_native_heading", s.settings.browser_native_heading);
+        assert_non_empty("settings.browser_native_hint", s.settings.browser_native_hint);
+        assert_non_empty("settings.browser_install_chrome", s.settings.browser_install_chrome);
+        assert_non_empty("settings.browser_install_edge", s.settings.browser_install_edge);
+        assert_non_empty("settings.browser_install_all", s.settings.browser_install_all);
+        assert_non_empty("settings.browser_uninstall_all", s.settings.browser_uninstall_all);
+        assert_non_empty("settings.browser_uninstalled_ok", s.settings.browser_uninstalled_ok);
+        assert_non_empty("settings.windows_heading", s.settings.windows_heading);
+        assert_non_empty("settings.windows_autostart", s.settings.windows_autostart);
+        assert_non_empty("settings.windows_autostart_enabled", s.settings.windows_autostart_enabled);
+        assert_non_empty("settings.windows_autostart_disabled", s.settings.windows_autostart_disabled);
+        assert_non_empty("settings.windows_autostart_removed", s.settings.windows_autostart_removed);
+        assert_non_empty("settings.windows_deeplink", s.settings.windows_deeplink);
+        assert_non_empty("settings.windows_deeplink_registered", s.settings.windows_deeplink_registered);
+        assert_non_empty("settings.windows_deeplink_unregistered", s.settings.windows_deeplink_unregistered);
+        assert_non_empty("settings.windows_deeplink_installed", s.settings.windows_deeplink_installed);
+        assert_non_empty("settings.windows_deeplink_removed", s.settings.windows_deeplink_removed);
+
+        // Queue, Category, DeleteConfirm, Toast
+        assert_non_empty("queue.title", s.queue.title);
+        assert_non_empty("queue.new_queue", s.queue.new_queue);
+        assert_non_empty("queue.create", s.queue.create);
+        assert_non_empty("queue.default_name", s.queue.default_name);
+        assert_non_empty("queue.name", s.queue.name);
+        assert_non_empty("queue.max_concurrent", s.queue.max_concurrent);
+        assert_non_empty("queue.stop_on_empty", s.queue.stop_on_empty);
+        assert_non_empty("queue.schedule_heading", s.queue.schedule_heading);
+        assert_non_empty("queue.auto_start", s.queue.auto_start);
+        assert_non_empty("queue.auto_stop", s.queue.auto_stop);
+        assert_non_empty("queue.days_label", s.queue.days_label);
+        assert_non_empty("queue.start", s.queue.start);
+        assert_non_empty("queue.stop", s.queue.stop);
+        assert_non_empty("queue.err_name_empty", s.queue.err_name_empty);
+        assert_non_empty("queue.err_time_invalid", s.queue.err_time_invalid);
+        assert_non_empty("queue.err_days_empty", s.queue.err_days_empty);
+        assert_non_empty("queue.err_cannot_delete_main", s.queue.err_cannot_delete_main);
+
+        assert_non_empty("category.title_new", s.category.title_new);
+        assert_non_empty("category.title_edit", s.category.title_edit);
+        assert_non_empty("category.name", s.category.name);
+        assert_non_empty("category.extensions", s.category.extensions);
+        assert_non_empty("category.folder", s.category.folder);
+        assert_non_empty("category.err_name_empty", s.category.err_name_empty);
+
+        assert_non_empty("delete_confirm.title", s.delete_confirm.title);
+        assert_non_empty("delete_confirm.also_delete_file", s.delete_confirm.also_delete_file);
+        assert_non_empty("delete_confirm.cancel", s.delete_confirm.cancel);
+        assert_non_empty("delete_confirm.delete", s.delete_confirm.delete);
+
+        assert_non_empty("toast.settings_saved", s.toast.settings_saved);
+        assert_non_empty("toast.settings_applied", s.toast.settings_applied);
+        assert_non_empty("toast.link_copied", s.toast.link_copied);
+        assert_non_empty("toast.queue_started", s.toast.queue_started);
+        assert_non_empty("toast.queue_stopped", s.toast.queue_stopped);
+    }
+
+    #[test]
+    fn language_pref_round_trip() {
+        assert_eq!(LanguagePref::System.id(), "system");
+        assert_eq!(LanguagePref::En.id(), "en");
+        assert_eq!(LanguagePref::ZhCn.id(), "zh-CN");
+
+        assert_eq!(LanguagePref::from_option(None), LanguagePref::System);
+        assert_eq!(LanguagePref::from_option(Some("")), LanguagePref::System);
+        assert_eq!(LanguagePref::from_option(Some("system")), LanguagePref::System);
+        assert_eq!(LanguagePref::from_option(Some("en")), LanguagePref::En);
+        assert_eq!(LanguagePref::from_option(Some("en-US")), LanguagePref::En);
+        assert_eq!(LanguagePref::from_option(Some("zh-CN")), LanguagePref::ZhCn);
+        assert_eq!(LanguagePref::from_option(Some("zh_Hans")), LanguagePref::ZhCn);
+        assert_eq!(LanguagePref::from_option(Some("zh-SG")), LanguagePref::ZhCn);
+        assert_eq!(LanguagePref::from_option(Some("fr-FR")), LanguagePref::System);
+
+        assert_eq!(LanguagePref::System.to_option(), None);
+        assert_eq!(LanguagePref::En.to_option().as_deref(), Some("en"));
+        assert_eq!(LanguagePref::ZhCn.to_option().as_deref(), Some("zh-CN"));
+    }
+
+    #[test]
+    fn language_pref_resolve_system_locales() {
+        assert_eq!(LanguagePref::En.resolve(Some("zh-CN")), Locale::En);
+        assert_eq!(LanguagePref::ZhCn.resolve(Some("en-US")), Locale::ZhCn);
+
+        assert_eq!(LanguagePref::System.resolve(Some("zh-CN")), Locale::ZhCn);
+        assert_eq!(LanguagePref::System.resolve(Some("zh_Hans")), Locale::ZhCn);
+        assert_eq!(LanguagePref::System.resolve(Some("zh-SG")), Locale::ZhCn);
+        assert_eq!(LanguagePref::System.resolve(Some("zh-Hans-CN")), Locale::ZhCn);
+        assert_eq!(LanguagePref::System.resolve(Some("en-US")), Locale::En);
+        assert_eq!(LanguagePref::System.resolve(Some("ja-JP")), Locale::En);
+        assert_eq!(LanguagePref::System.resolve(None), Locale::En);
+        assert_eq!(LanguagePref::System.resolve(Some("")), Locale::En);
+    }
+
+    #[test]
+    fn all_catalogs_non_empty() {
+        for loc in Locale::ALL {
+            verify_catalog_populated(get(loc));
+        }
+    }
+
+    #[test]
+    fn format_helpers_non_empty_in_all_locales() {
+        for loc in Locale::ALL {
+            let s = get(loc);
+            assert!(s.fmt_bridge_pill_online(15151).contains("15151"));
+            assert_non_empty("fmt_bridge_pill_offline", &s.fmt_bridge_pill_offline());
+            assert!(s.fmt_bridge_listening(15151).contains("15151"));
+            assert!(s.fmt_sidebar_count("All", 7).contains('7'));
+            assert!(s.fmt_table_header_count("All", 5, 5).contains('5'));
+            assert!(s.fmt_table_header_count("All", 2, 5).contains("2"));
+            assert!(s.fmt_status_bar_kv("Active", "2").contains('2'));
+            assert!(s.fmt_speed_limit_badge(Some("512 KB")).contains("512 KB"));
+            assert_non_empty("fmt_speed_limit_badge(None)", &s.fmt_speed_limit_badge(None));
+            assert!(s.fmt_probe_result("12 MB", true).contains("12 MB"));
+            assert!(s.fmt_probe_result("12 MB", false).contains("12 MB"));
+            assert!(s.fmt_probe_failed("timeout").contains("timeout"));
+            assert!(s.fmt_pending_prefills(3).contains('3'));
+            assert!(s.fmt_progress_window_title(42, "a.zip").contains("42%"));
+            assert!(s.fmt_completed_window_title("a.zip").contains("a.zip"));
+            assert!(s.fmt_speed_with_avg("2 MB/s", "1 MB/s").contains("2 MB/s"));
+            assert!(s.fmt_segments_count(8).contains('8'));
+            assert!(s.fmt_status_preparing_pct(35).contains("35%"));
+            assert!(s.fmt_status_retrying(2.5).contains("2.5"));
+            assert!(s.fmt_status_error("404").contains("404"));
+            assert_non_empty("fmt_eta_seconds(0)", &s.fmt_eta_seconds(0));
+            assert_non_empty("fmt_eta_seconds(45)", &s.fmt_eta_seconds(45));
+            assert_non_empty("fmt_eta_seconds(125)", &s.fmt_eta_seconds(125));
+            assert_non_empty("fmt_eta_seconds(3720)", &s.fmt_eta_seconds(3720));
+            assert!(s.fmt_delete_prompt("file.bin").contains("file.bin"));
+            assert!(s.fmt_native_host_installed("Chrome").contains("Chrome"));
+            assert!(s.fmt_native_host_failed("access denied").contains("access denied"));
+            assert!(s.fmt_native_host_status("Edge", true).contains("Edge"));
+            assert!(s.fmt_native_host_status("Edge", false).contains("Edge"));
+            assert_non_empty("fmt_browser_all_target", s.fmt_browser_all_target());
+            assert!(s.fmt_invalid_proxy_config("bad").contains("bad"));
+            assert!(s.fmt_moved_to_queue("Main").contains("Main"));
+            assert!(s.fmt_removed_item("a.zip").contains("a.zip"));
+            assert!(s.fmt_started_item("a.zip").contains("a.zip"));
+            assert!(s.fmt_queued_item("a.zip").contains("a.zip"));
+            assert!(s.fmt_added_item("a.zip").contains("a.zip"));
+            assert!(s.fmt_add_failed("disk full").contains("disk full"));
+        }
+    }
+}

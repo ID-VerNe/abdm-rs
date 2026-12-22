@@ -1,0 +1,47 @@
+pub mod category;
+pub mod download_item;
+pub mod error;
+pub mod part;
+pub mod proxy;
+pub mod queue;
+pub mod settings;
+pub mod storage;
+pub mod utils;
+
+pub use category::{auto_categorize, default_categories, Category};
+pub use download_item::{
+    validate_http_url, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,
+    DownloadJobExtraConfig, DownloadJobStatus, DownloadSettings, DownloadStatus,
+    HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
+    NewDownloadItemProps, LENGTH_UNKNOWN,
+};
+pub use error::{CoreError, Result};
+pub use part::{
+    split_to_range, FixedMinPartSize, MediaSegment, MinPartSizeProvider, PartDownloadStatus,
+    PartSplitSupport, Parts, RangedPart,
+};
+pub use proxy::{
+    PacProxy, ProxyConfig, ProxyData, ProxyMode, ProxyRules, ProxyStrategy, ProxyType,
+    ProxyWithRules,
+};
+pub use queue::{
+    move_queue_items, DayOfWeek, QueueEvent, QueueManager, QueueModel, ScheduleTimes,
+    DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME, RESERVED_UNTIL_QUEUE_ID,
+};
+pub use settings::{
+    default_app_data_dir, default_download_dir, AppSettings, PerHostSettingsItem, SpeedLimitMode,
+    SupportedSizeUnits, APP_DATA_FOLDER_NAME, DEFAULT_API_PORT,
+};
+pub use storage::{
+    AppSettingsStorage, CategoryStorage, DownloadListStorage, FileAppSettingsStorage,
+    FileCategoryStorage, FileDownloadListStorage, FilePartListStorage, FilePerHostSettingsStorage,
+    FileProxyStorage, FileQueueStorage, PartListStorage, PerHostSettingsStorage, ProxyStorage,
+    QueueStorage, StoragePaths, TransactionalFileSaver,
+};
+pub use utils::{
+    decode_rfc5987_percent_encoding, extract_file_name_from_content_disposition,
+    extract_file_name_from_url, get_extension, is_valid_windows_filename, numbered_path,
+    parse_content_range, replace_extension, resolve_duplicate_path, sanitize_windows_filename,
+    wildcard_match, ContentRangeValue, DuplicateDownloadFilter, DuplicateFilterByPath,
+    OnDuplicateStrategy, SpeedLimiter, ThrottleDecision,
+};

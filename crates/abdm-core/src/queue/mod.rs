@@ -1,0 +1,301 @@
+mod schedule;
+
+pub use schedule::{DayOfWeek, ScheduleTimes};
+
+use crate::download_item::DownloadId;
+use crate::error::{CoreError, Result};
+use crate::storage::QueueStorage;
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+pub const DEFAULT_QUEUE_ID: i64 = 0;
+pub const DEFAULT_QUEUE_NAME: &str = "Main";
+pub const RESERVED_UNTIL_QUEUE_ID: i64 = 10;
+
+fn default_max_concurrent() -> u32 {
+    2
+}
+
+/// Persisted queue model matching Kotlin `QueueModel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueModel {
+    pub id: i64,
+    pub name: String,
+    #[serde(default = "default_max_concurrent", rename = "maxConcurrent")]
+    pub max_concurrent: u32,
+    #[serde(default, rename = "queueItems")]
+    pub queue_items: Vec<DownloadId>,
+    #[serde(default, rename = "scheduledTimes")]
+    pub scheduled_times: ScheduleTimes,
+    #[serde(default, rename = "stopQueueOnEmpty")]
+    pub stop_queue_on_empty: bool,
+}
+
+impl QueueModel {
+    pub fn new(id: i64, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            max_concurrent: default_max_concurrent(),
+            queue_items: Vec::new(),
+            scheduled_times: ScheduleTimes::default(),
+            stop_queue_on_empty: false,
+        }
+    }
+
+    pub fn is_main(&self) -> bool {
+        self.id == DEFAULT_QUEUE_ID
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueEvent {
+    QueueEndTimeReached { queue_id: i64, was_active: bool },
+    OnQueueBecomesEmpty { queue_id: i64 },
+    OnQueueStartTimeReached { queue_id: i64, was_active: bool },
+}
+
+/// Coordinates queue models and persists changes via `QueueStorage`.
+pub struct QueueManager {
+    storage: Arc<dyn QueueStorage>,
+    queues: RwLock<Vec<QueueModel>>,
+}
+
+impl QueueManager {
+    pub fn new(storage: Arc<dyn QueueStorage>) -> Self {
+        Self {
+            storage,
+            queues: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Loads queues from storage and ensures the default `Main` queue (id=0) exists.
+    pub async fn boot(&self) -> Result<()> {
+        let mut loaded = self.storage.get_all_queues().await?;
+        loaded.sort_by_key(|q| q.id);
+        if !loaded.iter().any(|q| q.id == DEFAULT_QUEUE_ID) {
+            let main = QueueModel::new(DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME);
+            self.storage.add_queue(&main).await?;
+            loaded.insert(0, main);
+        }
+        *self.queues.write() = loaded;
+        Ok(())
+    }
+
+    pub fn get_all(&self) -> Vec<QueueModel> {
+        self.queues.read().clone()
+    }
+
+    pub fn get_queue(&self, queue_id: i64) -> Option<QueueModel> {
+        self.queues.read().iter().find(|q| q.id == queue_id).cloned()
+    }
+
+    pub fn get_main_queue(&self) -> Result<QueueModel> {
+        self.get_queue(DEFAULT_QUEUE_ID)
+            .ok_or_else(|| CoreError::Queue("Main queue not initialized; call boot() first".into()))
+    }
+
+    pub fn can_delete(&self, queue_id: i64) -> bool {
+        queue_id != DEFAULT_QUEUE_ID
+    }
+
+    pub async fn add_queue(&self, name: impl Into<String>) -> Result<QueueModel> {
+        let max_id = self
+            .storage
+            .get_all_queue_ids()
+            .await?
+            .into_iter()
+            .max()
+            .unwrap_or(RESERVED_UNTIL_QUEUE_ID)
+            .max(RESERVED_UNTIL_QUEUE_ID);
+        let model = QueueModel::new(max_id + 1, name);
+        self.storage.add_queue(&model).await?;
+        self.queues.write().push(model.clone());
+        Ok(model)
+    }
+
+    pub async fn delete_queue(&self, queue_id: i64) -> Result<bool> {
+        if !self.can_delete(queue_id) {
+            return Ok(false);
+        }
+        let existed = {
+            let mut queues = self.queues.write();
+            let before = queues.len();
+            queues.retain(|q| q.id != queue_id);
+            queues.len() != before
+        };
+        if existed {
+            self.storage.delete_queue(queue_id).await?;
+        }
+        Ok(existed)
+    }
+
+    pub fn find_item_in_queue(&self, download_id: DownloadId) -> Option<i64> {
+        self.queues
+            .read()
+            .iter()
+            .find(|q| q.queue_items.contains(&download_id))
+            .map(|q| q.id)
+    }
+
+    pub fn is_item_in_queue(&self, download_id: DownloadId) -> bool {
+        self.find_item_in_queue(download_id).is_some()
+    }
+
+    pub async fn update_queue<F>(&self, queue_id: i64, f: F) -> Result<QueueModel>
+    where
+        F: FnOnce(&mut QueueModel),
+    {
+        let updated = {
+            let mut queues = self.queues.write();
+            let q = queues
+                .iter_mut()
+                .find(|q| q.id == queue_id)
+                .ok_or_else(|| CoreError::NotFound(format!("queue {queue_id}")))?;
+            f(q);
+            q.clone()
+        };
+        self.storage.update_queue(&updated).await?;
+        Ok(updated)
+    }
+
+    /// Adds `download_id` to `queue_id`, removing it from any other queue first.
+    pub async fn add_to_queue(&self, queue_id: i64, download_id: DownloadId) -> Result<()> {
+        if self.get_queue(queue_id).is_none() {
+            return Err(CoreError::NotFound(format!("queue {queue_id}")));
+        }
+        if let Some(existing_q) = self.find_item_in_queue(download_id) {
+            if existing_q == queue_id {
+                return Ok(());
+            }
+            self.remove_from_queue(existing_q, download_id).await?;
+        }
+        self.update_queue(queue_id, |q| {
+            if !q.queue_items.contains(&download_id) {
+                q.queue_items.push(download_id);
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn remove_from_queue(&self, queue_id: i64, download_id: DownloadId) -> Result<()> {
+        self.update_queue(queue_id, |q| {
+            q.queue_items.retain(|id| *id != download_id);
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn remove_item_from_all_queues(&self, download_id: DownloadId) -> Result<()> {
+        if let Some(qid) = self.find_item_in_queue(download_id) {
+            self.remove_from_queue(qid, download_id).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn clear_queue(&self, queue_id: i64) -> Result<()> {
+        self.update_queue(queue_id, |q| {
+            q.queue_items.clear();
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Moves `ids` by `diff` slots (-1 = up, +1 = down), mirroring Kotlin `DownloadQueue.move`.
+    pub async fn move_items(&self, queue_id: i64, ids: &[DownloadId], diff: isize) -> Result<()> {
+        if diff == 0 || ids.is_empty() {
+            return Ok(());
+        }
+        self.update_queue(queue_id, |q| {
+            move_queue_items(&mut q.queue_items, ids, diff);
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn move_up(&self, queue_id: i64, ids: &[DownloadId]) -> Result<()> {
+        self.move_items(queue_id, ids, -1).await
+    }
+
+    pub async fn move_down(&self, queue_id: i64, ids: &[DownloadId]) -> Result<()> {
+        self.move_items(queue_id, ids, 1).await
+    }
+
+    pub async fn swap_items(&self, queue_id: i64, idx_a: usize, idx_b: usize) -> Result<()> {
+        self.update_queue(queue_id, |q| {
+            if idx_a < q.queue_items.len() && idx_b < q.queue_items.len() {
+                q.queue_items.swap(idx_a, idx_b);
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_name(&self, queue_id: i64, name: impl Into<String>) -> Result<QueueModel> {
+        let name = name.into();
+        self.update_queue(queue_id, |q| q.name = name).await
+    }
+
+    pub async fn set_max_concurrent(
+        &self,
+        queue_id: i64,
+        max_concurrent: u32,
+    ) -> Result<QueueModel> {
+        let max_concurrent = max_concurrent.max(1);
+        self.update_queue(queue_id, |q| q.max_concurrent = max_concurrent)
+            .await
+    }
+
+    pub async fn set_stop_queue_on_empty(&self, queue_id: i64, enabled: bool) -> Result<QueueModel> {
+        self.update_queue(queue_id, |q| q.stop_queue_on_empty = enabled)
+            .await
+    }
+
+    pub async fn set_scheduled_times(
+        &self,
+        queue_id: i64,
+        times: ScheduleTimes,
+    ) -> Result<QueueModel> {
+        times.validate()?;
+        self.update_queue(queue_id, |q| q.scheduled_times = times)
+            .await
+    }
+}
+
+/// Pure helper mirroring Kotlin `DownloadQueue.move`.
+pub fn move_queue_items(items: &mut [DownloadId], ids: &[DownloadId], diff: isize) {
+    if diff == 0 || items.is_empty() {
+        return;
+    }
+    let mut moving_indexes: Vec<usize> = ids
+        .iter()
+        .filter_map(|id| items.iter().position(|x| x == id))
+        .collect();
+    if moving_indexes.is_empty() {
+        return;
+    }
+    moving_indexes.sort_unstable();
+    moving_indexes.dedup();
+    if diff > 0 {
+        moving_indexes.reverse();
+    }
+
+    let len = items.len() as isize;
+    let mut frozen = BTreeSet::new();
+    for index in moving_indexes {
+        let new_pos = index as isize + diff;
+        if new_pos < 0 || new_pos >= len {
+            frozen.insert(index);
+            continue;
+        }
+        let new_pos = new_pos as usize;
+        if frozen.contains(&new_pos) {
+            frozen.insert(index);
+            continue;
+        }
+        items.swap(index, new_pos);
+    }
+}

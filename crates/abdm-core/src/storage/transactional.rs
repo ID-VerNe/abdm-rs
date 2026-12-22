@@ -1,0 +1,100 @@
+use crate::error::{CoreError, Result};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+use uuid::Uuid;
+
+/// Atomically writes UTF-8 text or JSON objects by writing to a temp file,
+/// flushing/syncing to disk, and renaming into place.
+#[derive(Debug, Clone, Default)]
+pub struct TransactionalFileSaver {
+    pretty: bool,
+}
+
+impl TransactionalFileSaver {
+    pub fn new() -> Self {
+        Self { pretty: true }
+    }
+
+    pub fn compact() -> Self {
+        Self { pretty: false }
+    }
+
+    pub fn write_text(&self, file: &Path, text: &str) -> Result<()> {
+        if let Some(parent) = file.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let tmp_name = format!(
+            "{}.{}.tmp",
+            file.file_name().and_then(|n| n.to_str()).unwrap_or("data"),
+            Uuid::new_v4().simple()
+        );
+        let tmp_path = file.with_file_name(tmp_name);
+
+        let write_result = (|| -> std::io::Result<()> {
+            let mut tmp = File::create(&tmp_path)?;
+            tmp.write_all(text.as_bytes())?;
+            tmp.flush()?;
+            tmp.sync_all()?;
+            drop(tmp);
+            rename_atomic_with_retry(&tmp_path, file)
+        })();
+
+        if write_result.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        write_result?;
+        Ok(())
+    }
+
+    pub fn read_text(&self, file: &Path) -> Result<Option<String>> {
+        match fs::read_to_string(file) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(CoreError::Io(e)),
+        }
+    }
+
+    pub fn write_object<T: Serialize>(&self, file: &Path, value: &T) -> Result<()> {
+        let json = if self.pretty {
+            serde_json::to_string_pretty(value)?
+        } else {
+            serde_json::to_string(value)?
+        };
+        self.write_text(file, &json)
+    }
+
+    pub fn read_object<T: DeserializeOwned>(&self, file: &Path) -> Result<Option<T>> {
+        let Some(text) = self.read_text(file)? else {
+            return Ok(None);
+        };
+        match serde_json::from_str::<T>(&text) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) => {
+                tracing::warn!("Failed to deserialize {}: {e}", file.display());
+                Err(CoreError::Json(e))
+            }
+        }
+    }
+}
+
+fn rename_atomic_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                // On Windows, brief sharing violations can occur when AV/indexers inspect the file.
+                last_err = Some(e);
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    Err(last_err.expect("at least one rename attempt"))
+}

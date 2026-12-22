@@ -1,0 +1,167 @@
+use egui::{RichText, Stroke};
+
+use super::widgets::sidebar_item;
+use super::AbdmApp;
+use crate::view_model::{RowSummary, SidebarFilter};
+
+impl AbdmApp {
+    pub(super) fn render_sidebar(&mut self, ctx: &egui::Context, rows: &[RowSummary]) {
+        let p = self.palette;
+        let s = self.strings;
+
+        let all_count = rows.len();
+        let dl_count = rows.iter().filter(|r| !r.status.is_finished()).count();
+        let fin_count = rows.iter().filter(|r| r.status.is_finished()).count();
+        let paused_count = rows.iter().filter(|r| r.status.is_paused_or_idle()).count();
+        let err_count = rows.iter().filter(|r| r.status.is_error()).count();
+
+        egui::SidePanel::left("sidebar")
+            .resizable(true)
+            .default_width(220.0)
+            .min_width(175.0)
+            .max_width(320.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.panel_alt)
+                    .inner_margin(egui::Margin::symmetric(10, 12))
+                    .stroke(Stroke::new(1.0_f32, p.divider)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(RichText::new(s.sidebar.section_downloads).small().color(p.muted));
+                    ui.add_space(4.0);
+                    sidebar_item(
+                        ui,
+                        &mut self.filter,
+                        SidebarFilter::All,
+                        &s.fmt_sidebar_count(s.sidebar.all, all_count),
+                        p,
+                    );
+                    sidebar_item(
+                        ui,
+                        &mut self.filter,
+                        SidebarFilter::Downloading,
+                        &s.fmt_sidebar_count(s.sidebar.downloading, dl_count),
+                        p,
+                    );
+                    sidebar_item(
+                        ui,
+                        &mut self.filter,
+                        SidebarFilter::Finished,
+                        &s.fmt_sidebar_count(s.sidebar.finished, fin_count),
+                        p,
+                    );
+                    sidebar_item(
+                        ui,
+                        &mut self.filter,
+                        SidebarFilter::Paused,
+                        &s.fmt_sidebar_count(s.sidebar.paused, paused_count),
+                        p,
+                    );
+                    sidebar_item(
+                        ui,
+                        &mut self.filter,
+                        SidebarFilter::Error,
+                        &s.fmt_sidebar_count(s.sidebar.error, err_count),
+                        p,
+                    );
+
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(s.sidebar.section_queues).small().color(p.muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button(s.sidebar.new_item)
+                                .on_hover_text(s.sidebar.manage_queue_tooltip)
+                                .clicked()
+                            {
+                                self.open_queue_dialog(None);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+
+                    let queues = self.manager.queue_manager().get_all();
+                    for q in queues {
+                        let count = q.queue_items.len();
+                        let running = self.running_queues.contains(&q.id);
+                        let base_lbl = if running {
+                            format!("▶ {}", q.name)
+                        } else {
+                            q.name.clone()
+                        };
+                        let resp = sidebar_item(
+                            ui,
+                            &mut self.filter,
+                            SidebarFilter::Queue(q.id),
+                            &s.fmt_sidebar_count(&base_lbl, count),
+                            p,
+                        );
+                        resp.context_menu(|ui| {
+                            if running {
+                                if ui.button(s.sidebar.stop_queue).clicked() {
+                                    self.running_queues.remove(&q.id);
+                                    self.set_toast(super::ToastKind::Info, s.toast.queue_stopped);
+                                    ui.close_menu();
+                                }
+                            } else if ui.button(s.sidebar.start_queue).clicked() {
+                                self.running_queues.insert(q.id);
+                                self.set_toast(super::ToastKind::Success, s.toast.queue_started);
+                                ui.close_menu();
+                            }
+                            if ui.button(s.sidebar.manage_queue).clicked() {
+                                self.open_queue_dialog(Some(q.id));
+                                ui.close_menu();
+                            }
+                        });
+                    }
+
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(s.sidebar.section_categories)
+                                .small()
+                                .color(p.muted),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button(s.sidebar.new_item)
+                                .on_hover_text(s.sidebar.new_category_tooltip)
+                                .clicked()
+                            {
+                                self.open_category_dialog(None);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+
+                    let cats = self.categories.read().clone();
+                    for c in cats {
+                        let count = rows.iter().filter(|r| r.category_id == Some(c.id)).count();
+                        let resp = sidebar_item(
+                            ui,
+                            &mut self.filter,
+                            SidebarFilter::Category(c.id),
+                            &s.fmt_sidebar_count(&c.name, count),
+                            p,
+                        );
+                        resp.context_menu(|ui| {
+                            if ui.button(s.sidebar.edit_category).clicked() {
+                                self.open_category_dialog(Some(c.id));
+                                ui.close_menu();
+                            }
+                            if ui.button(s.sidebar.delete_category).clicked() {
+                                self.categories.write().retain(|x| x.id != c.id);
+                                self.item_categories.write().retain(|_, v| *v != c.id);
+                                if self.filter == SidebarFilter::Category(c.id) {
+                                    self.filter = SidebarFilter::All;
+                                }
+                                self.persist_categories();
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                });
+            });
+    }
+}

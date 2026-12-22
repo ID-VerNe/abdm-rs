@@ -1,0 +1,643 @@
+//! `DownloadManager` coordinating downloader registry, persistence, queues,
+//! duplicate resolution, speed limiting, and lifecycle events.
+//!
+//! Mirrors Kotlin `DownloadManager.kt` and `DownloaderRegistry.kt`.
+
+use crate::error::{EngineError, EngineResult};
+use crate::hls_downloader::HlsDownloadJob;
+use crate::http_client::{HttpClientConfig, HttpDownloaderClient, HttpResponseInfo, RequestCredentials};
+use crate::http_downloader::HttpDownloadJob;
+use crate::job::{
+    new_event_channel, validate_folder_path, DownloadJob, DownloadManagerEvent, JobContext,
+    JobEvent,
+};
+use crate::monitor::JobProgressSnapshot;
+use abdm_core::{
+    is_valid_windows_filename, numbered_path, sanitize_windows_filename, DownloadCredentials,
+    DownloadId, DownloadItem, DownloadItemContext, DownloadJobExtraConfig, DownloadJobStatus,
+    DownloadListStorage, DownloadSettings, DownloadStatus, DuplicateDownloadFilter,
+    DuplicateFilterByPath, FileDownloadListStorage, FilePartListStorage, FileQueueStorage,
+    NewDownloadItemProps, OnDuplicateStrategy, PartListStorage, QueueManager, QueueStorage,
+    SpeedLimiter, StoragePaths, TransactionalFileSaver,
+};
+use parking_lot::RwLock;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
+
+/// Registry creating the appropriate [`DownloadJob`] for each [`DownloadItem`] variant.
+#[derive(Clone)]
+pub struct DownloaderRegistry {
+    client: HttpDownloaderClient,
+}
+
+impl DownloaderRegistry {
+    pub fn new(client: HttpDownloaderClient) -> Self {
+        Self { client }
+    }
+
+    pub fn client(&self) -> &HttpDownloaderClient {
+        &self.client
+    }
+
+    pub fn create_job(&self, item: DownloadItem, ctx: JobContext) -> Arc<dyn DownloadJob> {
+        match item {
+            DownloadItem::Http(http_item) => {
+                Arc::new(HttpDownloadJob::new(http_item, ctx, self.client.clone()))
+            }
+            DownloadItem::Hls(hls_item) => {
+                Arc::new(HlsDownloadJob::new(hls_item, ctx, self.client.clone()))
+            }
+        }
+    }
+}
+
+/// Configuration for creating a [`DownloadManager`].
+pub struct DownloadManagerConfig {
+    pub storage_paths: StoragePaths,
+    pub settings: DownloadSettings,
+    pub http_config: HttpClientConfig,
+    pub retry_base_delay: Duration,
+}
+
+impl Default for DownloadManagerConfig {
+    fn default() -> Self {
+        Self {
+            storage_paths: StoragePaths::default_paths(),
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(250),
+        }
+    }
+}
+
+/// Central coordinator for download jobs, storage, queues, speed limits, and events.
+pub struct DownloadManager {
+    download_storage: Arc<dyn DownloadListStorage>,
+    part_storage: Arc<dyn PartListStorage>,
+    queue_manager: Arc<QueueManager>,
+    settings: Arc<RwLock<DownloadSettings>>,
+    global_speed_limiter: SpeedLimiter,
+    registry: DownloaderRegistry,
+    download_data_folder: PathBuf,
+    retry_base_delay: Duration,
+    jobs: Arc<RwLock<HashMap<DownloadId, Arc<dyn DownloadJob>>>>,
+    contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>>,
+    add_lock: AsyncMutex<()>,
+    event_tx: broadcast::Sender<DownloadManagerEvent>,
+    job_event_tx: mpsc::UnboundedSender<JobEvent>,
+    event_pump_handle: RwLock<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl DownloadManager {
+    /// Construct a manager using file-backed storages under `config.storage_paths`.
+    pub fn from_config(config: DownloadManagerConfig) -> EngineResult<Arc<Self>> {
+        config.storage_paths.ensure_dirs()?;
+        let saver = TransactionalFileSaver::new();
+        let download_storage: Arc<dyn DownloadListStorage> = Arc::new(FileDownloadListStorage::new(
+            config.storage_paths.downloads_dir(),
+            saver.clone(),
+        ));
+        let part_storage: Arc<dyn PartListStorage> = Arc::new(FilePartListStorage::new(
+            config.storage_paths.parts_dir(),
+            saver.clone(),
+        ));
+        let queue_storage: Arc<dyn QueueStorage> = Arc::new(FileQueueStorage::new(
+            config.storage_paths.queues_dir(),
+            saver,
+        ));
+        let download_data_folder = config.storage_paths.base_dir.join("data");
+        std::fs::create_dir_all(&download_data_folder)?;
+        let client = HttpDownloaderClient::new(config.http_config)?;
+
+        Ok(Self::new(
+            download_storage,
+            part_storage,
+            queue_storage,
+            config.settings,
+            client,
+            download_data_folder,
+            config.retry_base_delay,
+        ))
+    }
+
+    /// Construct a manager with injected storages and HTTP client (great for tests).
+    pub fn new(
+        download_storage: Arc<dyn DownloadListStorage>,
+        part_storage: Arc<dyn PartListStorage>,
+        queue_storage: Arc<dyn QueueStorage>,
+        settings: DownloadSettings,
+        client: HttpDownloaderClient,
+        download_data_folder: PathBuf,
+        retry_base_delay: Duration,
+    ) -> Arc<Self> {
+        let global_speed_limiter = SpeedLimiter::new(settings.global_speed_limit);
+        let (event_tx, _event_rx) = new_event_channel();
+        let (job_event_tx, mut job_event_rx) = mpsc::unbounded_channel::<JobEvent>();
+        let jobs: Arc<RwLock<HashMap<DownloadId, Arc<dyn DownloadJob>>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+        let contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+
+        let manager = Arc::new(Self {
+            download_storage,
+            part_storage,
+            queue_manager: Arc::new(QueueManager::new(queue_storage)),
+            settings: Arc::new(RwLock::new(settings)),
+            global_speed_limiter,
+            registry: DownloaderRegistry::new(client),
+            download_data_folder,
+            retry_base_delay,
+            jobs: Arc::clone(&jobs),
+            contexts: Arc::clone(&contexts),
+            add_lock: AsyncMutex::new(()),
+            event_tx: event_tx.clone(),
+            job_event_tx,
+            event_pump_handle: RwLock::new(None),
+        });
+
+        let pump_tx = event_tx;
+        let pump_jobs = Arc::clone(&jobs);
+        let pump_contexts = Arc::clone(&contexts);
+        let pump_handle = tokio::spawn(async move {
+            while let Some(ev) = job_event_rx.recv().await {
+                let id = match &ev {
+                    JobEvent::Starting(i)
+                    | JobEvent::Started(i)
+                    | JobEvent::Paused(i)
+                    | JobEvent::Completed(i)
+                    | JobEvent::Changed(i) => i.id(),
+                    JobEvent::Failed { item, .. } => item.id(),
+                };
+                let context = pump_contexts.read().get(&id).cloned().unwrap_or_default();
+                let out = match ev {
+                    JobEvent::Starting(item) => DownloadManagerEvent::JobStarting { item, context },
+                    JobEvent::Started(item) => DownloadManagerEvent::JobStarted { item, context },
+                    JobEvent::Paused(item) => DownloadManagerEvent::JobPaused { item, context },
+                    JobEvent::Failed { item, reason } => DownloadManagerEvent::JobError {
+                        item,
+                        context,
+                        reason,
+                    },
+                    JobEvent::Completed(item) => {
+                        // Drop finished job handle from active map (item remains in storage).
+                        pump_jobs.write().remove(&id);
+                        DownloadManagerEvent::JobCompleted { item, context }
+                    }
+                    JobEvent::Changed(item) => DownloadManagerEvent::JobChanged { item, context },
+                };
+                let _ = pump_tx.send(out);
+            }
+        });
+        *manager.event_pump_handle.write() = Some(pump_handle);
+
+        manager
+    }
+
+    fn job_context(&self) -> JobContext {
+        JobContext {
+            download_storage: Arc::clone(&self.download_storage),
+            part_storage: Arc::clone(&self.part_storage),
+            global_speed_limiter: self.global_speed_limiter.clone(),
+            download_data_folder: self.download_data_folder.clone(),
+            settings: Arc::clone(&self.settings),
+            retry_base_delay: self.retry_base_delay,
+            event_tx: self.job_event_tx.clone(),
+        }
+    }
+
+    pub fn http_client(&self) -> &HttpDownloaderClient {
+        self.registry.client()
+    }
+
+    pub fn queue_manager(&self) -> Arc<QueueManager> {
+        Arc::clone(&self.queue_manager)
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<DownloadManagerEvent> {
+        self.event_tx.subscribe()
+    }
+
+    pub fn settings(&self) -> DownloadSettings {
+        self.settings.read().clone()
+    }
+
+    pub fn update_settings(&self, new_settings: DownloadSettings) {
+        self.global_speed_limiter
+            .set_bytes_per_second(new_settings.global_speed_limit);
+        *self.settings.write() = new_settings;
+        self.reload_settings();
+    }
+
+    pub fn limit_global_speed(&self, bytes_per_second: u64) {
+        self.settings.write().global_speed_limit = bytes_per_second;
+        self.global_speed_limiter
+            .set_bytes_per_second(bytes_per_second);
+    }
+
+    pub fn reload_settings(&self) {
+        let jobs: Vec<Arc<dyn DownloadJob>> = self.jobs.read().values().cloned().collect();
+        for job in jobs {
+            job.reload_settings();
+        }
+    }
+
+    /// Boot manager: load queues and restore non-completed download jobs from disk.
+    pub async fn boot(&self) -> EngineResult<()> {
+        self.queue_manager.boot().await?;
+        let items = self.download_storage.get_all().await?;
+        for item in items {
+            if item.status() != DownloadStatus::Completed {
+                let job = self.registry.create_job(item, self.job_context());
+                job.boot().await?;
+                self.jobs.write().insert(job.id(), job);
+            }
+        }
+        Ok(())
+    }
+
+    /// Probe a URL using the manager's configured HTTP client.
+    pub async fn probe_url(&self, creds: &RequestCredentials) -> EngineResult<HttpResponseInfo> {
+        self.registry.client().probe(creds).await
+    }
+
+    /// Add a new download item, honoring `OnDuplicateStrategy` (`AddNumber`, `Override`, `Abort`).
+    pub async fn add_download(&self, props: NewDownloadItemProps) -> EngineResult<DownloadId> {
+        let mut item = props.download_item;
+        item.validate()?;
+
+        let folder = Path::new(item.folder());
+        validate_folder_path(folder)?;
+
+        if item.name().trim().is_empty() {
+            return Err(EngineError::InvalidFileName("filename is empty".to_string()));
+        }
+        let clean_name = if is_valid_windows_filename(item.name()) {
+            item.name().to_string()
+        } else {
+            sanitize_windows_filename(item.name())
+        };
+        item.set_name(clean_name);
+
+        let _guard = self.add_lock.lock().await;
+        let all_downloads = self.download_storage.get_all().await?;
+        let target_path = item.file_path();
+        let dup_filter = DuplicateFilterByPath::new(&target_path);
+        let duplicates: Vec<DownloadItem> = all_downloads
+            .iter()
+            .filter(|existing| dup_filter.is_duplicate(existing))
+            .cloned()
+            .collect();
+
+        let mut removed_ids = std::collections::HashSet::new();
+        let file_exists_on_disk = target_path.exists();
+
+        if !duplicates.is_empty() || file_exists_on_disk {
+            match props.on_duplicate_strategy {
+                OnDuplicateStrategy::AddNumber => {
+                    let chosen = pick_unique_name(&target_path, &all_downloads, &removed_ids);
+                    item.set_name(chosen);
+                }
+                OnDuplicateStrategy::Override => {
+                    for dup in duplicates {
+                        let dup_id = dup.id();
+                        self.remove_inner(dup_id, true).await?;
+                        removed_ids.insert(dup_id);
+                    }
+                    if file_exists_on_disk {
+                        let _ = std::fs::remove_file(&target_path);
+                    }
+                }
+                OnDuplicateStrategy::Abort => {
+                    return Err(EngineError::DuplicateAbort(
+                        target_path.display().to_string(),
+                    ));
+                }
+            }
+        }
+
+        let id = self.download_storage.next_id().await?;
+        item.set_id(id);
+        item.set_start_time(None);
+        item.set_complete_time(None);
+        item.set_status(DownloadStatus::Added);
+
+        self.download_storage.add(&item).await?;
+        let job = self.registry.create_job(item.clone(), self.job_context());
+        job.boot().await?;
+        if let Some(extra) = props.extra_config {
+            job.apply_extra_config(extra).await?;
+        }
+        self.jobs.write().insert(id, job);
+
+        if !props.context.extra.is_empty()
+            || props.context.added_by.is_some()
+            || props.context.queue_id.is_some()
+        {
+            self.contexts.write().insert(id, props.context.clone());
+        }
+
+        if let Some(qid) = props.context.queue_id {
+            let _ = self.queue_manager.add_to_queue(qid, id).await;
+        }
+
+        let _ = self.event_tx.send(DownloadManagerEvent::JobAdded {
+            item,
+            context: props.context,
+        });
+
+        Ok(id)
+    }
+
+    /// Start (alias for `resume`) a download by ID.
+    pub async fn start(&self, id: DownloadId) -> EngineResult<()> {
+        self.resume(id).await
+    }
+
+    /// Resume a download by ID (lazily recreating its job if needed).
+    pub async fn resume(&self, id: DownloadId) -> EngineResult<()> {
+        let job = self.get_or_create_job(id).await?;
+        job.resume().await
+    }
+
+    /// Pause a download by ID and persist its state.
+    pub async fn pause(&self, id: DownloadId) -> EngineResult<()> {
+        let job = self.jobs.read().get(&id).cloned();
+        if let Some(j) = job {
+            j.pause().await?;
+        }
+        Ok(())
+    }
+
+    /// Pause all active downloads concurrently.
+    pub async fn pause_all(&self) -> EngineResult<()> {
+        let active_jobs: Vec<Arc<dyn DownloadJob>> = self
+            .jobs
+            .read()
+            .values()
+            .filter(|j| j.status().is_active())
+            .cloned()
+            .collect();
+        for job in active_jobs {
+            let _ = job.pause().await;
+        }
+        Ok(())
+    }
+
+    /// Remove a download item, its part state, temp files, and optionally the final file.
+    pub async fn remove(&self, id: DownloadId, also_remove_file: bool) -> EngineResult<()> {
+        self.remove_inner(id, also_remove_file).await
+    }
+
+    async fn remove_inner(&self, id: DownloadId, also_remove_file: bool) -> EngineResult<()> {
+        let item_opt = self.download_storage.get_by_id(id).await?;
+        let Some(item) = item_opt else {
+            return Ok(());
+        };
+
+        let remove_output = if item.status() == DownloadStatus::Completed {
+            also_remove_file
+        } else {
+            true
+        };
+
+        let existing_job = self.jobs.read().get(&id).cloned();
+        let job = match existing_job {
+            Some(j) => j,
+            None => {
+                let j = self.registry.create_job(item.clone(), self.job_context());
+                j.boot().await?;
+                j
+            }
+        };
+
+        job.on_removed(remove_output).await;
+        self.jobs.write().remove(&id);
+        let _ = self.queue_manager.remove_item_from_all_queues(id).await;
+        self.download_storage.remove_by_id(id).await?;
+        self.part_storage.remove_parts(id).await?;
+        let context = self.contexts.write().remove(&id).unwrap_or_default();
+
+        let _ = self
+            .event_tx
+            .send(DownloadManagerEvent::JobRemoved { item, context });
+        Ok(())
+    }
+
+    /// Reset a download back to `Added` with cleared parts.
+    pub async fn reset(&self, id: DownloadId) -> EngineResult<()> {
+        let job = self.get_or_create_job(id).await?;
+        job.reset().await
+    }
+
+    /// Update credentials (URL, headers, user-agent, auth) for an existing download.
+    pub async fn update_credentials(
+        &self,
+        id: DownloadId,
+        credentials: DownloadCredentials,
+    ) -> EngineResult<DownloadItem> {
+        credentials.validate()?;
+        self.change_config(
+            id,
+            None,
+            Box::new(move |item| item.apply_credentials(credentials)),
+        )
+        .await
+    }
+
+    /// Update arbitrary configuration fields of a download item.
+    pub async fn change_config(
+        &self,
+        id: DownloadId,
+        extra_config: Option<DownloadJobExtraConfig>,
+        updater: Box<dyn for<'a> FnOnce(&'a mut DownloadItem) + Send>,
+    ) -> EngineResult<DownloadItem> {
+        let was_missing = !self.jobs.read().contains_key(&id);
+        let job = self.get_or_create_job(id).await?;
+        let updated = job.update_item(updater, extra_config).await?;
+        if was_missing && updated.status() == DownloadStatus::Completed {
+            self.jobs.write().remove(&id);
+        }
+        let context = self.contexts.read().get(&id).cloned().unwrap_or_default();
+        let _ = self.event_tx.send(DownloadManagerEvent::JobChanged {
+            item: updated.clone(),
+            context,
+        });
+        Ok(updated)
+    }
+
+    pub async fn list_downloads(&self) -> EngineResult<Vec<DownloadItem>> {
+        Ok(self.download_storage.get_all().await?)
+    }
+
+    pub async fn get_download(&self, id: DownloadId) -> EngineResult<Option<DownloadItem>> {
+        Ok(self.download_storage.get_by_id(id).await?)
+    }
+
+    pub fn get_job(&self, id: DownloadId) -> Option<Arc<dyn DownloadJob>> {
+        self.jobs.read().get(&id).cloned()
+    }
+
+    pub fn get_job_status(&self, id: DownloadId) -> Option<DownloadJobStatus> {
+        self.jobs.read().get(&id).map(|j| j.status())
+    }
+
+    pub fn get_active_count(&self) -> usize {
+        self.jobs
+            .read()
+            .values()
+            .filter(|j| j.status().is_active())
+            .count()
+    }
+
+    pub fn active_job_snapshots(&self) -> Vec<JobProgressSnapshot> {
+        self.jobs
+            .read()
+            .values()
+            .map(|j| j.progress_snapshot())
+            .collect()
+    }
+
+    /// Wait until download `id` reaches `Completed`, `Paused`, `Error`, or `Removed`.
+    pub async fn wait_for_download(&self, id: DownloadId) -> EngineResult<DownloadManagerEvent> {
+        let mut rx = self.subscribe_events();
+
+        // Check current state AFTER subscribing to avoid missing terminal transitions
+        // that occurred before `subscribe_events()` was called.
+        let existing_job_status = self.get_job_status(id);
+        let item_opt = self.download_storage.get_by_id(id).await?;
+        let context = self.contexts.read().get(&id).cloned().unwrap_or_default();
+        match (item_opt, existing_job_status) {
+            (None, _) => return Err(EngineError::NotFound(id)),
+            (Some(item), Some(DownloadJobStatus::Finished))
+            | (Some(item), None)
+                if item.status() == DownloadStatus::Completed =>
+            {
+                return Ok(DownloadManagerEvent::JobCompleted { item, context });
+            }
+            (Some(item), Some(DownloadJobStatus::Canceled { reason, is_normal: false })) => {
+                return Ok(DownloadManagerEvent::JobError {
+                    item,
+                    context,
+                    reason,
+                });
+            }
+            (Some(item), Some(DownloadJobStatus::Canceled { is_normal: true, .. })) => {
+                return Ok(DownloadManagerEvent::JobPaused { item, context });
+            }
+            _ => {}
+        }
+
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let matches = match &ev {
+                        DownloadManagerEvent::JobCompleted { item, .. }
+                        | DownloadManagerEvent::JobPaused { item, .. }
+                        | DownloadManagerEvent::JobError { item, .. }
+                        | DownloadManagerEvent::JobRemoved { item, .. } => item.id() == id,
+                        _ => false,
+                    };
+                    if matches {
+                        return Ok(ev);
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Err(EngineError::Other("event channel closed".into()));
+                }
+            }
+        }
+    }
+
+    /// Gracefully pause and persist all active jobs.
+    pub async fn shutdown(&self) -> EngineResult<()> {
+        let jobs: Vec<Arc<dyn DownloadJob>> = self.jobs.read().values().cloned().collect();
+        for job in jobs {
+            let _ = job.pause().await;
+            let _ = job.save_state().await;
+        }
+        Ok(())
+    }
+
+    async fn get_or_create_job(&self, id: DownloadId) -> EngineResult<Arc<dyn DownloadJob>> {
+        if let Some(existing) = self.jobs.read().get(&id).cloned() {
+            return Ok(existing);
+        }
+        let item = self
+            .download_storage
+            .get_by_id(id)
+            .await?
+            .ok_or(EngineError::NotFound(id))?;
+        let job = self.registry.create_job(item, self.job_context());
+        job.boot().await?;
+        self.jobs.write().insert(id, Arc::clone(&job));
+        Ok(job)
+    }
+}
+
+impl Drop for DownloadManager {
+    fn drop(&mut self) {
+        if let Some(h) = self.event_pump_handle.write().take() {
+            h.abort();
+        }
+    }
+}
+
+fn pick_unique_name(
+    target_path: &Path,
+    all_downloads: &[DownloadItem],
+    removed_ids: &std::collections::HashSet<DownloadId>,
+) -> String {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
+    let stem = target_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = target_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+
+    let collides = |candidate_name: &str| {
+        let candidate_path = parent.join(candidate_name);
+        if candidate_path.exists() {
+            return true;
+        }
+        all_downloads.iter().any(|it| {
+            !removed_ids.contains(&it.id())
+                && it.name().eq_ignore_ascii_case(candidate_name)
+                && Path::new(it.folder()) == parent
+        })
+    };
+
+    let base_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    if !collides(base_name) {
+        return base_name.to_string();
+    }
+
+    // Fallback to numbered_path when disk already has file; also ensure DB doesn't collide.
+    let mut counter = 1u64;
+    loop {
+        let candidate = match ext {
+            Some(e) => format!("{stem}_{counter}.{e}"),
+            None => format!("{stem}_{counter}"),
+        };
+        if !collides(&candidate) {
+            return candidate;
+        }
+        counter += 1;
+        if counter > 10_000 {
+            return numbered_path(target_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download")
+                .to_string();
+        }
+    }
+}

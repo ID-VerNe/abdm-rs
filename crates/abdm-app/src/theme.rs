@@ -1,0 +1,631 @@
+use std::sync::Arc;
+
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke,
+    TextStyle, Visuals,
+};
+
+/// User-facing theme preference persisted in `AppSettings.theme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Dark,
+    Light,
+    Obsidian,
+    DeepOcean,
+}
+
+impl ThemePreference {
+    pub const ALL: [ThemePreference; 5] = [
+        ThemePreference::System,
+        ThemePreference::Dark,
+        ThemePreference::Light,
+        ThemePreference::Obsidian,
+        ThemePreference::DeepOcean,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ThemePreference::System => "system",
+            ThemePreference::Dark => "dark",
+            ThemePreference::Light => "light",
+            ThemePreference::Obsidian => "obsidian",
+            ThemePreference::DeepOcean => "deep_ocean",
+        }
+    }
+
+    /// Parses persisted theme IDs with backward compatibility for legacy values.
+    pub fn from_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "system" | "auto" => ThemePreference::System,
+            "light" | "light_gray" => ThemePreference::Light,
+            "obsidian" | "black" => ThemePreference::Obsidian,
+            "deep_ocean" | "deepocean" => ThemePreference::DeepOcean,
+            "dark" => ThemePreference::Dark,
+            _ => ThemePreference::Dark,
+        }
+    }
+
+    /// Resolves `System` against the OS dark-mode signal (`None` falls back to `Dark`).
+    pub fn resolve(self, system_is_dark: Option<bool>) -> AppThemeKind {
+        match self {
+            ThemePreference::System => {
+                if system_is_dark == Some(false) {
+                    AppThemeKind::Light
+                } else {
+                    AppThemeKind::Dark
+                }
+            }
+            ThemePreference::Dark => AppThemeKind::Dark,
+            ThemePreference::Light => AppThemeKind::Light,
+            ThemePreference::Obsidian => AppThemeKind::Obsidian,
+            ThemePreference::DeepOcean => AppThemeKind::DeepOcean,
+        }
+    }
+}
+
+/// Concrete resolved theme palette variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppThemeKind {
+    Dark,
+    Light,
+    Obsidian,
+    DeepOcean,
+}
+
+// Compatibility API retained for tests and future theme pickers.
+#[allow(dead_code)]
+impl AppThemeKind {
+    pub const ALL: [AppThemeKind; 4] = [
+        AppThemeKind::Dark,
+        AppThemeKind::Light,
+        AppThemeKind::Obsidian,
+        AppThemeKind::DeepOcean,
+    ];
+
+    /// Fallback English label (prefer `i18n::Strings` lookup via `id()` in UI code).
+    pub fn label(self) -> &'static str {
+        match self {
+            AppThemeKind::Dark => "Dark",
+            AppThemeKind::Light => "Light",
+            AppThemeKind::Obsidian => "Obsidian",
+            AppThemeKind::DeepOcean => "Deep Ocean",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            AppThemeKind::Dark => "dark",
+            AppThemeKind::Light => "light",
+            AppThemeKind::Obsidian => "obsidian",
+            AppThemeKind::DeepOcean => "deep_ocean",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "light" | "light_gray" => AppThemeKind::Light,
+            "obsidian" | "black" => AppThemeKind::Obsidian,
+            "deep_ocean" | "deepocean" => AppThemeKind::DeepOcean,
+            _ => AppThemeKind::Dark,
+        }
+    }
+}
+
+/// Layered, WCAG AA-checked color palette for every resolved theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePalette {
+    pub is_light: bool,
+    // Brand & interactive accents
+    pub primary: Color32,
+    pub primary_hover: Color32,
+    pub primary_variant: Color32,
+    pub on_primary: Color32,
+    // Surface hierarchy: panel_alt (recessed) -> background (canvas) -> surface -> surface_elevated
+    pub background: Color32,
+    pub on_background: Color32,
+    pub panel_alt: Color32,
+    pub surface: Color32,
+    pub on_surface: Color32,
+    pub surface_elevated: Color32,
+    // Interaction states & chrome
+    pub hover_bg: Color32,
+    pub selected_bg: Color32,
+    pub divider: Color32,
+    pub border: Color32,
+    pub focus_ring: Color32,
+    // Semantic foregrounds (WCAG AA >= 4.5:1 on surfaces & matching *_bg)
+    pub error: Color32,
+    pub on_error: Color32,
+    pub success: Color32,
+    pub warning: Color32,
+    pub info: Color32,
+    pub muted: Color32,
+    // Tinted semantic badge / banner backgrounds
+    pub success_bg: Color32,
+    pub warning_bg: Color32,
+    pub error_bg: Color32,
+    pub info_bg: Color32,
+    pub neutral_bg: Color32,
+}
+
+impl ThemePalette {
+    pub fn for_kind(kind: AppThemeKind) -> Self {
+        match kind {
+            AppThemeKind::Dark => Self {
+                is_light: false,
+                primary: Color32::from_rgb(0x22, 0x74, 0xA8),
+                primary_hover: Color32::from_rgb(0x1B, 0x62, 0x8F),
+                primary_variant: Color32::from_rgb(0x78, 0xC2, 0xF8),
+                on_primary: Color32::WHITE,
+                background: Color32::from_rgb(0x16, 0x18, 0x1D),
+                on_background: Color32::from_rgb(0xE6, 0xE9, 0xEF),
+                panel_alt: Color32::from_rgb(0x1C, 0x1F, 0x26),
+                surface: Color32::from_rgb(0x23, 0x27, 0x30),
+                on_surface: Color32::from_rgb(0xF0, 0xF2, 0xF6),
+                surface_elevated: Color32::from_rgb(0x2A, 0x2F, 0x3A),
+                hover_bg: Color32::from_rgb(0x31, 0x37, 0x45),
+                selected_bg: Color32::from_rgb(0x1F, 0x36, 0x4A),
+                divider: Color32::from_rgb(0x2D, 0x32, 0x3E),
+                border: Color32::from_rgb(0x3E, 0x45, 0x56),
+                focus_ring: Color32::from_rgb(0x78, 0xC2, 0xF8),
+                error: Color32::from_rgb(0xFC, 0xA5, 0xA5),
+                on_error: Color32::WHITE,
+                success: Color32::from_rgb(0x6E, 0xE7, 0xA0),
+                warning: Color32::from_rgb(0xFC, 0xD3, 0x6A),
+                info: Color32::from_rgb(0x7D, 0xD3, 0xFC),
+                muted: Color32::from_rgb(0xA3, 0xAD, 0xBE),
+                success_bg: Color32::from_rgb(0x15, 0x33, 0x24),
+                warning_bg: Color32::from_rgb(0x36, 0x2A, 0x12),
+                error_bg: Color32::from_rgb(0x3B, 0x1A, 0x1D),
+                info_bg: Color32::from_rgb(0x15, 0x2E, 0x42),
+                neutral_bg: Color32::from_rgb(0x2B, 0x30, 0x3B),
+            },
+            AppThemeKind::Light => Self {
+                is_light: true,
+                primary: Color32::from_rgb(0x1D, 0x6F, 0xA5),
+                primary_hover: Color32::from_rgb(0x17, 0x5A, 0x87),
+                primary_variant: Color32::from_rgb(0x16, 0x5A, 0x88),
+                on_primary: Color32::WHITE,
+                background: Color32::WHITE,
+                on_background: Color32::from_rgb(0x18, 0x20, 0x2C),
+                panel_alt: Color32::from_rgb(0xF3, 0xF5, 0xF8),
+                surface: Color32::from_rgb(0xEA, 0xEF, 0xF4),
+                on_surface: Color32::from_rgb(0x18, 0x20, 0x2C),
+                surface_elevated: Color32::WHITE,
+                hover_bg: Color32::from_rgb(0xE1, 0xE7, 0xEE),
+                selected_bg: Color32::from_rgb(0xDC, 0xEB, 0xFB),
+                divider: Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                border: Color32::from_rgb(0xC6, 0xCF, 0xDC),
+                focus_ring: Color32::from_rgb(0x1D, 0x6F, 0xA5),
+                error: Color32::from_rgb(0xB9, 0x1C, 0x1C),
+                on_error: Color32::WHITE,
+                success: Color32::from_rgb(0x16, 0x65, 0x34),
+                warning: Color32::from_rgb(0x85, 0x4D, 0x0E),
+                info: Color32::from_rgb(0x07, 0x59, 0x85),
+                muted: Color32::from_rgb(0x4F, 0x5D, 0x6E),
+                success_bg: Color32::from_rgb(0xDC, 0xFC, 0xE7),
+                warning_bg: Color32::from_rgb(0xFE, 0xF3, 0xC7),
+                error_bg: Color32::from_rgb(0xFE, 0xE2, 0xE2),
+                info_bg: Color32::from_rgb(0xE0, 0xF2, 0xFE),
+                neutral_bg: Color32::from_rgb(0xE6, 0xEC, 0xF2),
+            },
+            AppThemeKind::Obsidian => Self {
+                is_light: false,
+                primary: Color32::from_rgb(0x22, 0x74, 0xA8),
+                primary_hover: Color32::from_rgb(0x1A, 0x60, 0x8C),
+                primary_variant: Color32::from_rgb(0x7C, 0xC4, 0xFA),
+                on_primary: Color32::WHITE,
+                background: Color32::from_rgb(0x0E, 0x0F, 0x14),
+                on_background: Color32::from_rgb(0xE4, 0xE6, 0xEE),
+                panel_alt: Color32::from_rgb(0x14, 0x16, 0x1D),
+                surface: Color32::from_rgb(0x1B, 0x1E, 0x28),
+                on_surface: Color32::from_rgb(0xF2, 0xF4, 0xF8),
+                surface_elevated: Color32::from_rgb(0x22, 0x26, 0x33),
+                hover_bg: Color32::from_rgb(0x2A, 0x2F, 0x3F),
+                selected_bg: Color32::from_rgb(0x1A, 0x31, 0x47),
+                divider: Color32::from_rgb(0x24, 0x28, 0x36),
+                border: Color32::from_rgb(0x36, 0x3C, 0x50),
+                focus_ring: Color32::from_rgb(0x7C, 0xC4, 0xFA),
+                error: Color32::from_rgb(0xFD, 0xA4, 0xAF),
+                on_error: Color32::WHITE,
+                success: Color32::from_rgb(0x86, 0xEF, 0xAC),
+                warning: Color32::from_rgb(0xFD, 0xE0, 0x8D),
+                info: Color32::from_rgb(0x7D, 0xD3, 0xFC),
+                muted: Color32::from_rgb(0x9E, 0xA5, 0xBA),
+                success_bg: Color32::from_rgb(0x12, 0x2B, 0x1E),
+                warning_bg: Color32::from_rgb(0x33, 0x25, 0x10),
+                error_bg: Color32::from_rgb(0x37, 0x16, 0x1B),
+                info_bg: Color32::from_rgb(0x12, 0x2A, 0x3D),
+                neutral_bg: Color32::from_rgb(0x23, 0x27, 0x34),
+            },
+            AppThemeKind::DeepOcean => Self {
+                is_light: false,
+                primary: Color32::from_rgb(0x1F, 0x73, 0xA6),
+                primary_hover: Color32::from_rgb(0x18, 0x5E, 0x89),
+                primary_variant: Color32::from_rgb(0x7A, 0xC6, 0xFA),
+                on_primary: Color32::WHITE,
+                background: Color32::from_rgb(0x10, 0x1A, 0x24),
+                on_background: Color32::from_rgb(0xE5, 0xEE, 0xF7),
+                panel_alt: Color32::from_rgb(0x15, 0x22, 0x30),
+                surface: Color32::from_rgb(0x1C, 0x2C, 0x3C),
+                on_surface: Color32::from_rgb(0xF0, 0xF6, 0xFC),
+                surface_elevated: Color32::from_rgb(0x24, 0x37, 0x4A),
+                hover_bg: Color32::from_rgb(0x2B, 0x41, 0x57),
+                selected_bg: Color32::from_rgb(0x1D, 0x3E, 0x5C),
+                divider: Color32::from_rgb(0x25, 0x38, 0x4B),
+                border: Color32::from_rgb(0x36, 0x50, 0x69),
+                focus_ring: Color32::from_rgb(0x7A, 0xC6, 0xFA),
+                error: Color32::from_rgb(0xFC, 0xA5, 0xA5),
+                on_error: Color32::WHITE,
+                success: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+                warning: Color32::from_rgb(0xFC, 0xD3, 0x6A),
+                info: Color32::from_rgb(0x7D, 0xD3, 0xFC),
+                muted: Color32::from_rgb(0xA1, 0xB6, 0xCC),
+                success_bg: Color32::from_rgb(0x12, 0x33, 0x2B),
+                warning_bg: Color32::from_rgb(0x36, 0x2B, 0x14),
+                error_bg: Color32::from_rgb(0x3A, 0x1C, 0x21),
+                info_bg: Color32::from_rgb(0x14, 0x32, 0x48),
+                neutral_bg: Color32::from_rgb(0x22, 0x34, 0x46),
+            },
+        }
+    }
+
+    /// Deep crimson button fill paired with `on_error` (white) for >= 4.5:1 destructive CTAs.
+    pub fn danger_fill(self) -> Color32 {
+        if self.is_light {
+            self.error
+        } else {
+            Color32::from_rgb(0xB9, 0x1C, 0x1C)
+        }
+    }
+
+    /// Hover fill for destructive CTAs.
+    pub fn danger_hover_fill(self) -> Color32 {
+        Color32::from_rgb(0x99, 0x1B, 0x1B)
+    }
+}
+
+/// Applies the resolved theme visuals, typographic scale, spacing, and scrollbar styling.
+pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
+    let p = ThemePalette::for_kind(kind);
+    let mut visuals = if p.is_light {
+        Visuals::light()
+    } else {
+        Visuals::dark()
+    };
+
+    visuals.dark_mode = !p.is_light;
+    visuals.override_text_color = None;
+    visuals.panel_fill = p.background;
+    visuals.window_fill = p.surface_elevated;
+    visuals.faint_bg_color = p.panel_alt;
+    visuals.extreme_bg_color = if p.is_light {
+        Color32::WHITE
+    } else {
+        p.panel_alt
+    };
+    visuals.striped = true;
+    visuals.button_frame = true;
+    visuals.hyperlink_color = p.primary_variant;
+    visuals.warn_fg_color = p.warning;
+    visuals.error_fg_color = p.error;
+    visuals.resize_corner_size = 10.0;
+    visuals.handle_shape = egui::style::HandleShape::Circle;
+
+    visuals.selection.bg_fill = p.selected_bg;
+    visuals.selection.stroke = Stroke::new(1.5_f32, p.focus_ring);
+
+    visuals.window_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.menu_corner_radius = CornerRadius::same(8);
+
+    visuals.window_shadow = if p.is_light {
+        Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(26),
+        }
+    } else {
+        Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        }
+    };
+    visuals.popup_shadow = if p.is_light {
+        Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(22),
+        }
+    } else {
+        Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        }
+    };
+
+    visuals.widgets.noninteractive.bg_fill = p.background;
+    visuals.widgets.noninteractive.weak_bg_fill = p.panel_alt;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.divider);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.on_background);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(4);
+
+    visuals.widgets.inactive.bg_fill = p.surface;
+    visuals.widgets.inactive.weak_bg_fill = p.surface;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.hovered.bg_fill = p.hover_bg;
+    visuals.widgets.hovered.weak_bg_fill = p.hover_bg;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.primary_variant);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.active.bg_fill = p.selected_bg;
+    visuals.widgets.active.weak_bg_fill = p.selected_bg;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, p.focus_ring);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.open.bg_fill = p.surface_elevated;
+    visuals.widgets.open.weak_bg_fill = p.surface_elevated;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.5_f32, p.focus_ring);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.on_surface);
+    visuals.widgets.open.corner_radius = CornerRadius::same(6);
+
+    let mut style = (*ctx.style()).clone();
+    style.visuals = visuals;
+
+    style
+        .text_styles
+        .insert(TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::new(13.5, FontFamily::Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::new(11.5, FontFamily::Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace));
+
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.window_margin = Margin::same(14);
+    style.spacing.menu_margin = Margin::same(6);
+    style.spacing.interact_size = egui::vec2(44.0, 28.0);
+    style.spacing.indent = 18.0;
+
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 7.0,
+        floating_width: 5.0,
+        floating_allocated_width: 0.0,
+        bar_inner_margin: 2.0,
+        bar_outer_margin: 2.0,
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: if p.is_light { 0.10 } else { 0.16 },
+        interact_background_opacity: if p.is_light { 0.18 } else { 0.25 },
+        dormant_handle_opacity: 0.18,
+        active_handle_opacity: 0.55,
+        interact_handle_opacity: 0.85,
+        ..egui::style::ScrollStyle::floating()
+    };
+
+    ctx.set_style(style);
+    p
+}
+
+/// Configure crisp Latin + CJK fallback fonts from the Windows system fonts directory.
+pub fn configure_windows_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    let win_fonts = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    let latin_candidates = ["segoeui.ttf", "arial.ttf"];
+    for name in latin_candidates {
+        let path = win_fonts.join(name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            tracing::debug!(font = %path.display(), "Loaded system UI font");
+            fonts
+                .font_data
+                .insert("win_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                fam.insert(0, "win_ui".to_owned());
+            }
+            break;
+        }
+    }
+
+    let cjk_candidates = ["msyh.ttc", "msyh.ttf", "simhei.ttf", "YuGothR.ttc"];
+    for name in cjk_candidates {
+        let path = win_fonts.join(name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            tracing::debug!(font = %path.display(), "Loaded CJK fallback font");
+            fonts
+                .font_data
+                .insert("win_cjk".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                let insert_at = if fam.first().is_some_and(|s| s == "win_ui") {
+                    1
+                } else {
+                    0
+                };
+                fam.insert(insert_at, "win_cjk".to_owned());
+            }
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+                fam.push("win_cjk".to_owned());
+            }
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+fn srgb_channel_to_linear(channel: u8) -> f32 {
+    let c = channel as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Computes WCAG 2.1 relative luminance for an opaque sRGB `Color32` in `[0.0, 1.0]`.
+pub fn relative_luminance(color: Color32) -> f32 {
+    let r = srgb_channel_to_linear(color.r());
+    let g = srgb_channel_to_linear(color.g());
+    let b = srgb_channel_to_linear(color.b());
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Computes the WCAG 2.1 contrast ratio (`1.0` to `21.0`) between two opaque colors.
+pub fn contrast_ratio(fg: Color32, bg: Color32) -> f32 {
+    let l1 = relative_luminance(fg);
+    let l2 = relative_luminance(bg);
+    let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WCAG_AA_TEXT: f32 = 4.5;
+
+    #[test]
+    fn theme_preference_roundtrip_and_resolution() {
+        for pref in ThemePreference::ALL {
+            assert_eq!(ThemePreference::from_id(pref.id()), pref);
+        }
+        assert_eq!(ThemePreference::from_id("auto"), ThemePreference::System);
+        assert_eq!(
+            ThemePreference::from_id("light_gray"),
+            ThemePreference::Light
+        );
+        assert_eq!(
+            ThemePreference::from_id("black"),
+            ThemePreference::Obsidian
+        );
+        assert_eq!(
+            ThemePreference::from_id("deepocean"),
+            ThemePreference::DeepOcean
+        );
+        assert_eq!(
+            ThemePreference::from_id("unknown_theme"),
+            ThemePreference::Dark
+        );
+
+        assert_eq!(
+            ThemePreference::System.resolve(Some(false)),
+            AppThemeKind::Light
+        );
+        assert_eq!(
+            ThemePreference::System.resolve(Some(true)),
+            AppThemeKind::Dark
+        );
+        assert_eq!(ThemePreference::System.resolve(None), AppThemeKind::Dark);
+        assert_eq!(
+            ThemePreference::Light.resolve(Some(true)),
+            AppThemeKind::Light
+        );
+        assert_eq!(
+            ThemePreference::Obsidian.resolve(Some(false)),
+            AppThemeKind::Obsidian
+        );
+        assert_eq!(
+            ThemePreference::DeepOcean.resolve(Some(false)),
+            AppThemeKind::DeepOcean
+        );
+    }
+
+    #[test]
+    fn wcag_contrast_math_reference_values() {
+        let bw = contrast_ratio(Color32::BLACK, Color32::WHITE);
+        assert!((bw - 21.0).abs() < 0.05, "expected ~21:1, got {bw:.2}");
+        let same = contrast_ratio(Color32::from_rgb(0x47, 0x91, 0xBF), Color32::from_rgb(0x47, 0x91, 0xBF));
+        assert!((same - 1.0).abs() < 0.001, "expected 1:1, got {same:.2}");
+    }
+
+    #[test]
+    fn all_themes_meet_wcag_aa_text_contrast() {
+        for kind in AppThemeKind::ALL {
+            let p = ThemePalette::for_kind(kind);
+            let checks = [
+                ("on_background/background", p.on_background, p.background),
+                ("on_background/panel_alt", p.on_background, p.panel_alt),
+                ("on_background/selected_bg", p.on_background, p.selected_bg),
+                ("on_surface/surface", p.on_surface, p.surface),
+                ("on_surface/surface_elevated", p.on_surface, p.surface_elevated),
+                ("on_surface/hover_bg", p.on_surface, p.hover_bg),
+                ("on_surface/neutral_bg", p.on_surface, p.neutral_bg),
+                ("muted/background", p.muted, p.background),
+                ("muted/panel_alt", p.muted, p.panel_alt),
+                ("muted/surface", p.muted, p.surface),
+                ("muted/surface_elevated", p.muted, p.surface_elevated),
+                ("muted/neutral_bg", p.muted, p.neutral_bg),
+                ("on_primary/primary", p.on_primary, p.primary),
+                ("on_primary/primary_hover", p.on_primary, p.primary_hover),
+                ("on_error/danger_fill", p.on_error, p.danger_fill()),
+                ("on_error/danger_hover_fill", p.on_error, p.danger_hover_fill()),
+                ("primary_variant/background", p.primary_variant, p.background),
+                ("primary_variant/surface", p.primary_variant, p.surface),
+                ("primary_variant/surface_elevated", p.primary_variant, p.surface_elevated),
+                ("success/background", p.success, p.background),
+                ("success/surface", p.success, p.surface),
+                ("success/success_bg", p.success, p.success_bg),
+                ("warning/background", p.warning, p.background),
+                ("warning/surface", p.warning, p.surface),
+                ("warning/warning_bg", p.warning, p.warning_bg),
+                ("error/background", p.error, p.background),
+                ("error/surface", p.error, p.surface),
+                ("error/surface_elevated", p.error, p.surface_elevated),
+                ("error/error_bg", p.error, p.error_bg),
+                ("info/background", p.info, p.background),
+                ("info/surface", p.info, p.surface),
+                ("info/info_bg", p.info, p.info_bg),
+            ];
+            for (name, fg, bg) in checks {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= WCAG_AA_TEXT,
+                    "Theme {:?} pair {name} failed WCAG AA: {ratio:.2}:1 < {WCAG_AA_TEXT}:1 (fg={fg:?}, bg={bg:?})",
+                    kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn apply_theme_sets_scale_and_comfortable_targets() {
+        let ctx = egui::Context::default();
+        for kind in AppThemeKind::ALL {
+            let p = apply_theme(&ctx, kind);
+            let style = ctx.style();
+            assert_eq!(style.visuals.dark_mode, !p.is_light);
+            assert!(style.spacing.interact_size.y >= 28.0);
+            assert!(style.spacing.scroll.floating);
+            assert_eq!(style.text_styles[&TextStyle::Heading].size, 18.0);
+            assert_eq!(style.text_styles[&TextStyle::Body].size, 13.5);
+            assert_eq!(style.text_styles[&TextStyle::Small].size, 11.5);
+            assert_eq!(style.text_styles[&TextStyle::Monospace].size, 12.5);
+        }
+    }
+}

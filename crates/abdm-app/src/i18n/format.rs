@@ -1,0 +1,254 @@
+use super::{Locale, Strings};
+
+/// Dynamic message formatters so callers avoid manual string concatenation.
+impl Strings {
+    pub fn fmt_bridge_pill_online(&self, port: u16) -> String {
+        match self.locale {
+            Locale::En => format!("● Listening :{port}"),
+            Locale::ZhCn => format!("● 本地监听 :{port}"),
+        }
+    }
+
+    pub fn fmt_bridge_pill_offline(&self) -> String {
+        format!("● {}", self.toolbar.bridge_off)
+    }
+
+    pub fn fmt_bridge_listening(&self, port: u16) -> String {
+        match self.locale {
+            Locale::En => format!("Listening on 127.0.0.1:{port} (local loopback)"),
+            Locale::ZhCn => format!("正在监听 127.0.0.1:{port}（仅本机回环）"),
+        }
+    }
+
+    pub fn fmt_sidebar_count(&self, label: &str, count: usize) -> String {
+        format!("{label} ({count})")
+    }
+
+    pub fn fmt_table_header_count(&self, view_title: &str, shown: usize, total: usize) -> String {
+        if shown == total {
+            match self.locale {
+                Locale::En => format!("{view_title} ({total})"),
+                Locale::ZhCn => format!("{view_title}（{total}）"),
+            }
+        } else {
+            match self.locale {
+                Locale::En => format!("{view_title} ({shown} of {total})"),
+                Locale::ZhCn => format!("{view_title}（{shown}/{total}）"),
+            }
+        }
+    }
+
+    pub fn fmt_status_bar_kv(&self, label: &str, value: &str) -> String {
+        match self.locale {
+            Locale::En => format!("{label}: {value}"),
+            Locale::ZhCn => format!("{label}：{value}"),
+        }
+    }
+
+    pub fn fmt_speed_limit_badge(&self, limit_per_sec: Option<&str>) -> String {
+        match limit_per_sec {
+            Some(rate) => match self.locale {
+                Locale::En => format!("{}: {rate}/s", self.status_bar.limit),
+                Locale::ZhCn => format!("{}：{rate}/s", self.status_bar.limit),
+            },
+            None => match self.locale {
+                Locale::En => format!("{}: {}", self.status_bar.limit, self.status_bar.unlimited),
+                Locale::ZhCn => format!("{}：{}", self.status_bar.limit, self.status_bar.unlimited),
+            },
+        }
+    }
+
+    pub fn fmt_probe_result(&self, size: &str, resume_supported: bool) -> String {
+        let resume = if resume_supported {
+            self.common.yes
+        } else {
+            self.common.no
+        };
+        match self.locale {
+            Locale::En => format!("Size: {size} | Resume: {resume}"),
+            Locale::ZhCn => format!("大小：{size} | 断点续传：{resume}"),
+        }
+    }
+
+    pub fn fmt_probe_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not fetch info: {err}. Check the link or network and retry."),
+            Locale::ZhCn => format!("探测失败：{err}。请检查链接或网络后重试。"),
+        }
+    }
+
+    pub fn fmt_pending_prefills(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("{count} more pending"),
+            Locale::ZhCn => format!("另有 {count} 个待添加"),
+        }
+    }
+
+    pub fn fmt_progress_window_title(&self, percent: u8, name: &str) -> String {
+        format!("{percent}% — {name}")
+    }
+
+    pub fn fmt_completed_window_title(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Complete — {name}"),
+            Locale::ZhCn => format!("已完成 — {name}"),
+        }
+    }
+
+    pub fn fmt_speed_with_avg(&self, current: &str, avg: &str) -> String {
+        match self.locale {
+            Locale::En => format!("{current} (avg {avg})"),
+            Locale::ZhCn => format!("{current}（平均 {avg}）"),
+        }
+    }
+
+    pub fn fmt_segments_count(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("{} ({count})", self.progress.segments_title),
+            Locale::ZhCn => format!("{}（{count}）", self.progress.segments_title),
+        }
+    }
+
+    pub fn fmt_status_preparing_pct(&self, pct: u8) -> String {
+        match self.locale {
+            Locale::En => format!("Preparing file ({pct}%)"),
+            Locale::ZhCn => format!("准备文件中（{pct}%）"),
+        }
+    }
+
+    pub fn fmt_status_retrying(&self, secs: f64) -> String {
+        match self.locale {
+            Locale::En => format!("Retrying in {secs:.1}s"),
+            Locale::ZhCn => format!("{secs:.1} 秒后重试"),
+        }
+    }
+
+    pub fn fmt_status_error(&self, reason: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Error: {reason}"),
+            Locale::ZhCn => format!("错误：{reason}"),
+        }
+    }
+
+    pub fn fmt_eta_seconds(&self, secs: u64) -> String {
+        if secs == 0 {
+            return match self.locale {
+                Locale::En => "0s".to_string(),
+                Locale::ZhCn => "0秒".to_string(),
+            };
+        }
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        let rem = secs % 60;
+        match self.locale {
+            Locale::En => {
+                if hours > 0 {
+                    format!("{hours}h {mins:02}m")
+                } else if mins > 0 {
+                    format!("{mins}m {rem:02}s")
+                } else {
+                    format!("{rem}s")
+                }
+            }
+            Locale::ZhCn => {
+                if hours > 0 {
+                    format!("{hours}小时{mins:02}分")
+                } else if mins > 0 {
+                    format!("{mins}分{rem:02}秒")
+                } else {
+                    format!("{rem}秒")
+                }
+            }
+        }
+    }
+
+    pub fn fmt_delete_prompt(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Remove \"{name}\" from the list?"),
+            Locale::ZhCn => format!("确定从列表中移除“{name}”？"),
+        }
+    }
+
+    pub fn fmt_native_host_installed(&self, target: &str) -> String {
+        match self.locale {
+            Locale::En => format!("{target} Native Messaging host registered."),
+            Locale::ZhCn => format!("已为 {target} 注册原生消息宿主。"),
+        }
+    }
+
+    pub fn fmt_native_host_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => {
+                format!("Native Messaging setup failed: {err}. Check registry permissions and retry.")
+            }
+            Locale::ZhCn => {
+                format!("原生消息宿主操作失败：{err}。请检查注册表权限后重试。")
+            }
+        }
+    }
+
+    pub fn fmt_native_host_status(&self, browser: &str, installed: bool) -> String {
+        match (self.locale, installed) {
+            (Locale::En, true) => format!("{browser}: Host registered"),
+            (Locale::En, false) => format!("{browser}: Not registered"),
+            (Locale::ZhCn, true) => format!("{browser}：已注册原生宿主"),
+            (Locale::ZhCn, false) => format!("{browser}：未注册"),
+        }
+    }
+
+    pub fn fmt_browser_all_target(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "all browsers",
+            Locale::ZhCn => "全部浏览器",
+        }
+    }
+
+    pub fn fmt_invalid_proxy_config(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Invalid proxy settings: {err}. Check host, port, and protocol."),
+            Locale::ZhCn => format!("代理设置无效：{err}。请检查地址、端口和协议。"),
+        }
+    }
+
+    pub fn fmt_moved_to_queue(&self, queue_name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Moved to queue \"{queue_name}\"."),
+            Locale::ZhCn => format!("已移至队列“{queue_name}”。"),
+        }
+    }
+
+    pub fn fmt_removed_item(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Removed \"{name}\"."),
+            Locale::ZhCn => format!("已移除“{name}”。"),
+        }
+    }
+
+    pub fn fmt_started_item(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Started \"{name}\"."),
+            Locale::ZhCn => format!("已开始下载“{name}”。"),
+        }
+    }
+
+    pub fn fmt_queued_item(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Queued \"{name}\"."),
+            Locale::ZhCn => format!("已加入队列：“{name}”。"),
+        }
+    }
+
+    pub fn fmt_added_item(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Added \"{name}\"."),
+            Locale::ZhCn => format!("已添加“{name}”。"),
+        }
+    }
+
+    pub fn fmt_add_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not add download: {err}."),
+            Locale::ZhCn => format!("添加下载失败：{err}。"),
+        }
+    }
+}

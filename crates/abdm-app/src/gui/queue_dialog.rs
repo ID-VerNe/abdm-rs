@@ -1,0 +1,261 @@
+use abdm_core::{DayOfWeek, QueueModel};
+use chrono::NaiveTime;
+use egui::{RichText, Vec2};
+
+use super::widgets::{form_error_label, primary_button, secondary_button};
+use super::AbdmApp;
+use crate::i18n::Strings;
+
+pub(super) struct QueueDialogState {
+    selected_id: i64,
+    new_queue_name: String,
+    edit_name: String,
+    edit_max_concurrent: u32,
+    edit_stop_on_empty: bool,
+    edit_sched_start_enabled: bool,
+    edit_sched_end_enabled: bool,
+    edit_start_time: String,
+    edit_end_time: String,
+    edit_days: [bool; 7],
+    feedback: Option<(bool, String)>,
+}
+
+impl QueueDialogState {
+    fn from_model(q: &QueueModel) -> Self {
+        let mut days = [false; 7];
+        for (i, d) in DayOfWeek::ALL.iter().enumerate() {
+            days[i] = q.scheduled_times.contains_day(*d);
+        }
+        Self {
+            selected_id: q.id,
+            new_queue_name: String::new(),
+            edit_name: q.name.clone(),
+            edit_max_concurrent: q.max_concurrent,
+            edit_stop_on_empty: q.stop_queue_on_empty,
+            edit_sched_start_enabled: q.scheduled_times.enabled_start_time,
+            edit_sched_end_enabled: q.scheduled_times.enabled_end_time,
+            edit_start_time: q.scheduled_times.start_time.format("%H:%M").to_string(),
+            edit_end_time: q.scheduled_times.end_time.format("%H:%M").to_string(),
+            edit_days: days,
+            feedback: None,
+        }
+    }
+
+    fn validate_edits(&self, s: &Strings) -> Vec<&'static str> {
+        let mut errs = Vec::new();
+        if self.edit_name.trim().is_empty() {
+            errs.push(s.queue.err_name_empty);
+        }
+        let start_bad = self.edit_sched_start_enabled
+            && NaiveTime::parse_from_str(self.edit_start_time.trim(), "%H:%M").is_err();
+        let end_bad = self.edit_sched_end_enabled
+            && NaiveTime::parse_from_str(self.edit_end_time.trim(), "%H:%M").is_err();
+        if start_bad || end_bad {
+            errs.push(s.queue.err_time_invalid);
+        }
+        if (self.edit_sched_start_enabled || self.edit_sched_end_enabled)
+            && !self.edit_days.iter().any(|&d| d)
+        {
+            errs.push(s.queue.err_days_empty);
+        }
+        errs
+    }
+}
+
+impl AbdmApp {
+    pub(super) fn open_queue_dialog(&mut self, initial_id: Option<i64>) {
+        let queues = self.manager.queue_manager().get_all();
+        let target = initial_id
+            .and_then(|id| queues.iter().find(|q| q.id == id))
+            .or_else(|| queues.first());
+        if let Some(q) = target {
+            self.queue_dialog = Some(QueueDialogState::from_model(q));
+        }
+    }
+
+    pub(super) fn render_queue_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.queue_dialog.take() else {
+            return;
+        };
+        let p = self.palette;
+        let s = self.strings;
+        let qm = self.manager.queue_manager();
+        let queues = qm.get_all();
+        let mut keep_open = true;
+        let mut close_clicked = false;
+
+        egui::Window::new(s.queue.title)
+            .open(&mut keep_open)
+            .collapsible(false)
+            .default_width(540.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(s.queue.new_queue);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.new_queue_name)
+                            .hint_text(s.queue.new_queue_placeholder)
+                            .desired_width(220.0),
+                    );
+                    if secondary_button(ui, s.queue.create, p).clicked() {
+                        let name = state.new_queue_name.trim().to_string();
+                        if name.is_empty() {
+                            state.feedback = Some((false, s.queue.err_name_empty.to_string()));
+                        } else if let Ok(q) = self.rt.block_on(qm.add_queue(name)) {
+                            state = QueueDialogState::from_model(&q);
+                            state.feedback = Some((true, s.queue.created.to_string()));
+                        }
+                    }
+                });
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    ui.label(s.queue.select_queue);
+                    egui::ComboBox::from_id_salt("manage_q_select")
+                        .selected_text(
+                            queues
+                                .iter()
+                                .find(|q| q.id == state.selected_id)
+                                .map(|q| q.name.as_str())
+                                .unwrap_or(s.queue.default_name),
+                        )
+                        .show_ui(ui, |ui| {
+                            for q in &queues {
+                                if ui
+                                    .selectable_label(state.selected_id == q.id, &q.name)
+                                    .clicked()
+                                {
+                                    state = QueueDialogState::from_model(q);
+                                }
+                            }
+                        });
+
+                    let is_running = self.running_queues.contains(&state.selected_id);
+                    if is_running {
+                        if ui.button(s.queue.stop).clicked() {
+                            self.running_queues.remove(&state.selected_id);
+                        }
+                    } else if ui.button(s.queue.start).clicked() {
+                        self.running_queues.insert(state.selected_id);
+                    }
+
+                    if qm.can_delete(state.selected_id) {
+                        if ui.button(s.queue.delete).clicked() {
+                            let _ = self.rt.block_on(qm.delete_queue(state.selected_id));
+                            self.running_queues.remove(&state.selected_id);
+                            if let Ok(main) = qm.get_main_queue() {
+                                state = QueueDialogState::from_model(&main);
+                                state.feedback = Some((true, s.queue.deleted.to_string()));
+                            }
+                        }
+                    } else {
+                        ui.label(RichText::new(s.queue.err_cannot_delete_main).small().color(p.muted));
+                    }
+                });
+
+                ui.add_space(6.0);
+                egui::Grid::new("q_edit_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(s.queue.name);
+                        ui.add(egui::TextEdit::singleline(&mut state.edit_name).desired_width(220.0));
+                        ui.end_row();
+                        ui.label(s.queue.max_concurrent);
+                        ui.add(egui::DragValue::new(&mut state.edit_max_concurrent).range(1..=16));
+                        ui.end_row();
+                    });
+                ui.checkbox(&mut state.edit_stop_on_empty, s.queue.stop_on_empty);
+                ui.add_space(6.0);
+                ui.label(RichText::new(s.queue.schedule_heading).strong());
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut state.edit_sched_start_enabled, s.queue.auto_start);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.edit_start_time)
+                            .hint_text(s.queue.time_placeholder)
+                            .desired_width(64.0),
+                    );
+                    ui.checkbox(&mut state.edit_sched_end_enabled, s.queue.auto_stop);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.edit_end_time)
+                            .hint_text(s.queue.time_placeholder)
+                            .desired_width(64.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(s.queue.days_label);
+                    for (i, lbl) in s.common.days_short.iter().enumerate() {
+                        ui.checkbox(&mut state.edit_days[i], *lbl);
+                    }
+                });
+
+                let errs = state.validate_edits(s);
+                if !errs.is_empty() {
+                    ui.add_space(4.0);
+                    for err in &errs {
+                        form_error_label(ui, err, p);
+                    }
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if let Some((ok, msg)) = &state.feedback {
+                        ui.label(
+                            RichText::new(msg)
+                                .small()
+                                .color(if *ok { p.success } else { p.error }),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, s.queue.save, errs.is_empty(), p).clicked() {
+                            self.save_queue_edits(&mut state);
+                        }
+                        if ui.button(s.queue.close).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        if keep_open && !close_clicked {
+            self.queue_dialog = Some(state);
+        }
+    }
+
+    fn save_queue_edits(&self, state: &mut QueueDialogState) {
+        let s = self.strings;
+        if !state.validate_edits(s).is_empty() {
+            return;
+        }
+        let qm = self.manager.queue_manager();
+        let qid = state.selected_id;
+        let name = state.edit_name.trim().to_string();
+        let max_c = state.edit_max_concurrent.max(1);
+        let stop_empty = state.edit_stop_on_empty;
+        let st_en = state.edit_sched_start_enabled;
+        let en_en = state.edit_sched_end_enabled;
+        let st = NaiveTime::parse_from_str(state.edit_start_time.trim(), "%H:%M").ok();
+        let en = NaiveTime::parse_from_str(state.edit_end_time.trim(), "%H:%M").ok();
+        let days = state.edit_days;
+        let _ = self.rt.block_on(qm.update_queue(qid, |q| {
+            q.name = name;
+            q.max_concurrent = max_c;
+            q.stop_queue_on_empty = stop_empty;
+            q.scheduled_times.enabled_start_time = st_en;
+            q.scheduled_times.enabled_end_time = en_en;
+            if let Some(t) = st {
+                q.scheduled_times.start_time = t;
+            }
+            if let Some(t) = en {
+                q.scheduled_times.end_time = t;
+            }
+            q.scheduled_times.days_of_week.clear();
+            for (i, d) in DayOfWeek::ALL.iter().enumerate() {
+                if days[i] {
+                    q.scheduled_times.days_of_week.insert(*d);
+                }
+            }
+        }));
+        state.feedback = Some((true, s.queue.updated.to_string()));
+    }
+}

@@ -1,0 +1,1194 @@
+//! Embedded axum mock HTTP server integration tests for `abdm-engine`.
+
+use abdm_core::{
+    DownloadItem, DownloadSettings, DownloadStatus, HlsDownloadCredentials, HlsDownloadItem,
+    HttpDownloadCredentials, HttpDownloadItem, NewDownloadItemProps, OnDuplicateStrategy, Parts,
+    StoragePaths,
+};
+use abdm_engine::{
+    DownloadManager, DownloadManagerConfig, DownloadManagerEvent, DownloadMonitor, EngineError,
+    HttpClientConfig, RequestCredentials,
+};
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::get;
+use axum::Router;
+use rand::rngs::StdRng;
+use rand::{RngCore, SeedableRng};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    hex::encode(h.finalize())
+}
+
+fn deterministic_bytes(size: usize, seed: u64) -> Vec<u8> {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut buf = vec![0u8; size];
+    rng.fill_bytes(&mut buf);
+    buf
+}
+
+fn parse_range_header(headers: &HeaderMap, total_len: usize) -> Option<(usize, usize)> {
+    let raw = headers.get(header::RANGE)?.to_str().ok()?;
+    let spec = raw.strip_prefix("bytes=")?;
+    let (s, e) = spec.split_once('-')?;
+    let start: usize = s.trim().parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end: usize = if e.trim().is_empty() {
+        total_len - 1
+    } else {
+        e.trim().parse::<usize>().ok()?.min(total_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+#[derive(Clone)]
+struct MockState {
+    data: Arc<Vec<u8>>,
+    big_data: Arc<Vec<u8>>,
+    etag: Arc<Mutex<String>>,
+    range_requests: Arc<AtomicUsize>,
+    transient_fail_remaining: Arc<AtomicUsize>,
+    slow_first_part: Arc<AtomicBool>,
+    hls_init: Arc<Vec<u8>>,
+    hls_segments: Arc<Vec<Vec<u8>>>,
+    hls_low_hit: Arc<AtomicBool>,
+    seen_headers: Arc<Mutex<HashMap<String, String>>>,
+}
+
+async fn start_mock_server(state: MockState) -> SocketAddr {
+    let app = Router::new()
+        .route("/file.bin", get(serve_ranged).head(head_ranged))
+        .route("/big.bin", get(serve_big).head(head_big))
+        .route("/no-range.bin", get(serve_no_range).head(head_no_range))
+        .route("/slow-stream.bin", get(serve_slow_stream).head(head_ranged))
+        .route("/flaky.bin", get(serve_flaky).head(head_flaky))
+        .route("/redirect", get(serve_redirect))
+        .route("/redirect-github", get(serve_redirect_github))
+        .route("/final-github", get(serve_github_asset).head(head_github_asset))
+        .route("/final-utf8", get(serve_utf8_disposition).head(head_utf8_disposition))
+        .route("/hls/master.m3u8", get(serve_hls_master))
+        .route("/hls/high/index.m3u8", get(serve_hls_high))
+        .route("/hls/low/index.m3u8", get(serve_hls_low))
+        .route("/hls/high/init.mp4", get(serve_hls_init))
+        .route("/hls/high/{seg}", get(serve_hls_segment))
+        .route("/hls/encrypted.m3u8", get(serve_hls_encrypted))
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    addr
+}
+
+async fn head_ranged(State(st): State<MockState>) -> Response {
+    let etag = st.etag.lock().unwrap().clone();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, etag)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn serve_ranged(State(st): State<MockState>, headers: HeaderMap) -> Response {
+    let etag = st.etag.lock().unwrap().clone();
+    if let Some((start, end)) = parse_range_header(&headers, st.data.len()) {
+        st.range_requests.fetch_add(1, Ordering::Relaxed);
+        let slice = st.data[start..=end].to_vec();
+        let len = slice.len();
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{}", st.data.len()),
+            )
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::ETAG, etag)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(slice))
+            .unwrap();
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, etag)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from((*st.data).clone()))
+        .unwrap()
+}
+
+async fn head_big(State(st): State<MockState>) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.big_data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, "\"big-v1\"")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn serve_big(State(st): State<MockState>, headers: HeaderMap) -> Response {
+    if let Some((start, end)) = parse_range_header(&headers, st.big_data.len()) {
+        st.range_requests.fetch_add(1, Ordering::Relaxed);
+        let slow = st.slow_first_part.load(Ordering::Relaxed) && start == 0;
+        let data = Arc::clone(&st.big_data);
+        let total = data.len();
+        let chunk_len = end - start + 1;
+
+        if slow {
+            // Stream slowly in 64 KiB chunks so another worker finishes early and splits this range.
+            let stream = async_stream::stream_slow(data, start, end, 64 * 1024, Duration::from_millis(35));
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::ETAG, "\"big-v1\"")
+                .body(Body::from_stream(stream))
+                .unwrap();
+        }
+
+        let slice = data[start..=end].to_vec();
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_LENGTH, chunk_len.to_string())
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::ETAG, "\"big-v1\"")
+            .body(Body::from(slice))
+            .unwrap();
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.big_data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, "\"big-v1\"")
+        .body(Body::from((*st.big_data).clone()))
+        .unwrap()
+}
+
+mod async_stream {
+    use bytes::Bytes;
+    use futures_util::stream;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    pub fn stream_slow(
+        data: Arc<Vec<u8>>,
+        start: usize,
+        end: usize,
+        chunk_size: usize,
+        delay: Duration,
+    ) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        stream::unfold((data, start, end, chunk_size, delay), |(data, pos, end, chunk_size, delay)| async move {
+            if pos > end {
+                return None;
+            }
+            tokio::time::sleep(delay).await;
+            let next_end = (pos + chunk_size - 1).min(end);
+            let bytes = Bytes::copy_from_slice(&data[pos..=next_end]);
+            Some((Ok(bytes), (data, next_end + 1, end, chunk_size, delay)))
+        })
+    }
+}
+
+async fn head_no_range(State(st): State<MockState>) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "none")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn serve_no_range(State(st): State<MockState>) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "none")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from((*st.data).clone()))
+        .unwrap()
+}
+
+async fn serve_slow_stream(State(st): State<MockState>, headers: HeaderMap) -> Response {
+    let (start, end) = parse_range_header(&headers, st.data.len()).unwrap_or((0, st.data.len() - 1));
+    let total = st.data.len();
+    let len = end - start + 1;
+    let stream = async_stream::stream_slow(Arc::clone(&st.data), start, end, 16 * 1024, Duration::from_millis(60));
+    Response::builder()
+        .status(StatusCode::PARTIAL_CONTENT)
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, st.etag.lock().unwrap().clone())
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+async fn head_flaky(State(st): State<MockState>) -> Response {
+    let rem = st.transient_fail_remaining.load(Ordering::Relaxed);
+    if rem > 0 {
+        st.transient_fail_remaining.fetch_sub(1, Ordering::Relaxed);
+        return (StatusCode::SERVICE_UNAVAILABLE, "temporary error").into_response();
+    }
+    head_ranged(State(st)).await
+}
+
+async fn serve_flaky(State(st): State<MockState>, headers: HeaderMap) -> Response {
+    let rem = st.transient_fail_remaining.load(Ordering::Relaxed);
+    if rem > 0 {
+        st.transient_fail_remaining.fetch_sub(1, Ordering::Relaxed);
+        return (StatusCode::SERVICE_UNAVAILABLE, "temporary error").into_response();
+    }
+    serve_ranged(State(st), headers).await
+}
+
+async fn serve_redirect() -> Redirect {
+    Redirect::temporary("/final-utf8")
+}
+
+async fn serve_redirect_github() -> Redirect {
+    Redirect::temporary("/final-github")
+}
+
+async fn head_github_asset(State(st): State<MockState>) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, "\"0x8DF576C49F05609\"")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=ABDownloadManager_1.12.0_windows_x64.exe",
+        )
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn serve_github_asset(State(st): State<MockState>) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, "\"0x8DF576C49F05609\"")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=ABDownloadManager_1.12.0_windows_x64.exe",
+        )
+        .body(Body::from((*st.data).clone()))
+        .unwrap()
+}
+
+async fn head_utf8_disposition(State(st): State<MockState>) -> Response {
+    let cd = "attachment; filename=\"fallback.bin\"; filename*=UTF-8''%E6%B5%8B%E8%AF%95%E6%96%87%E4%BB%B6.zip";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, HeaderValue::from_static(cd))
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn serve_utf8_disposition(State(st): State<MockState>) -> Response {
+    let cd = "attachment; filename=\"fallback.bin\"; filename*=UTF-8''%E6%B5%8B%E8%AF%95%E6%96%87%E4%BB%B6.zip";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, st.data.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, HeaderValue::from_static(cd))
+        .body(Body::from((*st.data).clone()))
+        .unwrap()
+}
+
+async fn serve_hls_master(State(st): State<MockState>, headers: HeaderMap) -> Response {
+    if let Some(v) = headers.get("x-custom-token").and_then(|v| v.to_str().ok()) {
+        st.seen_headers
+            .lock()
+            .unwrap()
+            .insert("x-custom-token".into(), v.into());
+    }
+    let body = "\
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360
+low/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080
+high/index.m3u8
+";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn serve_hls_low(State(st): State<MockState>) -> Response {
+    st.hls_low_hit.store(true, Ordering::Relaxed);
+    let body = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn serve_hls_high(State(st): State<MockState>) -> Response {
+    let mut body = String::from(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"init.mp4\"\n",
+    );
+    for i in 0..st.hls_segments.len() {
+        body.push_str(&format!("#EXTINF:4.0,\nseg{i}.ts\n"));
+    }
+    body.push_str("#EXT-X-ENDLIST\n");
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn serve_hls_init(State(st): State<MockState>) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .body(Body::from((*st.hls_init).clone()))
+        .unwrap()
+}
+
+async fn serve_hls_segment(
+    State(st): State<MockState>,
+    AxumPath(seg): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(v) = headers.get("x-custom-token").and_then(|v| v.to_str().ok()) {
+        st.seen_headers
+            .lock()
+            .unwrap()
+            .insert("seg-token".into(), v.into());
+    }
+    let idx = seg
+        .strip_prefix("seg")
+        .and_then(|s| s.strip_suffix(".ts"))
+        .and_then(|s| s.parse::<usize>().ok());
+    match idx.and_then(|i| st.hls_segments.get(i)) {
+        Some(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "video/mp2t")
+            .body(Body::from(bytes.clone()))
+            .unwrap(),
+        None => (StatusCode::NOT_FOUND, "segment not found").into_response(),
+    }
+}
+
+async fn serve_hls_encrypted() -> Response {
+    let body = "\
+#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1/key.bin\"
+#EXTINF:4.0,
+enc0.ts
+#EXT-X-ENDLIST
+";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn default_mock_state() -> MockState {
+    let data = deterministic_bytes(512 * 1024, 42);
+    let big_data = deterministic_bytes(3 * 1024 * 1024, 99);
+    let hls_init = deterministic_bytes(2048, 7);
+    let hls_segments = (0..5)
+        .map(|i| deterministic_bytes(16 * 1024 + i * 1000, 100 + i as u64))
+        .collect();
+    MockState {
+        data: Arc::new(data),
+        big_data: Arc::new(big_data),
+        etag: Arc::new(Mutex::new("\"v1-etag\"".to_string())),
+        range_requests: Arc::new(AtomicUsize::new(0)),
+        transient_fail_remaining: Arc::new(AtomicUsize::new(0)),
+        slow_first_part: Arc::new(AtomicBool::new(false)),
+        hls_init: Arc::new(hls_init),
+        hls_segments: Arc::new(hls_segments),
+        hls_low_hit: Arc::new(AtomicBool::new(false)),
+        seen_headers: Arc::new(Mutex::new(HashMap::new())),
+    }
+}
+
+fn make_manager(tmp: &TempDir, settings: DownloadSettings) -> Arc<DownloadManager> {
+    let cfg = DownloadManagerConfig {
+        storage_paths: StoragePaths::new(tmp.path().join("store")),
+        settings,
+        http_config: HttpClientConfig::default(),
+        retry_base_delay: Duration::from_millis(25),
+    };
+    DownloadManager::from_config(cfg).unwrap()
+}
+
+#[tokio::test]
+async fn single_and_multi_connection_downloads_match_sha256() {
+    let st = default_mock_state();
+    let expected = sha256_hex(&st.data);
+    let addr = start_mock_server(st.clone()).await;
+    let url = format!("http://{addr}/file.bin");
+
+    for threads in [1u32, 4u32, 8u32] {
+        let tmp = TempDir::new().unwrap();
+        let out_dir = tmp.path().join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let settings = DownloadSettings {
+            default_thread_count: threads,
+            min_part_size: 16 * 1024,
+            append_extension_to_incomplete_downloads: true,
+            use_sparse_file_allocation: true,
+            max_download_retry_count: 2,
+            ..Default::default()
+        };
+        st.range_requests.store(0, Ordering::Relaxed);
+        let mgr = make_manager(&tmp, settings);
+        mgr.boot().await.unwrap();
+
+        let item = HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new(&url),
+            0,
+            out_dir.to_string_lossy().into_owned(),
+            format!("file_{threads}.bin"),
+        );
+        let id = mgr
+            .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+            .await
+            .unwrap();
+        mgr.start(id).await.unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(ev, DownloadManagerEvent::JobCompleted { .. }),
+            "expected JobCompleted for threads={threads}, got {ev:?}"
+        );
+
+        let actual_bytes = std::fs::read(out_dir.join(format!("file_{threads}.bin"))).unwrap();
+        assert_eq!(actual_bytes.len(), st.data.len());
+        assert_eq!(sha256_hex(&actual_bytes), expected);
+        if threads > 1 {
+            assert!(
+                st.range_requests.load(Ordering::Relaxed) >= threads as usize,
+                "expected >= {threads} ranged requests"
+            );
+        }
+        mgr.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn dynamic_part_splitting_triggers_and_matches_sha256() {
+    let st = default_mock_state();
+    st.slow_first_part.store(true, Ordering::Relaxed);
+    let expected = sha256_hex(&st.big_data);
+    let addr = start_mock_server(st.clone()).await;
+    let url = format!("http://{addr}/big.bin");
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let settings = DownloadSettings {
+        default_thread_count: 4,
+        min_part_size: 64 * 1024,
+        dynamic_part_creation_mode: true,
+        append_extension_to_incomplete_downloads: true,
+        ..Default::default()
+    };
+    let mgr = make_manager(&tmp, settings);
+    mgr.boot().await.unwrap();
+
+    let item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(&url),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "big.bin",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+        .await
+        .unwrap();
+    mgr.start(id).await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(20), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+
+    // Assert more than the initial 4 ranged requests were issued due to splitting.
+    assert!(
+        st.range_requests.load(Ordering::Relaxed) > 4,
+        "expected dynamic split to produce > 4 range requests, got {}",
+        st.range_requests.load(Ordering::Relaxed)
+    );
+
+    let actual = std::fs::read(out_dir.join("big.bin")).unwrap();
+    assert_eq!(actual.len(), st.big_data.len());
+    assert_eq!(sha256_hex(&actual), expected);
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn non_resumable_server_falls_back_to_single_stream() {
+    let st = default_mock_state();
+    let expected = sha256_hex(&st.data);
+    let addr = start_mock_server(st.clone()).await;
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let settings = DownloadSettings {
+        default_thread_count: 8,
+        min_part_size: 16 * 1024,
+        append_extension_to_incomplete_downloads: true,
+        ..Default::default()
+    };
+    let mgr = make_manager(&tmp, settings);
+    mgr.boot().await.unwrap();
+
+    let item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(format!("http://{addr}/no-range.bin")),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "no_range.bin",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+        .await
+        .unwrap();
+    mgr.start(id).await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert_eq!(
+        sha256_hex(&std::fs::read(out_dir.join("no_range.bin")).unwrap()),
+        expected
+    );
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pause_persist_reload_and_resume_matches_sha256() {
+    let st = default_mock_state();
+    let expected = sha256_hex(&st.data);
+    let addr = start_mock_server(st.clone()).await;
+    let slow_url = format!("http://{addr}/slow-stream.bin");
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let settings = DownloadSettings {
+        default_thread_count: 2,
+        min_part_size: 16 * 1024,
+        append_extension_to_incomplete_downloads: true,
+        ..Default::default()
+    };
+
+    let id = {
+        let mgr = make_manager(&tmp, settings.clone());
+        mgr.boot().await.unwrap();
+
+        let item = HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new(&slow_url),
+            0,
+            out_dir.to_string_lossy().into_owned(),
+            "resumed.bin",
+        );
+        let id = mgr
+            .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+            .await
+            .unwrap();
+        mgr.start(id).await.unwrap();
+
+        // Wait until some bytes have been downloaded, then pause.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(job) = mgr.get_job(id) {
+                if job.downloaded_bytes() > 0 {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "download did not make progress");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        mgr.pause(id).await.unwrap();
+        let persisted = mgr.get_download(id).await.unwrap().unwrap();
+        assert_eq!(persisted.status(), DownloadStatus::Paused);
+        let job = mgr.get_job(id).unwrap();
+        let Parts::Ranged { list } = job.current_parts() else {
+            panic!("expected ranged parts");
+        };
+        assert!(!list.is_empty());
+        assert!(list.iter().map(|p| p.how_much_proceed()).sum::<i64>() > 0);
+        mgr.shutdown().await.unwrap();
+        id
+    };
+
+    // Reload a brand-new DownloadManager from the exact same storage directory.
+    let mgr2 = make_manager(&tmp, settings);
+    mgr2.boot().await.unwrap();
+    let loaded = mgr2.get_download(id).await.unwrap().unwrap();
+    assert_eq!(loaded.status(), DownloadStatus::Paused);
+
+    mgr2.resume(id).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr2.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert_eq!(
+        sha256_hex(&std::fs::read(out_dir.join("resumed.bin")).unwrap()),
+        expected
+    );
+    mgr2.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn redirect_and_utf8_content_disposition_extraction() {
+    let st = default_mock_state();
+    let addr = start_mock_server(st).await;
+
+    let tmp = TempDir::new().unwrap();
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    let creds = RequestCredentials::new(format!("http://{addr}/redirect"));
+    let info = mgr.probe_url(&creds).await.unwrap();
+
+    assert!(info.is_successful());
+    assert!(info.final_url.ends_with("/final-utf8"));
+    assert_eq!(info.file_name.as_deref(), Some("测试文件.zip"));
+    assert_eq!(info.mime_type.as_deref(), Some("application/zip"));
+    assert!(info.resume_support);
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn retries_on_transient_503_and_completes() {
+    let st = default_mock_state();
+    st.transient_fail_remaining.store(2, Ordering::Relaxed);
+    let expected = sha256_hex(&st.data);
+    let addr = start_mock_server(st.clone()).await;
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let settings = DownloadSettings {
+        default_thread_count: 2,
+        min_part_size: 16 * 1024,
+        max_download_retry_count: 4,
+        append_extension_to_incomplete_downloads: true,
+        ..Default::default()
+    };
+    let mgr = make_manager(&tmp, settings);
+    mgr.boot().await.unwrap();
+
+    let item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(format!("http://{addr}/flaky.bin")),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "flaky.bin",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+        .await
+        .unwrap();
+    mgr.start(id).await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert_eq!(
+        sha256_hex(&std::fs::read(out_dir.join("flaky.bin")).unwrap()),
+        expected
+    );
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn etag_change_fails_with_file_changed_error() {
+    let st = default_mock_state();
+    let addr = start_mock_server(st.clone()).await;
+    let url = format!("http://{addr}/slow-stream.bin");
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let settings = DownloadSettings {
+        default_thread_count: 1,
+        max_download_retry_count: 2,
+        append_extension_to_incomplete_downloads: true,
+        ..Default::default()
+    };
+    let mgr = make_manager(&tmp, settings);
+    mgr.boot().await.unwrap();
+
+    let item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(&url),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "etag.bin",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+        .await
+        .unwrap();
+    mgr.start(id).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(job) = mgr.get_job(id) {
+            if job.downloaded_bytes() > 0 {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    mgr.pause(id).await.unwrap();
+
+    // Change the ETag on the server before resuming.
+    *st.etag.lock().unwrap() = "\"v2-modified\"".to_string();
+
+    mgr.resume(id).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    match ev {
+        DownloadManagerEvent::JobError { reason, .. } => {
+            assert!(
+                reason.to_ascii_lowercase().contains("etag"),
+                "expected ETag error reason, got: {reason}"
+            );
+        }
+        other => panic!("expected JobError on ETag change, got {other:?}"),
+    }
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn speed_limiter_throttles_download() {
+    let st = default_mock_state();
+    let expected = sha256_hex(&st.data);
+    let addr = start_mock_server(st.clone()).await;
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // 512 KiB file with 256 KiB/s limit (256 KiB initial burst => remaining 256 KiB takes ~1s).
+    let settings = DownloadSettings {
+        default_thread_count: 1,
+        global_speed_limit: 256 * 1024,
+        append_extension_to_incomplete_downloads: true,
+        ..Default::default()
+    };
+    let mgr = make_manager(&tmp, settings);
+    mgr.boot().await.unwrap();
+
+    let item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(format!("http://{addr}/file.bin")),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "throttled.bin",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+        .await
+        .unwrap();
+    let start = Instant::now();
+    mgr.start(id).await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert!(
+        elapsed >= Duration::from_millis(600),
+        "expected throttled download to take >= 600ms, got {elapsed:?}"
+    );
+    assert_eq!(
+        sha256_hex(&std::fs::read(out_dir.join("throttled.bin")).unwrap()),
+        expected
+    );
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn hls_master_playlist_downloads_best_variant_and_concatenates() {
+    let st = default_mock_state();
+    let mut expected_buf = Vec::new();
+    expected_buf.extend_from_slice(&st.hls_init);
+    for seg in st.hls_segments.iter() {
+        expected_buf.extend_from_slice(seg);
+    }
+    let expected = sha256_hex(&expected_buf);
+    let addr = start_mock_server(st.clone()).await;
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let mgr = make_manager(
+        &tmp,
+        DownloadSettings {
+            default_thread_count: 3,
+            ..Default::default()
+        },
+    );
+    mgr.boot().await.unwrap();
+
+    let mut headers = HashMap::new();
+    headers.insert("x-custom-token".to_string(), "secret-123".to_string());
+    let mut creds = HlsDownloadCredentials::new(format!("http://{addr}/hls/master.m3u8"));
+    creds.headers = Some(headers);
+
+    let item = HlsDownloadItem::from_credentials(
+        creds,
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "video.ts",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Hls(item)))
+        .await
+        .unwrap();
+    mgr.start(id).await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(ev, DownloadManagerEvent::JobCompleted { .. }),
+        "expected HLS JobCompleted, got {ev:?}"
+    );
+    assert!(!st.hls_low_hit.load(Ordering::Relaxed));
+    assert_eq!(
+        st.seen_headers.lock().unwrap().get("x-custom-token").map(String::as_str),
+        Some("secret-123")
+    );
+    assert_eq!(
+        st.seen_headers.lock().unwrap().get("seg-token").map(String::as_str),
+        Some("secret-123")
+    );
+
+    let actual = std::fs::read(out_dir.join("video.ts")).unwrap();
+    assert_eq!(actual.len(), expected_buf.len());
+    assert_eq!(sha256_hex(&actual), expected);
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn hls_encrypted_playlist_returns_clear_error() {
+    let st = default_mock_state();
+    let addr = start_mock_server(st).await;
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    mgr.boot().await.unwrap();
+
+    let item = HlsDownloadItem::from_credentials(
+        HlsDownloadCredentials::new(format!("http://{addr}/hls/encrypted.m3u8")),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "enc.ts",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Hls(item)))
+        .await
+        .unwrap();
+    mgr.start(id).await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+    match ev {
+        DownloadManagerEvent::JobError { reason, .. } => {
+            assert!(reason.contains("AES-128"), "expected AES-128 error, got: {reason}");
+        }
+        other => panic!("expected JobError for encrypted HLS, got {other:?}"),
+    }
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_filename_strategies() {
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    mgr.boot().await.unwrap();
+
+    let make_props = |strategy: OnDuplicateStrategy| {
+        let mut p = NewDownloadItemProps::new(DownloadItem::Http(HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new("http://127.0.0.1:9/dup.bin"),
+            0,
+            out_dir.to_string_lossy().into_owned(),
+            "dup.bin",
+        )));
+        p.on_duplicate_strategy = strategy;
+        p
+    };
+
+    let id1 = mgr.add_download(make_props(OnDuplicateStrategy::AddNumber)).await.unwrap();
+    assert_eq!(mgr.get_download(id1).await.unwrap().unwrap().name(), "dup.bin");
+
+    // AddNumber should auto-rename to dup_1.bin
+    let id2 = mgr.add_download(make_props(OnDuplicateStrategy::AddNumber)).await.unwrap();
+    assert_eq!(mgr.get_download(id2).await.unwrap().unwrap().name(), "dup_1.bin");
+
+    // Abort should fail cleanly
+    let err = mgr.add_download(make_props(OnDuplicateStrategy::Abort)).await.unwrap_err();
+    assert!(matches!(err, EngineError::DuplicateAbort(_)));
+
+    // Override should replace id1 and keep name dup.bin
+    let id3 = mgr.add_download(make_props(OnDuplicateStrategy::Override)).await.unwrap();
+    assert!(mgr.get_download(id1).await.unwrap().is_none());
+    assert_eq!(mgr.get_download(id3).await.unwrap().unwrap().name(), "dup.bin");
+
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn monitor_reports_active_and_completed_states() {
+    let st = default_mock_state();
+    let addr = start_mock_server(st).await;
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    mgr.boot().await.unwrap();
+    let monitor = DownloadMonitor::start(Arc::clone(&mgr), Duration::from_millis(50));
+
+    let item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(format!("http://{addr}/file.bin")),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "mon.bin",
+    );
+    let id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+        .await
+        .unwrap();
+
+    let snap_before = monitor.refresh_now().await;
+    assert_eq!(snap_before.active.len(), 1);
+    assert_eq!(snap_before.completed.len(), 0);
+
+    mgr.start(id).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(id))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let snap_after = monitor.refresh_now().await;
+    assert!(snap_after.completed.iter().any(|c| c.id == id && c.name == "mon.bin"));
+
+    // Calling wait_for_download on an already-completed item must return immediately without hanging.
+    let again = tokio::time::timeout(Duration::from_secs(2), mgr.wait_for_download(id))
+        .await
+        .expect("wait_for_download hung on already-completed item")
+        .unwrap();
+    assert!(matches!(again, DownloadManagerEvent::JobCompleted { .. }));
+
+    monitor.stop();
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn github_style_302_unquoted_content_disposition_probe() {
+    let st = default_mock_state();
+    let expected_len = st.data.len() as i64;
+    let addr = start_mock_server(st).await;
+
+    let tmp = TempDir::new().unwrap();
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    let creds = RequestCredentials::new(format!("http://{addr}/redirect-github"));
+    let info = mgr.probe_url(&creds).await.unwrap();
+
+    assert!(info.is_successful());
+    assert!(info.final_url.ends_with("/final-github"));
+    assert_eq!(
+        info.file_name.as_deref(),
+        Some("ABDownloadManager_1.12.0_windows_x64.exe")
+    );
+    assert_eq!(info.total_length, Some(expected_len));
+    assert_eq!(info.etag.as_deref(), Some("\"0x8DF576C49F05609\""));
+    assert!(info.resume_support);
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn monitor_lists_preexisting_completed_items_after_boot() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::new(tmp.path().join("store"));
+    paths.ensure_dirs().unwrap();
+
+    // Seed two pre-existing Completed JSON items directly (matching real user storage).
+    let raw_0 = r#"{
+  "type": "http",
+  "id": 0,
+  "folder": "C:\\Downloads\\ABDM",
+  "name": "ABDownloadManager_1.12.0_windows_x64.exe",
+  "link": "https://example.com/app.exe",
+  "serverETag": "\"0x8DF576C49F05609\"",
+  "contentLength": 78746114,
+  "dateAdded": 1797937312160,
+  "startTime": 1797937312274,
+  "completeTime": 1797937315588,
+  "status": "Completed",
+  "preferredConnectionCount": 8,
+  "speedLimit": 0
+}"#;
+    let raw_1 = raw_0
+        .replace("\"id\": 0", "\"id\": 1")
+        .replace("windows_x64.exe", "windows_x64_1.exe");
+    std::fs::write(paths.downloads_dir().join("1.json"), raw_1).unwrap();
+    std::fs::write(paths.downloads_dir().join("0.json"), raw_0).unwrap();
+
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    mgr.boot().await.unwrap();
+    let monitor = DownloadMonitor::start(Arc::clone(&mgr), Duration::from_millis(200));
+
+    // Seeded synchronously on multi-thread runtime so frame 1 already shows completed items.
+    let snap = monitor.snapshot();
+    assert!(snap.active.is_empty());
+    assert_eq!(snap.completed.len(), 2);
+    assert_eq!(snap.completed[0].id, 0);
+    assert_eq!(
+        snap.completed[0].name,
+        "ABDownloadManager_1.12.0_windows_x64.exe"
+    );
+    assert_eq!(snap.completed[1].id, 1);
+    assert_eq!(
+        snap.completed[1].name,
+        "ABDownloadManager_1.12.0_windows_x64_1.exe"
+    );
+    assert_eq!(snap.completed[0].content_length, 78_746_114);
+
+    monitor.stop();
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn monitor_drops_removed_completed_items_automatically() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::new(tmp.path().join("store"));
+    paths.ensure_dirs().unwrap();
+
+    let raw_0 = r#"{
+  "type": "http",
+  "id": 0,
+  "folder": "C:\\Downloads\\ABDM",
+  "name": "a.exe",
+  "link": "https://example.com/a.exe",
+  "contentLength": 100,
+  "dateAdded": 1797937312160,
+  "startTime": 1797937312274,
+  "completeTime": 1797937315588,
+  "status": "Completed",
+  "preferredConnectionCount": 1,
+  "speedLimit": 0
+}"#;
+    let raw_1 = raw_0.replace("\"id\": 0", "\"id\": 1").replace("a.exe", "b.exe");
+    std::fs::write(paths.downloads_dir().join("0.json"), raw_0).unwrap();
+    std::fs::write(paths.downloads_dir().join("1.json"), raw_1).unwrap();
+
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    mgr.boot().await.unwrap();
+    let monitor = DownloadMonitor::start(Arc::clone(&mgr), Duration::from_millis(50));
+
+    assert_eq!(monitor.snapshot().completed.len(), 2);
+
+    mgr.remove(0, true).await.unwrap();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let s = monitor.snapshot();
+        if s.completed.len() == 1 && s.completed[0].id == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "monitor did not drop removed item 0 within 500ms; got {:?}",
+            s.completed.iter().map(|c| c.id).collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    mgr.remove(1, true).await.unwrap();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let s = monitor.snapshot();
+        if s.completed.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "monitor did not drop removed item 1 within 500ms"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    monitor.stop();
+    mgr.shutdown().await.unwrap();
+}
