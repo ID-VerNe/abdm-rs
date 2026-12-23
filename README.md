@@ -43,7 +43,7 @@ Commands:
 
 Default persistent data directory is `%LOCALAPPDATA%\ABDM-rs` (containing `downloads/`, `parts/`, `queues/`, `logs/abdm-rs.log`, `categories.json`, `per_host_settings.json`, `settings.json`, and `proxy.json`).
 
-Release binaries are linked as a Windows GUI subsystem executable, so launching the app never opens a console window. GUI diagnostics go to `%LOCALAPPDATA%\ABDM-rs\logs\abdm-rs.log` (rotated to `abdm-rs.log.old` past 2 MiB); CLI subcommands re-attach to the parent terminal when started from `cmd`/PowerShell.
+Release binaries are linked as a Windows GUI subsystem executable, so launching the app never opens a console window. GUI diagnostics go to `%LOCALAPPDATA%\ABDM-rs\logs\abdm-rs.log` and roll in place to keep the latest 1000 lines (legacy `.old` file is removed on open); CLI subcommands re-attach to the parent terminal when started from `cmd`/PowerShell.
 
 ## Browser Extension Bridge Compatibility
 

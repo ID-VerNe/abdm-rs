@@ -2,20 +2,20 @@
 //!
 //! Release builds of the app use the Windows GUI subsystem (see `main.rs`),
 //! so there is no console window to print diagnostics to. GUI mode therefore
-//! writes to `<data_dir>\logs\abdm-rs.log` (rotated once past 2 MiB), while CLI
-//! subcommands keep console output (`native-messaging run` stays stderr-only so
-//! stdout carries the binary stdio framing protocol).
+//! writes to `<data_dir>\logs\abdm-rs.log` (rolling in place to keep the latest
+//! 1000 lines), while CLI subcommands keep console output (`native-messaging
+//! run` stays stderr-only so stdout carries the binary stdio framing protocol).
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
 
-/// GUI log files rotate once they reach this size (previous file kept as `.old`).
-const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum number of lines kept in the GUI log file; older lines are dropped.
+const MAX_LOG_LINES: usize = 1000;
 
 fn base_filter(debug: bool) -> EnvFilter {
     let level = if debug { "debug" } else { "info" };
@@ -50,7 +50,8 @@ pub fn init_cli_logging(debug: bool, to_stderr_only: bool) {
 ///
 /// Debug builds keep writing to the console for local development. Release
 /// builds are Windows GUI-subsystem binaries with no console, so diagnostics go
-/// to `log_file` (UTF-8 plain text without ANSI escapes, appended across runs).
+/// to `log_file` (UTF-8 plain text without ANSI escapes, appended across runs
+/// and rolled in place to keep at most [`MAX_LOG_LINES`] lines).
 pub fn init_gui_logging(debug: bool, log_file: &Path) {
     let filter = base_filter(debug);
     if cfg!(debug_assertions) {
@@ -59,9 +60,9 @@ pub fn init_gui_logging(debug: bool, log_file: &Path) {
             .try_init();
         return;
     }
-    match open_rotating_file(log_file, MAX_LOG_BYTES) {
-        Ok(file) => {
-            let writer = LogFileWriter(Arc::new(Mutex::new(file)));
+    match open_rolling_file(log_file, MAX_LOG_LINES) {
+        Ok(state) => {
+            let writer = LogFileWriter(Arc::new(Mutex::new(state)));
             let _ = tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)
@@ -77,44 +78,134 @@ pub fn init_gui_logging(debug: bool, log_file: &Path) {
     }
 }
 
-/// Opens `path` for appending, rotating it to `<path>.old` first when it has
-/// reached `max_bytes`. Creates the parent directory on demand.
-fn open_rotating_file(path: &Path, max_bytes: u64) -> io::Result<File> {
+/// Opened log file plus the metadata needed to roll it in place.
+struct RollingLogFile {
+    file: File,
+    path: PathBuf,
+    max_lines: usize,
+    line_count: usize,
+}
+
+impl RollingLogFile {
+    fn compact(&mut self) -> io::Result<()> {
+        let bytes = fs::read(&self.path)?;
+        let kept = tail_lines(&bytes, self.max_lines).to_vec();
+        self.file.set_len(0)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&kept)?;
+        self.file.seek(SeekFrom::End(0))?;
+        self.line_count = count_newlines(&kept);
+        Ok(())
+    }
+}
+
+/// Opens `path` for appending, trimming any legacy oversized log down to the
+/// latest `max_lines` lines and removing a leftover byte-rotated `.old` file.
+/// Creates the parent directory on demand.
+fn open_rolling_file(path: &Path, max_lines: usize) -> io::Result<RollingLogFile> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let oversized = fs::metadata(path)
-        .map(|meta| meta.len() >= max_bytes)
-        .unwrap_or(false);
-    if oversized {
-        let mut rotated = path.as_os_str().to_os_string();
-        rotated.push(".old");
-        let rotated = PathBuf::from(rotated);
-        let _ = fs::remove_file(&rotated);
-        let _ = fs::rename(path, &rotated);
+    let _ = fs::remove_file(rotated_old_path(path));
+
+    let existing = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err),
+    };
+    let existing_lines = count_newlines(&existing);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?;
+    let line_count = if existing_lines > max_lines {
+        let kept = tail_lines(&existing, max_lines).to_vec();
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&kept)?;
+        count_newlines(&kept)
+    } else {
+        existing_lines
+    };
+    file.seek(SeekFrom::End(0))?;
+    Ok(RollingLogFile {
+        file,
+        path: path.to_path_buf(),
+        max_lines,
+        line_count,
+    })
+}
+
+fn rotated_old_path(path: &Path) -> PathBuf {
+    let mut rotated = path.as_os_str().to_os_string();
+    rotated.push(".old");
+    PathBuf::from(rotated)
+}
+
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&byte| byte == b'\n').count()
+}
+
+/// Returns the tail containing at most the last `max_lines` newline-delimited
+/// lines (a final partial line is kept as part of the tail).
+fn tail_lines(bytes: &[u8], max_lines: usize) -> &[u8] {
+    if max_lines == 0 {
+        return &[];
     }
-    OpenOptions::new().create(true).append(true).open(path)
+    let trimmed_end = if bytes.last() == Some(&b'\n') {
+        bytes.len() - 1
+    } else {
+        bytes.len()
+    };
+    let mut cursor = trimmed_end;
+    let mut kept = 0usize;
+    while cursor > 0 {
+        let prev_newline = bytes[..cursor]
+            .iter()
+            .rposition(|&byte| byte == b'\n');
+        let line_start = prev_newline.map_or(0, |index| index + 1);
+        kept += 1;
+        if kept == max_lines {
+            return &bytes[line_start..];
+        }
+        match prev_newline {
+            Some(index) => cursor = index,
+            None => break,
+        }
+    }
+    bytes
 }
 
 /// Cloneable `MakeWriter` that appends each formatted event to one log file.
 #[derive(Clone)]
-struct LogFileWriter(Arc<Mutex<File>>);
+struct LogFileWriter(Arc<Mutex<RollingLogFile>>);
 
 impl Write for LogFileWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut file = self
+        let mut state = self
             .0
             .lock()
             .map_err(|_| io::Error::other("log file lock poisoned"))?;
-        file.write(buf)
+        state.file.seek(SeekFrom::End(0))?;
+        let written = state.file.write(buf)?;
+        let added_lines = count_newlines(&buf[..written]);
+        if added_lines > 0 {
+            state.line_count = state.line_count.saturating_add(added_lines);
+            if state.line_count > state.max_lines {
+                state.compact()?;
+            }
+        }
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let mut file = self
+        let mut state = self
             .0
             .lock()
             .map_err(|_| io::Error::other("log file lock poisoned"))?;
-        file.flush()
+        state.file.flush()
     }
 }
 
@@ -152,41 +243,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rotates_log_file_when_limit_reached() {
+    fn rolling_log_keeps_only_latest_lines_and_cleans_legacy_old() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("logs").join("abdm-rs.log");
-        {
-            let mut f = open_rotating_file(&path, 8).unwrap();
-            f.write_all(b"12345678").unwrap();
-        }
-        {
-            let mut f = open_rotating_file(&path, 8).unwrap();
-            f.write_all(b"new").unwrap();
-        }
-        let rotated = dir.path().join("logs").join("abdm-rs.log.old");
-        assert_eq!(fs::read_to_string(&rotated).unwrap(), "12345678");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = rotated_old_path(&path);
+        fs::write(&old, "legacy-old").unwrap();
+        fs::write(&path, "1\n2\n3\n4\n5\n").unwrap();
 
-        // Below the limit the existing file is appended, not rotated again.
-        {
-            let mut f = open_rotating_file(&path, 8).unwrap();
-            f.write_all(b"er").unwrap();
-        }
-        assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
+        // Opening trims a pre-existing oversized log to the latest 3 lines and
+        // removes the leftover byte-rotation file.
+        let writer = LogFileWriter(Arc::new(Mutex::new(
+            open_rolling_file(&path, 3).unwrap(),
+        )));
+        assert!(!old.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "3\n4\n5\n");
+
+        // Appending past the limit keeps the newest lines, including multi-line writes.
+        let mut w = writer.make_writer();
+        w.write_all(b"6\n7\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "5\n6\n7\n");
+
+        // Reopening preserves the tail and continues rolling in place.
+        let mut w = LogFileWriter(Arc::new(Mutex::new(
+            open_rolling_file(&path, 3).unwrap(),
+        )))
+        .make_writer();
+        w.write_all(b"pa").unwrap();
+        w.write_all(b"rtial\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "6\n7\npartial\n");
+
+        w.write_all(b"8\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "7\npartial\n8\n");
     }
 
     #[test]
     fn writer_appends_through_shared_handle() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abdm-rs.log");
-        let file = open_rotating_file(&path, 1024).unwrap();
-        let writer = LogFileWriter(Arc::new(Mutex::new(file)));
+        let writer = LogFileWriter(Arc::new(Mutex::new(
+            open_rolling_file(&path, 10).unwrap(),
+        )));
         let mut w1 = writer.make_writer();
         let mut w2 = writer.make_writer();
         w1.write_all(b"one ").unwrap();
-        w2.write_all(b"two").unwrap();
+        w2.write_all(b"two\n").unwrap();
         w1.flush().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "one two");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one two\n");
     }
 
     #[test]

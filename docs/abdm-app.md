@@ -19,7 +19,7 @@
 | `main.rs` | 入口：解析 CLI、初始化日志、按子命令分发四种运行模式；release 构建声明 `windows_subsystem = "windows"`，CLI 调用先附着父控制台 |
 | `cli.rs` | clap 定义：全局参数 + 子命令 + `DownloadArgs` + header 解析 + `is_gui_only_invocation`（判断是否需要附着父控制台） |
 | `autostart.rs` | 开机自启动：以 `AppSettings::auto_start_on_boot` 为单一事实源，启动时对账并在保存/应用时同步 HKCU `Run` 项（`abdm-rs.exe --background`） |
-| `logging.rs` | 日志初始化：CLI 写控制台（Native Messaging run 仅写 stderr）；release GUI 写 `<data_dir>\logs\abdm-rs.log`（超 2 MiB 轮转为 `.old`） |
+| `logging.rs` | 日志初始化：CLI 写控制台（Native Messaging run 仅写 stderr）；release GUI 写 `<data_dir>\logs\abdm-rs.log`（原地滚动保留最近 1000 行，打开时清理旧 `.old`） |
 | `backend.rs` | `AppIntegrationBackend`：实现 bridge 的 `IntegrationBackend` trait，直连 DownloadManager/队列/分类与 GUI 事件队列 |
 | `gui/mod.rs` | `AbdmApp`（eframe::App）：应用状态、初始化、每帧渲染与关闭/退出流程 |
 | `gui/state.rs` | 行数据构建、队列调度 tick、键盘快捷键、行操作执行、删除 |
@@ -57,7 +57,7 @@
 日志：`logging.rs` 按 `--debug` 选择级别，默认 filter 为 `abdm_app/abdm_engine/abdm_bridge/abdm_win=<level>,warn`。
 
 - **控制台窗口**：`main.rs` 顶部对非测试的 release Windows 构建声明 `#![cfg_attr(all(not(debug_assertions), not(test), target_os = "windows"), windows_subsystem = "windows")]`，使 `abdm-rs.exe` 的 PE 子系统为 GUI（2）而不是 console（3），从资源管理器 / 安装器 / 开机启动拉起时不再创建命令行窗口。
-- **GUI 日志**：release GUI 无控制台，`init_gui_logging` 写入 `<data_dir>\logs\abdm-rs.log`（无 ANSI 转义、追加写，达到 2 MiB 时轮转到 `abdm-rs.log.old`，打开失败则静默丢弃）；debug 构建仍写控制台。
+- **GUI 日志**：release GUI 无控制台，`init_gui_logging` 写入 `<data_dir>\logs\abdm-rs.log`（无 ANSI 转义、追加写；每次追加超过 1000 行时原地裁剪为最新 1000 行，启动时同样裁剪历史超限文件并清理旧版 `.old`，打开失败则静默丢弃）；debug 构建仍写控制台。
 - **CLI 日志**：`init_cli_logging` 写 stdout；`native-messaging run` 强制只写 stderr，保证 stdout 专用于 Native Messaging 的二进制 stdio 帧协议。
 - **CLI 附着控制台**：release GUI 子系统进程启动时，若 `cli::is_gui_only_invocation`（内部用 `Cli::try_parse_from` 完整校验参数，而非手写扫描）判定不是纯 GUI 启动（含子命令、`--help`/`--version`、未知参数或 `--port=abc` 这类非法值/缺值），先调用 `abdm_win::console::attach_parent_console()` 附着父终端，再交给 clap 解析；纯 GUI 启动不附着，避免窗口生命周期受终端影响，同时保证命令行报错不会被 GUI 子系统吞掉。使用 `args_os()` 避免非 UTF-8 参数触发 panic。
 
