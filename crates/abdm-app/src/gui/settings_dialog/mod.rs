@@ -322,6 +322,10 @@ impl AbdmApp {
         self.settings = draft.settings.clone();
         self.proxy_data = draft.proxy.clone();
         self.updater.update_proxy(self.proxy_data.to_strategy());
+        self.updater
+            .update_download_settings(self.settings.to_download_settings());
+        self.updater
+            .update_schedule(crate::updater::UpdateSchedule::from_settings(&self.settings));
         if !old_settings.check_updates_on_startup && self.settings.check_updates_on_startup {
             self.update_startup_due_at =
                 Some(std::time::Instant::now() + crate::updater::STARTUP_CHECK_DELAY);

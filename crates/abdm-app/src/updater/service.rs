@@ -1,17 +1,17 @@
-//! Stateful update coordinator: signed feed checks, resumable downloads, proxy routing,
-//! persisted throttling/retries/dismissals, and scheduler queries.
+//! Stateful update coordinator: signed feed checks, engine-backed downloads, persisted
+//! throttling/retries/dismissals, and configurable scheduler queries.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use abdm_core::ProxyStrategy;
-use abdm_engine::proxy_resolver::{apply_proxy, ProxyResolver};
+use abdm_core::{DownloadSettings, ProxyStrategy};
+use abdm_engine::HttpDownloaderClient;
 use parking_lot::{Mutex, RwLock};
-use reqwest::Client;
 
-use super::download::{download_installer, DownloadTuning};
+use super::download::download_installer;
 use super::feed::{embedded_public_key, fetch_latest_update_with, UpdateEndpoints};
-use super::state::{self, default_state_path, PersistedUpdateState};
+use super::state::{
+    self, default_state_path, PersistedUpdateState, UpdateSchedule,
+};
 use super::types::{current_version, CheckTrigger, UpdateInfo, UpdateState};
 
 /// Coordinates all updater state transitions shared by the UI and background tasks.
@@ -20,17 +20,21 @@ pub struct UpdateService {
     persisted: Mutex<PersistedUpdateState>,
     state_path: PathBuf,
     updates_dir: PathBuf,
-    proxy: RwLock<ProxyStrategy>,
-    resolver: ProxyResolver,
+    client: HttpDownloaderClient,
+    download_settings: RwLock<DownloadSettings>,
+    schedule: RwLock<UpdateSchedule>,
     endpoints: UpdateEndpoints,
     public_key: [u8; 32],
-    tuning: DownloadTuning,
     current_version: String,
 }
 
 impl UpdateService {
-    /// Creates the production updater using the app's current proxy strategy.
-    pub fn new(proxy: ProxyStrategy) -> Self {
+    /// Creates the production updater reusing the app's shared download HTTP client.
+    pub fn new(
+        client: HttpDownloaderClient,
+        settings: DownloadSettings,
+        schedule: UpdateSchedule,
+    ) -> Self {
         let state_path = default_state_path();
         let persisted = PersistedUpdateState::load(&state_path);
         let public_key = embedded_public_key().expect("embedded update public key must be valid");
@@ -39,11 +43,11 @@ impl UpdateService {
             persisted: Mutex::new(persisted),
             state_path,
             updates_dir: super::updates_dir(),
-            proxy: RwLock::new(proxy),
-            resolver: ProxyResolver::default(),
+            client,
+            download_settings: RwLock::new(settings),
+            schedule: RwLock::new(schedule),
             endpoints: UpdateEndpoints::default(),
             public_key,
-            tuning: DownloadTuning::default(),
             current_version: current_version().to_string(),
         }
     }
@@ -51,12 +55,13 @@ impl UpdateService {
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_for_test(
-        proxy: ProxyStrategy,
+        client: HttpDownloaderClient,
+        settings: DownloadSettings,
+        schedule: UpdateSchedule,
         state_path: PathBuf,
         updates_dir: PathBuf,
         endpoints: UpdateEndpoints,
         public_key: [u8; 32],
-        tuning: DownloadTuning,
         current_version: &str,
     ) -> Self {
         let persisted = PersistedUpdateState::load(&state_path);
@@ -65,11 +70,11 @@ impl UpdateService {
             persisted: Mutex::new(persisted),
             state_path,
             updates_dir,
-            proxy: RwLock::new(proxy),
-            resolver: ProxyResolver::default(),
+            client,
+            download_settings: RwLock::new(settings),
+            schedule: RwLock::new(schedule),
             endpoints,
             public_key,
-            tuning,
             current_version: current_version.to_string(),
         }
     }
@@ -78,10 +83,23 @@ impl UpdateService {
         self.state.lock().clone()
     }
 
-    /// Switches proxy routing and clears cached system/PAC lookups.
+    /// Switches proxy routing and clears cached system/PAC lookups on the shared client.
     pub fn update_proxy(&self, strategy: ProxyStrategy) {
-        *self.proxy.write() = strategy;
-        self.resolver.clear();
+        let mut config = self.client.config();
+        config.proxy_strategy = strategy;
+        if let Err(err) = self.client.update_config(config) {
+            tracing::warn!("failed to update updater HTTP proxy: {err}");
+        }
+    }
+
+    /// Applies live download settings (threads, speed limit, retries, sparse allocation).
+    pub fn update_download_settings(&self, settings: DownloadSettings) {
+        *self.download_settings.write() = settings;
+    }
+
+    /// Applies configurable background check interval and auto-download throttle.
+    pub fn update_schedule(&self, schedule: UpdateSchedule) {
+        *self.schedule.write() = schedule;
     }
 
     /// Returns an `Available` update that has a URL and verified checksum to download.
@@ -127,7 +145,12 @@ impl UpdateService {
     }
 
     pub fn periodic_check_due(&self, now: u64) -> bool {
-        !self.state.lock().is_busy() && self.persisted.lock().periodic_check_due(now)
+        let interval = self.schedule.read().check_interval_secs;
+        !self.state.lock().is_busy()
+            && self
+                .persisted
+                .lock()
+                .periodic_check_due_with(now, interval)
     }
 
     /// Consumes one due download retry; returns false when not due or the state is busy.
@@ -146,7 +169,8 @@ impl UpdateService {
         *self.state.lock() = UpdateState::Failed(message.into());
     }
 
-    /// Runs a check; automatic triggers respect the 24 h download throttle and manual/retry bypass it.
+    /// Runs a check; automatic triggers respect the configured auto-download throttle and
+    /// manual/retry triggers bypass it.
     pub async fn check(&self, trigger: CheckTrigger, auto_download: bool, ctx: egui::Context) {
         {
             let mut state = self.state.lock();
@@ -157,12 +181,13 @@ impl UpdateService {
         }
         ctx.request_repaint();
 
-        let make_client = |url: &str| self.feed_client(url);
+        let user_agent = format!("abdm-rs/{}", self.current_version);
         let result = fetch_latest_update_with(
+            &self.client,
             &self.endpoints,
             &self.public_key,
             &self.current_version,
-            make_client,
+            &user_agent,
         )
         .await;
         let now = state::unix_now();
@@ -220,7 +245,10 @@ impl UpdateService {
         match trigger {
             CheckTrigger::Manual | CheckTrigger::Retry => true,
             CheckTrigger::Startup | CheckTrigger::Scheduled => {
-                self.persisted.lock().download_allowed(now)
+                let throttle = self.schedule.read().download_throttle_secs;
+                self.persisted
+                    .lock()
+                    .download_allowed_with(now, throttle)
             }
         }
     }
@@ -268,12 +296,14 @@ impl UpdateService {
             };
             progress_ctx.request_repaint();
         };
-        let make_client = |url: &str, http1_only: bool| self.download_http_client(url, http1_only);
+        let settings = self.download_settings.read().clone();
+        let user_agent = format!("abdm-rs/{}", self.current_version);
         match download_installer(
+            &self.client,
             &info,
             &self.updates_dir,
-            &self.tuning,
-            &make_client,
+            &settings,
+            &user_agent,
             &on_progress,
         )
         .await
@@ -295,31 +325,5 @@ impl UpdateService {
                 ctx.request_repaint();
             }
         }
-    }
-
-    fn feed_client(&self, url: &str) -> anyhow::Result<Client> {
-        let strategy = self.proxy.read().clone();
-        let route = self.resolver.resolve(&strategy, url);
-        let builder = Client::builder()
-            .user_agent(format!("abdm-rs/{}", self.current_version))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::limited(10));
-        let builder = apply_proxy(builder, route.as_ref().map(|r| &r.proxy))?;
-        Ok(builder.build()?)
-    }
-
-    fn download_http_client(&self, url: &str, http1_only: bool) -> anyhow::Result<Client> {
-        let strategy = self.proxy.read().clone();
-        let route = self.resolver.resolve(&strategy, url);
-        let mut builder = Client::builder()
-            .user_agent(format!("abdm-rs/{}", self.current_version))
-            .connect_timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::limited(10));
-        if http1_only {
-            builder = builder.http1_only();
-        }
-        let builder = apply_proxy(builder, route.as_ref().map(|r| &r.proxy))?;
-        Ok(builder.build()?)
     }
 }

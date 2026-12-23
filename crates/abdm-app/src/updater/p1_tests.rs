@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use abdm_core::{ProxyConfig, ProxyRules, ProxyStrategy, ProxyType, ProxyWithRules};
+use abdm_core::{
+    DownloadSettings, ProxyConfig, ProxyRules, ProxyStrategy, ProxyType, ProxyWithRules,
+};
+use abdm_engine::{HttpClientConfig, HttpDownloaderClient};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
@@ -11,12 +14,11 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::download::DownloadTuning;
 use super::feed::UpdateEndpoints;
 use super::service::UpdateService;
 use super::state::{
-    cleanup_old_installers, unix_now, PersistedUpdateState, CHECK_INTERVAL_SECS, DISMISS_SECS,
-    DOWNLOAD_THROTTLE_SECS, RETRY_DELAY_SECS,
+    cleanup_old_installers, unix_now, PersistedUpdateState, UpdateSchedule, CHECK_INTERVAL_SECS,
+    DISMISS_SECS, DOWNLOAD_THROTTLE_SECS, RETRY_DELAY_SECS,
 };
 use super::types::{CheckTrigger, UpdateState};
 
@@ -59,10 +61,14 @@ fn persisted_state_throttle_dismiss_retry_roundtrip_and_corruption() {
     state.record_check(1_000);
     assert!(!state.periodic_check_due(1_000 + CHECK_INTERVAL_SECS - 1));
     assert!(state.periodic_check_due(1_000 + CHECK_INTERVAL_SECS));
+    assert!(!state.periodic_check_due_with(1_000 + 29, 30));
+    assert!(state.periodic_check_due_with(1_000 + 30, 30));
 
     state.record_download(2_000);
     assert!(!state.download_allowed(2_000 + DOWNLOAD_THROTTLE_SECS - 1));
     assert!(state.download_allowed(2_000 + DOWNLOAD_THROTTLE_SECS));
+    assert!(!state.download_allowed_with(2_000 + 59, 60));
+    assert!(state.download_allowed_with(2_000 + 60, 60));
 
     state.dismiss("0.2.0", 3_000);
     assert!(state.is_dismissed("0.2.0", 3_000 + DISMISS_SECS - 1));
@@ -190,11 +196,42 @@ fn endpoints_for(base: &str) -> UpdateEndpoints {
     }
 }
 
-fn short_tuning() -> DownloadTuning {
-    DownloadTuning {
-        stall_timeout: Duration::from_millis(500),
-        retry_delays: Vec::new(),
+fn test_client(strategy: ProxyStrategy, read_timeout: Duration) -> HttpDownloaderClient {
+    HttpDownloaderClient::new(HttpClientConfig {
+        proxy_strategy: strategy,
+        read_timeout,
+        connect_timeout: Duration::from_secs(2),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+fn test_settings() -> DownloadSettings {
+    DownloadSettings {
+        max_download_retry_count: 0,
+        ..Default::default()
     }
+}
+
+fn service_for_with_schedule(
+    strategy: ProxyStrategy,
+    state_path: PathBuf,
+    updates_dir: PathBuf,
+    endpoints: UpdateEndpoints,
+    public_key: [u8; 32],
+    schedule: UpdateSchedule,
+) -> UpdateService {
+    std::fs::create_dir_all(&updates_dir).unwrap();
+    UpdateService::new_for_test(
+        test_client(strategy, Duration::from_millis(500)),
+        test_settings(),
+        schedule,
+        state_path,
+        updates_dir,
+        endpoints,
+        public_key,
+        "0.1.0",
+    )
 }
 
 fn service_for(
@@ -204,15 +241,13 @@ fn service_for(
     endpoints: UpdateEndpoints,
     public_key: [u8; 32],
 ) -> UpdateService {
-    std::fs::create_dir_all(&updates_dir).unwrap();
-    UpdateService::new_for_test(
+    service_for_with_schedule(
         strategy,
         state_path,
         updates_dir,
         endpoints,
         public_key,
-        short_tuning(),
-        "0.1.0",
+        UpdateSchedule::default(),
     )
 }
 
@@ -260,6 +295,25 @@ async fn service_auto_downloads_honors_throttle_and_manual_bypasses_it() {
     assert!(persisted.last_checked_at.is_some());
     assert!(persisted.last_download_at.is_some());
     assert!(persisted.retry.is_none());
+    let checked_at = persisted.last_checked_at.unwrap();
+    service.update_schedule(UpdateSchedule {
+        check_interval_secs: 30,
+        download_throttle_secs: 60,
+    });
+    assert!(!service.periodic_check_due(checked_at + 29));
+    assert!(service.periodic_check_due(checked_at + 30));
+    let app = abdm_core::AppSettings {
+        update_check_interval_hours: 12,
+        update_download_throttle_hours: 48,
+        ..Default::default()
+    };
+    assert_eq!(
+        UpdateSchedule::from_settings(&app),
+        UpdateSchedule {
+            check_interval_secs: 12 * 3600,
+            download_throttle_secs: 48 * 3600,
+        }
+    );
     std::fs::remove_file(&installer).unwrap();
 
     // Background auto-download is throttled for 24h after the previous download.
@@ -286,6 +340,65 @@ async fn service_auto_downloads_honors_throttle_and_manual_bypasses_it() {
         .await;
     assert!(matches!(service2.current_state(), UpdateState::Ready { .. }));
     assert!(installer.exists());
+}
+
+#[tokio::test]
+async fn service_auto_download_honors_custom_throttle_interval() {
+    let payload = "custom throttle installer".to_string();
+    let key = test_key();
+    let public_key = key.verifying_key().to_bytes();
+    let sha = hex::encode(Sha256::digest(payload.as_bytes()));
+    let sums = format!("{sha}  abdm-rs-0.2.0-setup.exe\n");
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("update-state.json");
+    let updates_dir = dir.path().join("updates");
+    let base = spawn_routes_with(None, |base| {
+        let manifest = manifest_for(
+            "0.2.0",
+            &sums,
+            &key,
+            &format!("{base}/setup.exe"),
+            payload.len(),
+        );
+        update_routes(manifest, &payload)
+    })
+    .await;
+    let schedule = UpdateSchedule {
+        check_interval_secs: 3600,
+        download_throttle_secs: 60,
+    };
+
+    let mut blocked = PersistedUpdateState::default();
+    blocked.record_download(unix_now().saturating_sub(30));
+    blocked.save(&state_path).unwrap();
+    let service = service_for_with_schedule(
+        ProxyStrategy::Direct,
+        state_path.clone(),
+        updates_dir.clone(),
+        endpoints_for(&base),
+        public_key,
+        schedule,
+    );
+    service
+        .check(CheckTrigger::Startup, true, egui::Context::default())
+        .await;
+    assert!(matches!(service.current_state(), UpdateState::Available(_)));
+
+    let mut allowed = PersistedUpdateState::default();
+    allowed.record_download(unix_now().saturating_sub(61));
+    allowed.save(&state_path).unwrap();
+    let service = service_for_with_schedule(
+        ProxyStrategy::Direct,
+        state_path,
+        updates_dir,
+        endpoints_for(&base),
+        public_key,
+        schedule,
+    );
+    service
+        .check(CheckTrigger::Startup, true, egui::Context::default())
+        .await;
+    assert!(matches!(service.current_state(), UpdateState::Ready { .. }));
 }
 
 #[tokio::test]

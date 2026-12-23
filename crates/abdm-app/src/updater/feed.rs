@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 
+use abdm_engine::{HttpDownloaderClient, RequestCredentials};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use reqwest::Client;
+use reqwest::Method;
 use serde::Deserialize;
 
 use super::types::{is_newer_version, UpdateInfo};
@@ -279,52 +280,63 @@ pub(crate) fn sanitize_asset_name(name: &str) -> String {
     }
 }
 
-async fn fetch_from_manifest<F>(
+async fn get_text(
+    client: &HttpDownloaderClient,
+    url: &str,
+    accept: &str,
+    user_agent: &str,
+) -> anyhow::Result<(u16, String)> {
+    let mut creds = RequestCredentials::new(url);
+    creds.user_agent = Some(user_agent.to_string());
+    creds.headers = Some(HashMap::from([("Accept".to_string(), accept.to_string())]));
+    let (resp, info) = client.send(Method::GET, &creds, None).await?;
+    let body = resp.text().await?;
+    Ok((info.status_code, body))
+}
+
+async fn fetch_from_manifest(
+    client: &HttpDownloaderClient,
     endpoints: &UpdateEndpoints,
     public_key: &[u8; 32],
     current: &str,
-    make_client: &F,
-) -> Result<Option<UpdateInfo>, FeedError>
-where
-    F: Fn(&str) -> anyhow::Result<Client> + Sync,
-{
-    let client = make_client(&endpoints.manifest_url).map_err(FeedError::Unavailable)?;
-    let resp = client
-        .get(&endpoints.manifest_url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|e| FeedError::Unavailable(e.into()))?;
-    if !resp.status().is_success() {
+    user_agent: &str,
+) -> Result<Option<UpdateInfo>, FeedError> {
+    let (status, body) = get_text(
+        client,
+        &endpoints.manifest_url,
+        "application/json",
+        user_agent,
+    )
+    .await
+    .map_err(FeedError::Unavailable)?;
+    if !(200..300).contains(&status) {
         return Err(FeedError::Unavailable(anyhow::anyhow!(
-            "update manifest returned HTTP {}",
-            resp.status()
+            "update manifest returned HTTP {status}"
         )));
     }
-    let body = resp.text().await.map_err(|e| FeedError::Unavailable(e.into()))?;
     evaluate_update_manifest(&body, current, public_key).map_err(FeedError::Security)
 }
 
-async fn fetch_from_github_api<F>(
+async fn fetch_from_github_api(
+    client: &HttpDownloaderClient,
     endpoints: &UpdateEndpoints,
     public_key: &[u8; 32],
     current: &str,
-    make_client: &F,
-) -> anyhow::Result<Option<UpdateInfo>>
-where
-    F: Fn(&str) -> anyhow::Result<Client> + Sync,
-{
-    let client = make_client(&endpoints.api_url)?;
-    let resp = client
-        .get(&endpoints.api_url)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+    user_agent: &str,
+) -> anyhow::Result<Option<UpdateInfo>> {
+    let (status, body) = get_text(
+        client,
+        &endpoints.api_url,
+        "application/vnd.github+json",
+        user_agent,
+    )
+    .await?;
+    if status == 404 {
         return Ok(None);
     }
-    let resp = resp.error_for_status()?;
-    let body = resp.text().await?;
+    if !(200..300).contains(&status) {
+        anyhow::bail!("GitHub release API returned HTTP {status}");
+    }
     let release: GithubRelease = serde_json::from_str(&body)?;
     let mut info = match evaluate_release(release, current) {
         Some(info) => info,
@@ -341,8 +353,8 @@ where
     ) else {
         anyhow::bail!("release v{} is missing signed SHA256SUMS assets", info.version);
     };
-    let sums = fetch_text(make_client, &sums_asset.browser_download_url).await?;
-    let sig = fetch_text(make_client, &sig_asset.browser_download_url).await?;
+    let sums = fetch_text(client, &sums_asset.browser_download_url, user_agent).await?;
+    let sig = fetch_text(client, &sig_asset.browser_download_url, user_agent).await?;
     verify_signed_sums(&info.version, &sums, &sig, public_key)?;
     let hashes = parse_sha256sums(&sums)?;
     let hash = hashes
@@ -353,30 +365,31 @@ where
     Ok(Some(info))
 }
 
-async fn fetch_text<F>(make_client: &F, url: &str) -> anyhow::Result<String>
-where
-    F: Fn(&str) -> anyhow::Result<Client> + Sync,
-{
-    let client = make_client(url)?;
-    let resp = client.get(url).send().await?.error_for_status()?;
-    Ok(resp.text().await?)
+async fn fetch_text(
+    client: &HttpDownloaderClient,
+    url: &str,
+    user_agent: &str,
+) -> anyhow::Result<String> {
+    let (status, body) = get_text(client, url, "*/*", user_agent).await?;
+    if !(200..300).contains(&status) {
+        anyhow::bail!("update asset request returned HTTP {status}");
+    }
+    Ok(body)
 }
 
 /// Queries the signed manifest first and falls back to the GitHub API with signed SHA256SUMS.
-pub async fn fetch_latest_update_with<F>(
+pub async fn fetch_latest_update_with(
+    client: &HttpDownloaderClient,
     endpoints: &UpdateEndpoints,
     public_key: &[u8; 32],
     current: &str,
-    make_client: F,
-) -> anyhow::Result<Option<UpdateInfo>>
-where
-    F: Fn(&str) -> anyhow::Result<Client> + Sync,
-{
-    match fetch_from_manifest(endpoints, public_key, current, &make_client).await {
+    user_agent: &str,
+) -> anyhow::Result<Option<UpdateInfo>> {
+    match fetch_from_manifest(client, endpoints, public_key, current, user_agent).await {
         Ok(info) => Ok(info),
         Err(FeedError::Unavailable(err)) => {
             tracing::warn!("signed update manifest unavailable ({err}); falling back to GitHub API");
-            fetch_from_github_api(endpoints, public_key, current, &make_client).await
+            fetch_from_github_api(client, endpoints, public_key, current, user_agent).await
         }
         Err(FeedError::Security(err)) => Err(err),
     }

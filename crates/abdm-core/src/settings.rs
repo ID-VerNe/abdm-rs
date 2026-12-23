@@ -5,6 +5,15 @@ use std::path::PathBuf;
 pub const DEFAULT_API_PORT: u16 = 15151;
 pub const APP_DATA_FOLDER_NAME: &str = "ABDM-rs";
 
+/// Default interval between background update checks (hours).
+pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 6;
+pub const UPDATE_CHECK_INTERVAL_HOURS_MIN: u32 = 1;
+pub const UPDATE_CHECK_INTERVAL_HOURS_MAX: u32 = 168;
+/// Default minimum interval between automatic background update downloads (hours).
+pub const DEFAULT_UPDATE_DOWNLOAD_THROTTLE_HOURS: u32 = 24;
+pub const UPDATE_DOWNLOAD_THROTTLE_HOURS_MIN: u32 = 1;
+pub const UPDATE_DOWNLOAD_THROTTLE_HOURS_MAX: u32 = 720;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum SpeedLimitMode {
     #[default]
@@ -86,6 +95,10 @@ pub struct AppSettings {
     pub auto_download_updates: bool,
     /// Automatically restart and install a staged update when no downloads are active.
     pub auto_restart_after_update: bool,
+    /// Hours between automatic background update checks after the startup check.
+    pub update_check_interval_hours: u32,
+    /// Minimum hours between automatic background update downloads.
+    pub update_download_throttle_hours: u32,
 }
 
 impl Default for AppSettings {
@@ -137,6 +150,8 @@ impl Default for AppSettings {
             check_updates_on_startup: true,
             auto_download_updates: true,
             auto_restart_after_update: false,
+            update_check_interval_hours: DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+            update_download_throttle_hours: DEFAULT_UPDATE_DOWNLOAD_THROTTLE_HOURS,
         }
     }
 }
@@ -213,6 +228,8 @@ impl AppSettings {
             check_updates_on_startup: field!(check_updates_on_startup),
             auto_download_updates: field!(auto_download_updates),
             auto_restart_after_update: field!(auto_restart_after_update),
+            update_check_interval_hours: field!(update_check_interval_hours),
+            update_download_throttle_hours: field!(update_download_throttle_hours),
         }
         .sanitized()
     }
@@ -245,6 +262,16 @@ impl AppSettings {
         }
         if self.ui_scale.is_some_and(|s| !s.is_finite() || s <= 0.0) {
             self.ui_scale = None;
+        }
+        if !(UPDATE_CHECK_INTERVAL_HOURS_MIN..=UPDATE_CHECK_INTERVAL_HOURS_MAX)
+            .contains(&self.update_check_interval_hours)
+        {
+            self.update_check_interval_hours = defaults.update_check_interval_hours;
+        }
+        if !(UPDATE_DOWNLOAD_THROTTLE_HOURS_MIN..=UPDATE_DOWNLOAD_THROTTLE_HOURS_MAX)
+            .contains(&self.update_download_throttle_hours)
+        {
+            self.update_download_throttle_hours = defaults.update_download_throttle_hours;
         }
         self
     }
@@ -289,4 +316,34 @@ pub fn default_download_dir() -> PathBuf {
             .map(|h| h.join("Downloads"))
             .unwrap_or_else(|| PathBuf::from("Downloads"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_intervals_are_lenient_and_clamped_to_supported_ranges() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.update_check_interval_hours, 6);
+        assert_eq!(defaults.update_download_throttle_hours, 24);
+
+        let parsed = AppSettings::from_json_value_lenient(&serde_json::json!({
+            "update_check_interval_hours": 12,
+            "update_download_throttle_hours": 48
+        }));
+        assert_eq!(parsed.update_check_interval_hours, 12);
+        assert_eq!(parsed.update_download_throttle_hours, 48);
+
+        let legacy = AppSettings::from_json_value_lenient(&serde_json::json!({}));
+        assert_eq!(legacy.update_check_interval_hours, 6);
+        assert_eq!(legacy.update_download_throttle_hours, 24);
+
+        let invalid = AppSettings::from_json_value_lenient(&serde_json::json!({
+            "update_check_interval_hours": 0,
+            "update_download_throttle_hours": 9999
+        }));
+        assert_eq!(invalid.update_check_interval_hours, 6);
+        assert_eq!(invalid.update_download_throttle_hours, 24);
+    }
 }

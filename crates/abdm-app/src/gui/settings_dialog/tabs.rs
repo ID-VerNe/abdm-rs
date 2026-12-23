@@ -161,12 +161,36 @@ pub(super) fn render_general_tab(
         s.update.startup_check,
     );
     hint_label(ui, s.update.startup_check_hint, p);
+    ui.horizontal(|ui| {
+        ui.label(s.update.check_interval);
+        ui.add(
+            egui::DragValue::new(&mut draft.settings.update_check_interval_hours)
+                .range(
+                    abdm_core::settings::UPDATE_CHECK_INTERVAL_HOURS_MIN
+                        ..=abdm_core::settings::UPDATE_CHECK_INTERVAL_HOURS_MAX,
+                )
+                .speed(1.0),
+        );
+    });
+    hint_label(ui, s.update.check_interval_hint, p);
     ui.add_space(4.0);
     ui.checkbox(
         &mut draft.settings.auto_download_updates,
         s.update.auto_download,
     );
     hint_label(ui, s.update.auto_download_hint, p);
+    ui.horizontal(|ui| {
+        ui.label(s.update.download_throttle);
+        ui.add(
+            egui::DragValue::new(&mut draft.settings.update_download_throttle_hours)
+                .range(
+                    abdm_core::settings::UPDATE_DOWNLOAD_THROTTLE_HOURS_MIN
+                        ..=abdm_core::settings::UPDATE_DOWNLOAD_THROTTLE_HOURS_MAX,
+                )
+                .speed(1.0),
+        );
+    });
+    hint_label(ui, s.update.download_throttle_hint, p);
     ui.add_space(4.0);
     ui.checkbox(
         &mut draft.settings.auto_restart_after_update,

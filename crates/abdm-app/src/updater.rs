@@ -3,11 +3,12 @@
 //! Releases use timestamp versions (`yyyy.MMdd.HHmmss`, e.g. `2026.1222.201635`).
 //! The release workflow injects `ABDM_RELEASE_VERSION` at compile time and publishes
 //! the installer, portable zip, `SHA256SUMS`, `SHA256SUMS.sig`, and a signed
-//! `update.json`. At runtime the app verifies the Ed25519 signature and SHA-256
-//! before staging the installer, with Range resume/retry on unreliable networks.
-//! Scheduling, proxy routing, and persisted throttling live in [`UpdateService`].
+//! `update.json`. At runtime the app verifies the Ed25519 signature, downloads
+//! installers through the shared `abdm-engine` HTTP job, and verifies SHA-256 before
+//! staging. Scheduling, proxy routing, and persisted throttling live in [`UpdateService`].
 
 mod download;
+mod engine_job;
 mod feed;
 mod service;
 mod state;
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use service::UpdateService;
-pub use state::unix_now;
+pub use state::{unix_now, UpdateSchedule};
 pub use types::{current_version, CheckTrigger, UpdateState};
 
 /// Delay after app launch before the automatic startup update check runs.

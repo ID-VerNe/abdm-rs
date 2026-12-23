@@ -321,8 +321,12 @@ mod tests {
         assert_non_empty("update.up_to_date", s.update.up_to_date);
         assert_non_empty("update.startup_check", s.update.startup_check);
         assert_non_empty("update.startup_check_hint", s.update.startup_check_hint);
+        assert_non_empty("update.check_interval", s.update.check_interval);
+        assert_non_empty("update.check_interval_hint", s.update.check_interval_hint);
         assert_non_empty("update.auto_download", s.update.auto_download);
         assert_non_empty("update.auto_download_hint", s.update.auto_download_hint);
+        assert_non_empty("update.download_throttle", s.update.download_throttle);
+        assert_non_empty("update.download_throttle_hint", s.update.download_throttle_hint);
         assert_non_empty("update.auto_restart", s.update.auto_restart);
         assert_non_empty("update.auto_restart_hint", s.update.auto_restart_hint);
         assert_non_empty("update.download", s.update.download);

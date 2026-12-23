@@ -225,8 +225,6 @@ impl AbdmApp {
             tracing::warn!("Failed to load proxy settings, using defaults: {e}");
             ProxyData::default()
         });
-        let update_proxy = proxy_data.to_strategy();
-
         let categories_vec = rt.block_on(async {
             if category_storage.is_categories_set().await {
                 category_storage.get_categories().await.unwrap_or_default()
@@ -280,6 +278,11 @@ impl AbdmApp {
         let strings = locale.strings();
 
         let tray_commands: Arc<Mutex<Vec<TrayCommand>>> = Arc::new(Mutex::new(Vec::new()));
+        let update_service = updater::UpdateService::new(
+            manager.http_client().clone(),
+            settings.to_download_settings(),
+            updater::UpdateSchedule::from_settings(&settings),
+        );
 
         let mut app = Self {
             rt,
@@ -320,7 +323,7 @@ impl AbdmApp {
             open_progress_windows: HashSet::new(),
             pending_progress_opens: HashMap::new(),
             progress_window_meta: ProgressWindowMeta::default(),
-            updater: Arc::new(updater::UpdateService::new(update_proxy)),
+            updater: Arc::new(update_service),
             update_startup_due_at: None,
             auto_restart_launched: false,
             add_dialog: None,

@@ -1,15 +1,16 @@
 use std::path::Path;
 use std::time::Duration;
 
+use abdm_core::{DownloadSettings, ProxyStrategy};
+use abdm_engine::{HttpClientConfig, HttpDownloaderClient};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
-use reqwest::Client;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::download::{download_installer, sha256_file, DownloadTuning};
+use super::download::{download_installer, sha256_file};
 use super::feed::{
     decode_public_key, evaluate_latest_release, evaluate_update_manifest, fetch_latest_update_with,
     parse_sha256sums, sanitize_asset_name, verify_signed_sums, UpdateEndpoints,
@@ -17,6 +18,22 @@ use super::feed::{
 };
 use super::types::{is_newer_version, parse_version, UpdateInfo, Version};
 use super::*;
+
+fn engine_client(read_timeout: Duration) -> HttpDownloaderClient {
+    let config = HttpClientConfig {
+        proxy_strategy: ProxyStrategy::Direct,
+        read_timeout,
+        ..Default::default()
+    };
+    HttpDownloaderClient::new(config).unwrap()
+}
+
+fn test_download_settings() -> DownloadSettings {
+    DownloadSettings {
+        max_download_retry_count: 1,
+        ..Default::default()
+    }
+}
 
 fn test_key() -> SigningKey {
     SigningKey::from_bytes(&[7u8; 32])
@@ -261,10 +278,6 @@ async fn spawn_http(routes: Vec<TestRoute>) -> String {
     format!("http://{addr}")
 }
 
-fn test_client(_url: &str) -> anyhow::Result<Client> {
-    Ok(Client::builder().no_proxy().http1_only().build()?)
-}
-
 #[tokio::test]
 async fn signed_manifest_feed_uses_manifest_first_and_api_fallback() {
     let key = test_key();
@@ -286,10 +299,17 @@ async fn signed_manifest_feed_uses_manifest_first_and_api_fallback() {
         api_url: format!("{base}/api/latest"),
         releases_page: base.clone(),
     };
-    let info = fetch_latest_update_with(&endpoints, &public_key, "0.1.0", test_client)
-        .await
-        .unwrap()
-        .expect("manifest update");
+    let client = engine_client(Duration::from_secs(5));
+    let info = fetch_latest_update_with(
+        &client,
+        &endpoints,
+        &public_key,
+        "0.1.0",
+        "abdm-rs/test",
+    )
+    .await
+    .unwrap()
+    .expect("manifest update");
     assert_eq!(info.version, "0.2.0");
     assert_eq!(info.sha256.as_deref(), Some("a".repeat(64).as_str()));
 
@@ -324,10 +344,17 @@ async fn signed_manifest_feed_uses_manifest_first_and_api_fallback() {
         api_url: format!("{fallback_base}/api/latest"),
         releases_page: fallback_base.clone(),
     };
-    let info = fetch_latest_update_with(&fallback_endpoints, &public_key, "0.1.0", test_client)
-        .await
-        .unwrap()
-        .expect("API fallback update");
+    let client = engine_client(Duration::from_secs(5));
+    let info = fetch_latest_update_with(
+        &client,
+        &fallback_endpoints,
+        &public_key,
+        "0.1.0",
+        "abdm-rs/test",
+    )
+    .await
+    .unwrap()
+    .expect("API fallback update");
     assert_eq!(info.version, "0.2.0");
     assert_eq!(info.notes, "API notes");
     assert_eq!(info.sha256.as_deref(), Some("a".repeat(64).as_str()));
@@ -360,43 +387,84 @@ fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+async fn wait_for_range_server(
+    listener: TcpListener,
+    payload: Vec<u8>,
+    truncate_first_get: bool,
+    saw_range: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let payload = std::sync::Arc::new(payload);
+    let get_count = std::sync::Arc::new(AtomicUsize::new(0));
+    loop {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            break;
+        };
+        let payload = payload.clone();
+        let get_count = get_count.clone();
+        let saw_range = saw_range.clone();
+        tokio::spawn(async move {
+            let req = read_request(&mut socket).await;
+            let method = req.split_whitespace().next().unwrap_or("");
+            let total = payload.len();
+            if method == "HEAD" {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                return;
+            }
+            let range = header_value(&req, "range").unwrap_or("");
+            let (start, end) = parse_range_header(range, total);
+            if start > 0 {
+                saw_range.store(true, Ordering::SeqCst);
+            }
+            let slice = &payload[start..=end];
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{total}\r\nConnection: close\r\n\r\n",
+                slice.len()
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+            let is_first_get = get_count.fetch_add(1, Ordering::SeqCst) == 0;
+            if truncate_first_get && is_first_get {
+                let half = slice.len() / 2;
+                let _ = socket.write_all(&slice[..half]).await;
+                let _ = socket.shutdown().await;
+            } else {
+                let _ = socket.write_all(slice).await;
+            }
+        });
+    }
+}
+
+fn parse_range_header(header: &str, total: usize) -> (usize, usize) {
+    let spec = header.trim().strip_prefix("bytes=").unwrap_or("bytes=0-");
+    let (start, end) = spec.split_once('-').unwrap_or(("0", ""));
+    let start = start.parse::<usize>().unwrap_or(0).min(total.saturating_sub(1));
+    let end = if end.is_empty() {
+        total.saturating_sub(1)
+    } else {
+        end.parse::<usize>()
+            .unwrap_or(total.saturating_sub(1))
+            .min(total.saturating_sub(1))
+    };
+    (start, end.max(start))
+}
+
 #[tokio::test]
-async fn downloads_resume_with_range_after_dropped_connection() {
+async fn engine_download_resumes_with_range_after_dropped_connection() {
     let payload: Vec<u8> = (0..50_000u32).flat_map(|i| i.to_le_bytes()).collect();
-    let payload = &payload[..100_000];
-    let sha = hex::encode(Sha256::digest(payload));
+    let payload = payload[..100_000].to_vec();
+    let sha = hex::encode(Sha256::digest(&payload));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let payload_for_server = payload.to_vec();
-    let server = tokio::spawn(async move {
-        let mut saw_range = false;
-        for request_index in 0..2 {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let req = read_request(&mut socket).await;
-            if request_index == 0 {
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload_for_server.len()
-                );
-                socket.write_all(header.as_bytes()).await.unwrap();
-                socket.write_all(&payload_for_server[..50_000]).await.unwrap();
-                socket.shutdown().await.ok();
-            } else {
-                let range = header_value(&req, "range").unwrap_or("");
-                saw_range = range == "bytes=50000-";
-                let rest = &payload_for_server[50_000..];
-                let header = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 50000-{}/{}\r\nConnection: close\r\n\r\n",
-                    rest.len(),
-                    payload_for_server.len() - 1,
-                    payload_for_server.len()
-                );
-                socket.write_all(header.as_bytes()).await.unwrap();
-                socket.write_all(rest).await.unwrap();
-            }
-        }
-        saw_range
-    });
+    let saw_range = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tokio::spawn(wait_for_range_server(
+        listener,
+        payload.clone(),
+        true,
+        saw_range.clone(),
+    ));
     let dir = tempfile::tempdir().unwrap();
     let info = UpdateInfo {
         version: "0.2.0".into(),
@@ -407,65 +475,78 @@ async fn downloads_resume_with_range_after_dropped_connection() {
         sha256: Some(sha),
         notes: String::new(),
     };
-    let tuning = DownloadTuning {
-        stall_timeout: Duration::from_secs(2),
-        retry_delays: vec![Duration::from_millis(5)],
-    };
+    let client = engine_client(Duration::from_secs(5));
+    let settings = test_download_settings();
     let path = download_installer(
+        &client,
         &info,
         dir.path(),
-        &tuning,
-        &|url, http1| test_client_sync(url, http1),
+        &settings,
+        "abdm-rs/test",
         &|_, _, _| {},
     )
     .await
     .unwrap();
     assert_eq!(tokio::fs::read(&path).await.unwrap(), payload);
     assert_eq!(sha256_file(&path).await.unwrap(), info.sha256.clone().unwrap());
-    assert!(server.await.unwrap(), "retry must send Range resume header");
-    assert!(!dir.path().join("abdm-rs-0.2.0-setup.part").exists());
-}
-
-fn test_client_sync(_url: &str, _http1_only: bool) -> anyhow::Result<Client> {
-    Ok(Client::builder().no_proxy().http1_only().build()?)
+    assert!(saw_range.load(std::sync::atomic::Ordering::SeqCst), "retry must send Range resume header");
+    assert!(!dir.path().join("abdm-rs-0.2.0-setup.exe.part").exists());
+    assert!(!dir.path().join(".engine").exists() || std::fs::read_dir(dir.path().join(".engine/parts")).unwrap().next().is_none());
 }
 
 #[tokio::test]
-async fn download_stall_and_checksum_mismatch_fail_cleanly() {
-    let payload = b"hello update payload".to_vec();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let _ = read_request(&mut socket).await;
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        drop(socket);
-    });
+async fn engine_download_http_error_fails_cleanly() {
     let dir = tempfile::tempdir().unwrap();
-    let tuning = DownloadTuning {
-        stall_timeout: Duration::from_millis(40),
-        retry_delays: Vec::new(),
+    let settings = DownloadSettings {
+        max_download_retry_count: 0,
+        ..Default::default()
     };
+    let server_base = spawn_http(vec![TestRoute {
+        path: "/setup.exe".into(),
+        status: 404,
+        body: "missing".into(),
+    }])
+    .await;
     let info = UpdateInfo {
         version: "0.2.0".into(),
         html_url: String::new(),
-        download_url: Some(format!("http://{addr}/setup.exe")),
+        download_url: Some(format!("{server_base}/setup.exe")),
         asset_name: Some("abdm-rs-0.2.0-setup.exe".into()),
-        asset_size: Some(payload.len() as u64),
-        sha256: Some(hex::encode(Sha256::digest(&payload))),
+        asset_size: Some(20),
+        sha256: Some(hex::encode(Sha256::digest(b"hello update payload"))),
         notes: String::new(),
     };
+    let client = engine_client(Duration::from_secs(5));
     let err = download_installer(
+        &client,
         &info,
         dir.path(),
-        &tuning,
-        &|url, http1| test_client_sync(url, http1),
+        &settings,
+        "abdm-rs/test",
         &|_, _, _| {},
     )
     .await
     .unwrap_err();
-    assert!(err.to_string().contains("stalled"), "unexpected error: {err}");
+    assert!(err.to_string().contains("404"), "unexpected error: {err}");
+    assert!(!dir.path().join("abdm-rs-0.2.0-setup.exe").exists());
+}
 
+#[tokio::test]
+async fn engine_download_checksum_mismatch_fails_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = DownloadSettings {
+        max_download_retry_count: 0,
+        ..Default::default()
+    };
+    let info = UpdateInfo {
+        version: "0.2.0".into(),
+        html_url: String::new(),
+        download_url: Some("http://127.0.0.1:1/setup.exe".into()),
+        asset_name: Some("bad.exe".into()),
+        asset_size: None,
+        sha256: Some("0".repeat(64)),
+        notes: String::new(),
+    };
     let server_base = spawn_http(vec![TestRoute {
         path: "/bad.exe".into(),
         status: 200,
@@ -477,15 +558,18 @@ async fn download_stall_and_checksum_mismatch_fail_cleanly() {
     bad.asset_name = Some("bad.exe".into());
     bad.asset_size = None;
     bad.sha256 = Some("0".repeat(64));
+    let client = engine_client(Duration::from_secs(5));
     let err = download_installer(
+        &client,
         &bad,
         dir.path(),
-        &tuning,
-        &|url, http1| test_client_sync(url, http1),
+        &settings,
+        "abdm-rs/test",
         &|_, _, _| {},
     )
     .await
     .unwrap_err();
     assert!(err.to_string().contains("checksum mismatch"), "unexpected error: {err}");
-    assert!(!Path::new(dir.path()).join("bad.part").exists());
+    assert!(!Path::new(dir.path()).join("bad.exe.part").exists());
+    assert!(!Path::new(dir.path()).join("bad.exe").exists());
 }

@@ -15,6 +15,35 @@ pub const RETRY_DELAY_SECS: u64 = 30 * 60;
 pub const DISMISS_SECS: u64 = 72 * 60 * 60;
 /// Interval between automatic background checks.
 pub const CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
+/// Seconds per hour for schedule configuration.
+pub const SECS_PER_HOUR: u64 = 60 * 60;
+
+/// Effective update scheduling intervals derived from app settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateSchedule {
+    pub check_interval_secs: u64,
+    pub download_throttle_secs: u64,
+}
+
+impl Default for UpdateSchedule {
+    fn default() -> Self {
+        Self {
+            check_interval_secs: CHECK_INTERVAL_SECS,
+            download_throttle_secs: DOWNLOAD_THROTTLE_SECS,
+        }
+    }
+}
+
+impl UpdateSchedule {
+    pub fn from_settings(settings: &abdm_core::AppSettings) -> Self {
+        Self {
+            check_interval_secs: u64::from(settings.update_check_interval_hours)
+                .saturating_mul(SECS_PER_HOUR),
+            download_throttle_secs: u64::from(settings.update_download_throttle_hours)
+                .saturating_mul(SECS_PER_HOUR),
+        }
+    }
+}
 
 /// Current Unix time in seconds (saturating on pre-epoch clocks).
 pub fn unix_now() -> u64 {
@@ -78,9 +107,15 @@ impl PersistedUpdateState {
         self.last_checked_at = Some(now);
     }
 
+    #[cfg(test)]
     pub fn download_allowed(&self, now: u64) -> bool {
-        self.last_download_at
-            .is_none_or(|last| now.saturating_sub(last) >= DOWNLOAD_THROTTLE_SECS)
+        self.download_allowed_with(now, DOWNLOAD_THROTTLE_SECS)
+    }
+
+    pub fn download_allowed_with(&self, now: u64, throttle_secs: u64) -> bool {
+        self.last_download_at.is_none_or(|last| {
+            now.saturating_sub(last) >= throttle_secs.max(1)
+        })
     }
 
     pub fn record_download(&mut self, now: u64) {
@@ -127,9 +162,15 @@ impl PersistedUpdateState {
         Some(retry.version.clone())
     }
 
+    #[cfg(test)]
     pub fn periodic_check_due(&self, now: u64) -> bool {
-        self.last_checked_at
-            .is_some_and(|last| now.saturating_sub(last) >= CHECK_INTERVAL_SECS)
+        self.periodic_check_due_with(now, CHECK_INTERVAL_SECS)
+    }
+
+    pub fn periodic_check_due_with(&self, now: u64, interval_secs: u64) -> bool {
+        self.last_checked_at.is_some_and(|last| {
+            now.saturating_sub(last) >= interval_secs.max(1)
+        })
     }
 }
 
@@ -165,6 +206,7 @@ pub fn cleanup_old_installers(dir: &Path, current_version: &str, keep: Option<&P
             removed += 1;
         }
     }
+    let _ = std::fs::remove_dir_all(dir.join(".engine"));
     removed
 }
 
