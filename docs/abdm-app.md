@@ -1,0 +1,204 @@
+# abdm-app 文档
+
+> 本文档基于源码静态阅读（`crates/abdm-app` 全部 31 个 `.rs` 文件及 `Cargo.toml`、`build.rs`、`resources/`），未在目标环境实测。生成日期：2026-12-23。
+
+## 1. crate 职责总览
+
+`abdm-app` 是 workspace 中的最终可执行 crate，产出二进制 **`abdm-rs.exe`**（`[[bin]] name = "abdm-rs"`）。它是 Windows 桌面下载管理器（ABDownloadManager 的 Rust/Windows 移植），职责是：
+
+- 解析 CLI，分发到四种运行模式：**GUI**（默认）、**headless 单次下载**、**Native Messaging 主机**、**集成探测**。
+- 组装 `abdm-engine`（DownloadManager）、`abdm-bridge`（浏览器集成 HTTP 服务 + Native Messaging）、`abdm-core`（模型/存储）、`abdm-win`（托盘、任务栏、自启、深链、防休眠等 Windows 能力）与 `eframe`/`egui` GUI。
+- 提供 i18n（英/简中）、主题、自动更新检查（GitHub Releases）等应用级功能。
+
+关键依赖：`abdm-core`、`abdm-win`、`abdm-bridge`、`abdm-engine`、`clap`、`eframe`/`egui`/`egui_extras`、`tokio`、`reqwest`、`rfd`（文件选择）、`chrono`、`parking_lot`、`raw-window-handle`。
+
+### 模块清单
+
+| 文件 | 职责 |
+|---|---|
+| `main.rs` | 入口：解析 CLI、初始化日志、按子命令分发四种运行模式 |
+| `cli.rs` | clap 定义：全局参数 + 子命令 + `DownloadArgs` + header 解析 |
+| `backend.rs` | `AppIntegrationBackend`：实现 bridge 的 `IntegrationBackend` trait，直连 DownloadManager/队列/分类与 GUI 事件队列 |
+| `gui/mod.rs` | `AbdmApp`（eframe::App）：应用状态、初始化、每帧渲染与关闭/退出流程 |
+| `gui/state.rs` | 行数据构建、队列调度 tick、键盘快捷键、行操作执行、删除 |
+| `gui/toolbar.rs` / `gui/sidebar.rs` / `gui/download_table.rs` / `gui/status_bar.rs` | 主界面四大区块 |
+| `gui/add_download_dialog.rs` | 独立「添加下载」原生窗口 |
+| `gui/progress_dialog.rs` | 独立下载进度/完成/准备中窗口 |
+| `gui/settings_dialog/mod.rs` + `tabs.rs` | 设置对话框（5 个 tab） |
+| `gui/queue_dialog.rs` / `gui/category_dialog.rs` | 队列与分类管理 |
+| `gui/tray.rs` | 「关闭到托盘」与托盘命令处理 |
+| `gui/update_banner.rs` | 更新检查/下载/安装重启的 UI 接线 |
+| `gui/widgets/mod.rs` + `buttons.rs` | 共享控件、`RowAction` 枚举、HTTP 配置构建 |
+| `i18n/` | 编译期字符串目录（en/zh-CN）、locale/语言偏好、格式化器 |
+| `theme.rs` | 主题偏好与调色板（Dark/Light/Obsidian/DeepOcean + 跟随系统） |
+| `updater.rs` | GitHub Releases 更新检查、安装包下载与静默安装 |
+| `view_model.rs` | `RowSummary`、过滤/排序、字节/时间格式化 |
+| `headless.rs` | CLI headless 单次下载流程 |
+| `native_host.rs` | Native Messaging 主机安装/卸载/运行 |
+| `build.rs` | Windows 下用 `rc.exe` 把 `resources/app.ico` 与 VERSIONINFO 嵌入 exe |
+
+## 2. 可执行文件与入口分发（main.rs）
+
+`main()` 解析 CLI 后按 `cli.command` 分发：
+
+1. **`native-messaging`**：
+   - `install` → `native_host::install_native_messaging`，逐浏览器打印 manifest 安装结果；
+   - `uninstall` → `native_host::uninstall_native_messaging`；
+   - `run` → 从配置文件（或 `--port` 覆盖）读出集成端口，起多线程 tokio runtime 运行 stdio Native Messaging 主机。
+2. **`integration port`**：构造 `BridgeClient`，`check_server()` 探测端口是否存活，存活打印端口号，否则打印 `0`（单线程 runtime）。
+3. **`download <URL>`**：多线程 runtime 中执行 `headless::run_headless_download`。
+4. **无子命令**：`gui::run_gui(GuiLaunchOptions { minimized, background, initial_add_url, port_override, data_dir })`。
+
+日志：`init_logging` 按 `--debug` 选择级别，默认 filter 为 `abdm_app/abdm_engine/abdm_bridge/abdm_win=<level>,warn`；`native-messaging run` 模式下强制只写 stderr，保证 stdout 专用于 Native Messaging 的二进制 stdio 帧协议。
+
+端口回退：`load_configured_port` 用单线程 runtime 从 `FileAppSettingsStorage` 读 `api_port`，读不到回退 `abdm_bridge::DEFAULT_PORT`。
+
+## 3. CLI 全部参数与子命令（cli.rs）
+
+### 全局参数（GUI 模式使用）
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `--minimized` | bool | 启动即最小化到系统托盘 |
+| `--background` | bool | 后台静默启动（同样最小化到托盘） |
+| `--add <URL>` | Option\<String\> | 启动时用该 URL 预填「添加下载」对话框 |
+| `--port <PORT>` | Option\<u16\> | 覆盖浏览器集成 HTTP 服务端口 |
+| `--debug` | bool | 详细 debug 日志 |
+| `--data-dir <DIR>` | Option\<PathBuf\> | 覆盖应用数据目录（默认 `%LOCALAPPDATA%\ABDM-rs`） |
+
+### 子命令
+
+**`native-messaging`**（管理或运行浏览器 Native Messaging 主机）：
+
+- `install [--browser <BROWSER>] [--extension-id <ID>]` — 写 manifest 与 Windows HKCU 注册表项。`--browser` 取 `BrowserTarget` 枚举（`all`（默认）/`chrome`/`edge`/`brave`/`opera`/`vivaldi`/`chromium`/`firefox`）；`--extension-id` 为可选 Chromium 扩展 ID（CLI 注释约定 32 位 `[a-p]`，但代码不校验，仅 trim 后规范化为 `chrome-extension://<id>/` 写入 manifest）。
+- `uninstall [--browser <BROWSER>]` — 移除 manifest 与注册表项。
+- `run` — 运行 Chrome Native Messaging stdio 主机（由浏览器调用）。
+
+**`integration`**（检查浏览器 HTTP 集成服务）：
+
+- `port [--port <PORT>]` — 打印当前集成的 HTTP 服务端口（不可达打印 `0`）；`--port` 缺省用配置端口。
+
+**`download <URL>`**（headless 直接下载，见 §8）：
+
+| 参数 | 说明 |
+|---|---|
+| `<URL>`（位置参数） | 要下载的 HTTP/HTTPS/M3U8 地址 |
+| `-o, --output-dir <DIR>` | 输出目录（默认用户 Downloads 文件夹） |
+| `-n, --name <FILENAME>` | 覆盖输出文件名 |
+| `-t, --threads <N>` | 并行连接/线程数 |
+| `-H, --header <HEADER>` | 自定义 HTTP 头，`"Key: Value"` 格式，可重复；`parse_header_arg` 同时支持 `Key=Value` |
+| `--referer <URL>` | Referer / 下载来源页 |
+| `--speed-limit <BYTES_PER_SEC>` | 限速（字节/秒，0 = 不限速） |
+
+## 4. egui GUI 结构（gui/）
+
+### 启动与初始化
+
+`run_gui` 建多线程 tokio runtime，`eframe::run_native` 起主窗口（标题 `ABDM-rs`，默认 1160×700，最小 820×500，内嵌 `resources/icon.png` 作为窗口图标；`persist_window: false` 防止托盘最小化时保存 0 尺寸窗口几何）。
+
+`AbdmApp::new` 依次完成：
+
+1. Windows 字体配置、`SingleInstanceGuard`（Mutex 名 `ABDM-rs-SingleInstance`，单实例）；
+2. 存储：`StoragePaths`（`--data-dir` 覆盖），加载 `FileAppSettingsStorage`/`FileCategoryStorage`/`FileProxyStorage`（均基于 `TransactionalFileSaver` 原子写）；分类不存在时落盘 `default_categories`；
+3. `init_engine`：由 `AppSettings`/`ProxyData` 构建 `HttpClientConfig` 与 `DownloadSettings`，创建并 `boot` `DownloadManager`，启动 `DownloadMonitor`（350ms 刷新周期）；
+4. 构建 `UiEventQueue`（repaint 回调接到 egui ctx）、队列启动通道 `mpsc`、`active_bridge_port: AtomicU16`、`AppIntegrationBackend`（注入分类映射、分类存储、队列启动发送端）；
+5. 主题/语言解析（见 §6）；
+6. 若 `settings.api_enabled` 则启动 bridge HTTP 服务（§7）；若 `check_updates_on_startup` 则后台检查更新（§5）；`--add` URL 直接打开添加对话框；`--minimized/--background` 最小化并预备隐藏到托盘。
+
+### 每帧流程（eframe::App::update）
+
+取主窗口 HWND → 确保托盘图标 → 给所有原生对话框窗口同步应用图标（`abdm_win::window_icon`）→ 处理托盘命令 → 拦截关闭请求 → 同步托盘隐藏状态 → 取 monitor 快照 → 处理 bridge 入站事件 → 队列调度 tick → 防休眠守卫更新 → 构建 `RowSummary` 行 → 快捷键 → 依次渲染工具栏、状态栏、侧栏、下载表格、各对话框。有活动下载或添加对话框需要快速刷新时以 120ms 间隔重绘，否则 750ms。
+
+### 主界面区块
+
+- **工具栏（toolbar.rs，顶部 50px）**：应用标题、「添加 URL」（悬停提示 Ctrl+N）、恢复/暂停/删除、移入队列/移出队列、搜索框（Ctrl+F 聚焦）、设置按钮。
+- **侧栏（sidebar.rs，左侧 220px，可调 175–320）**：下载分区（全部/下载中/已完成/已暂停/出错，带计数）、队列分区（列表 + 新建/管理队列、启动/停止队列）、分类分区（新建/编辑/删除分类）。选择项映射为 `SidebarFilter`。
+- **下载表格（download_table.rs）**：`egui_extras::TableBuilder`，列为名称/大小/进度/速度/剩余时间/状态/添加时间/分类，表头可排序（`SortColumn` × `SortOrder`），行点击产生 `RowAction`（选中、打开进度窗、恢复/暂停、打开文件、在文件夹中显示、复制链接、重置、请求删除）；底部含删除确认（`DeleteConfirmState`，可选同时删本地文件）。
+- **状态栏（status_bar.rs，底部 32px）**：总速度、活动任务数、条目数、Toast 消息区（右侧）；全局限速徽章（点击在 Disabled/Enabled 间切换并立即生效，持久化）；bridge 状态胶囊（位于限速徽章左侧，在线显示监听端口，离线显示「桥接未启动」，点击打开设置的 Browser tab）。
+
+### 对话框/独立窗口
+
+- **添加下载对话框（add_download_dialog.rs）**：独立原生窗口（默认 600×430），URL 输入 + 探测（probe）结果、文件名、保存文件夹（`rfd` 选择）、分类/队列、线程数、可展开的「高级」区（HTTP 头、下载来源页、限速、重复策略），支持 HLS 标记；可携带来自浏览器桥或 `--add` 的 `AddDownloadPrefill` 预填（多 URL 批量）。提交走 `DownloadManager::add_download`，可选立即开始/加入队列/暂停添加。
+- **进度窗口（progress_dialog.rs）**：每个活动下载可开独立进度窗口（默认 600×460），显示状态、已下载/总大小、速度、ETA/已用时长、断点续传支持、保存路径、错误信息与修复提示、分段（part）进度条；完成后切换为完成视图（500×240），准备中为紧凑窗口（380×140）；多窗口级联定位。
+- **设置对话框（settings_dialog/，模态）**：5 个 tab——
+  - **General**：语言（跟随系统/English/简体中文）、主题（跟随系统/暗/亮/Obsidian/Deep Ocean）、默认下载目录、「下载时弹进度窗口」、平均速度开关、更新区（检查更新、开机检查、自动下载安装）；
+  - **Download**：最大并发、默认线程数、稀疏文件、`.abdm` 后缀、动态分片、删除任务默认同时删本地文件；
+  - **Network**：全局限速、最大重试、超时、代理（直连/系统/手动/PAC，HTTP/SOCKS5 主机端口）、User-Agent、忽略 SSL；
+  - **Browser**：启用 bridge、HTTP 端口、API Key 鉴权、额外扩展 ID、Native Messaging 安装（Chrome/Edge/全部）与卸载、manifest 状态查询；
+  - **Windows**：开机自启注册/注销（`abdm_win::startup`）、`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）。
+  草稿式编辑（`SettingsDraft`），有脏检查、校验（如手动代理的主机/端口）、应用（热生效）与保存（落盘）两个出口。
+- **队列对话框（queue_dialog.rs）**：队列列表、新建队列、编辑名称/最大并发/队列空时自动停止、定时启停（起止时间 + 星期勾选）；主队列（Main）不可删除。
+- **分类对话框（category_dialog.rs）**：新建/编辑分类：名称、扩展名 CSV、URL 模式 CSV、是否使用独立路径及路径选择。
+- **删除确认**：表格内联模态，含「同时删除本地文件」勾选。
+- **Toast**：Info/Success/Error 三类短时提示（设置已保存、链接已复制、队列启停等）。
+
+### 系统托盘（tray.rs）
+
+关闭主窗口默认**不退出**：拦截 close 请求 → 最小化窗口 → 移除任务栏按钮 → 首次弹一次气泡提示（本地化文案）；托盘菜单提供「显示主窗口」「退出」。仅托盘 Exit 或更新器重启时 `allow_close = true` 放行真正退出。退出时 `perform_shutdown`：丢弃托盘图标、停 bridge、停 monitor、`manager.shutdown()`、释放防休眠。
+
+### 快捷键（state.rs）
+
+`Ctrl+N` 打开添加对话框；`Ctrl+F` 聚焦搜索；`Esc` 按优先级关闭删除确认→分类→队列→设置→清空搜索；无对话框聚焦时：`↑/↓` 移动选中行、`Space` 暂停/恢复选中项、`Delete` 弹删除确认。
+
+### 队列调度（state.rs `tick_queues`）
+
+后台经 `queue_start_tx` 通知 GUI 启动某队列；每帧对运行中队列：若队列内活动数 < `max_concurrent` 且找到可恢复的未完成项，则 `spawn_start` 一项后即 break（每队列每帧最多启动 1 项，跨帧逐步填满）；`stop_queue_on_empty` 且无剩余未完成项时自动停队列。
+
+### 主题（theme.rs）
+
+`ThemePreference`（system/dark/light/obsidian/deep_ocean，持久化到 `AppSettings.theme`，含旧值兼容解析）→ `AppThemeKind` → `ThemePalette`（各控件颜色 token），`apply_theme` 应用到 egui `Visuals`；统一 6px 控件圆角、8px 容器圆角；另负责 Windows 字体配置。
+
+## 5. 自动更新（updater.rs + gui/update_banner.rs）
+
+- **版本**：`current_version()` 取编译期 `ABDM_RELEASE_VERSION`（发布流水线注入的时间戳版本，如 `2026.1222.201635`），本地构建回退 `CARGO_PKG_VERSION`。`Version` 为三段 u64，零填充使 `Ord` 与时间顺序一致，兼容时间戳版与传统 `x.y.z`。
+- **检查**：请求 `https://api.github.com/repos/ID-VerNe/abdm-rs/releases/latest`（UA `abdm-rs/<ver>`，API 客户端 10s 连接/30s 总超时），tag 严格新于当前版本才算有更新；资产优先选文件名含 `setup` 的 `.exe`（Inno Setup 安装包），其次任意 `.exe`；资产名经 `sanitize_asset_name` 过滤为单段安全名（阻断路径穿越），非法则回退 `abdm-rs-setup.exe`。
+- **状态机**：`UpdateState = Idle / Checking / UpToDate / Available(info) / Downloading{downloaded,total} / Ready{installer} / Failed(err)`，经 `Arc<Mutex<...>>` 在 UI 与后台任务间共享，每次变更 `request_repaint`。
+- **下载**：写入 `%LOCALAPPDATA%\ABDM-rs\updates\`，先写 `.part` 临时文件，按 ~120ms 节流上报进度；已存在且大小与资产一致则直接复用；长度不符则删除并报失败；完成后重命名为正式文件。
+- **安装**：`launch_installer` 以 Inno Setup 静默参数启动（`/VERYSILENT /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART`，`CREATE_NO_WINDOW`），仅 Windows 支持。
+- **UI 接线**：开机检查受 `check_updates_on_startup` 控制；更新横幅展示各状态；「下载」按钮手动触发下载；「安装并重启」放行窗口关闭并拉起安装器；用户可忽略某版本（`update_dismissed_version`）。
+
+## 6. i18n 机制（i18n/）
+
+- **编译期目录**：`Strings`（catalog.rs）是 `const` 结构体，除 `locale` 外分 15 组字符串字段（common/toolbar/sidebar/table/status_bar/empty/add_dialog/progress/settings/queue/category/delete_confirm/update/toast/tray）；`en.rs` 与 `zh_cn.rs` 各自完整实现 `EN`/`ZH_CN`，漏字段即编译失败，配合 mod.rs 的测试逐字段断言非空，保证零缺键。
+- **两层解析**：`LanguagePref`（system/en/zh-CN，持久化到 `AppSettings.language`，`from_option` 宽松解析各种 BCP-47 变体）+ `Locale`（En/ZhCn，最终 UI 语言）。`System` 偏好按 `abdm_win::appearance::system_locale()` 的 OS 区域解析：zh/zh-CN/zh-SG/zh-Hans* → 简中，其余 → 英文。`get(locale)` 返回 `&'static Strings`。
+- **格式化器（format.rs）**：带参数的本地化消息（如 `fmt_bridge_listening(port)`、`fmt_eta_seconds`、`fmt_update_downloading(pct)` 等），按 locale 分支生成，避免手工拼接。
+- **动态切换**：设置中改语言 → `apply_language_pref` 重解析 locale、刷新 `strings` 引用、更新托盘文案，并持久化。
+- 数字/时间格式化（`format_bytes`、`format_speed`、`format_elapsed_ms`、`format_timestamp_ms`）在 `view_model.rs`，与 locale 无关的部分保持统一（IEC 单位 `12.34 MB`）。
+
+## 7. 与 abdm-bridge 的接线（backend.rs + gui/mod.rs）
+
+**HTTP 集成服务**：GUI 启动时若 `api_enabled`，以 `settings.api_port`（`--port` 可覆盖）构建 `IntegrationSettings`（`api_auth_enabled` 且有 key 时启用 X-Api-Key 鉴权），`IntegrationServer::new(backend, settings).start()` 起服务；实际绑定端口写入 `active_bridge_port`（状态栏胶囊与 `get_integration_port` 都读它），失败置 0 并 toast 报错。设置里改端口/鉴权会 stop+start 重建。
+
+**`AppIntegrationBackend`** 实现 bridge 的 `IntegrationBackend` trait：
+
+- `add_download_ui(AddDownloadsFromIntegration)`：先按 `request_id` 用 `RequestDeduplicator` 去重；`silent_add` 时静默建任务（可选 `silent_start`）并推 `StatusMessage`；否则把每个 item 转成 `AddDownloadPrefill`，向 GUI 推 `OpenAddDialog` + `FocusWindow` 事件。
+- `add_download_headless(NewDownloadTask)`：无 UI 路径，按任务参数建任务（folder/name/queue_id/category_id 覆盖），可选立即启动或启动队列。
+- `list_queues`、`ping`、`focus_window`、`get_integration_port`：直接转发到 manager 或共享状态。
+- 建任务统一走 `create_download_from_prefill`：解析文件名（建议名 → URL 提取 → `download.bin`，Windows 文件名净化）、分类（显式指定或 `auto_categorize` 按扩展名/URL 自动归类）、目录（显式 → 分类路径 → 默认目录），经 `manager.add_download`（重复策略 `AddNumber`，context 标记 `added_by = "browser_bridge"`），同步维护 `item_categories` 映射与分类 `items`，并持久化分类文件。
+
+**线程模型**：bridge 服务运行在 tokio 线程，GUI 在 eframe 线程；跨线程只经 `UiEventQueue`（`Mutex<VecDeque<UiIncomingEvent>>` + repaint 回调）单向投递 `OpenAddDialog / FocusWindow / StatusMessage`，GUI 每帧 `drain()` 消费，避免锁跨 UI。
+
+**Native Messaging 路径**（native_host.rs）：安装时先写 `abdm-rs-native-host.cmd` 包装脚本（内容即调用 `abdm-rs.exe native-messaging run`），manifest 的 `path` 指向该包装；卸载后若无任何 manifest 引用则删除包装。`run` 子命令由浏览器拉起，用 `BridgeClient(port)` + `HttpBackendAdapter` 适配到与 GUI 相同的 `IntegrationBackend`，`run_stdio()` 进入 stdio 帧循环——即浏览器扩展的消息最终也落到同一个 `AppIntegrationBackend`。
+
+## 8. headless 模式（headless.rs）
+
+`abdm-rs download <URL>` 完全脱离 GUI 与 bridge 服务：
+
+1. 解析 `-H` 头（格式非法即报错退出），`--referer` 兜底填 Referer，从 headers 提取 User-Agent；
+2. 输出目录默认用户 Downloads，`--threads/--speed-limit` 写入 `DownloadSettings`（并逐项 set 到任务上）；
+3. 在系统临时目录建一次性状态目录 `abdm-rs-cli-<uuid>`（RAII 守卫 Drop 时删除），`DownloadManager::from_config + boot`，重试基准延迟 250ms；
+4. `probe_url` 探测：URL 含 `.m3u8` 或探测 MIME 为 HLS 类型 → 走 HLS 下载项，否则 HTTP 项；文件名优先级 `-n` > 探测出的文件名 > URL 提取 > `stream.ts`/`download.bin` 兜底，最后 Windows 文件名净化；
+5. `add_download`（重复策略 `AddNumber`，`added_by = "cli"`）→ 打印 URL、保存路径、大小与断点续传支持 → `start` → `wait_for_download` 等终态事件：`JobCompleted` 打印完成与文件大小，`JobError/JobPaused/JobRemoved` 报错退出。
+
+## 9. 视图模型（view_model.rs）
+
+- `RowSummary`：表格行的投影字段（id/名称/链接/目录/大小/百分比/速度/ETA/添加时间/分类/队列/错误信息）。
+- `RowStatusKind`：9 种状态桶（Downloading/Resuming/Preparing/Retrying/Waiting/Paused/Added/Error/Finished），带本地化标签与分组判定（active/finished/paused-or-idle/error）。
+- `SidebarFilter`：All/Downloading/Finished/Paused/Error/Queue(id)/Category(id)。
+- `filter_and_sort_rows`：过滤（含名称/链接/分类名的搜索子串）+ 排序（8 列，id 作稳定次序 tiebreak），GUI 与单测共用。
+- 格式化函数：`format_bytes`（IEC）、`format_speed`、`format_eta_localized`、`format_elapsed_ms`、`format_timestamp_ms`（本地时区 `YYYY-MM-DD HH:MM`）。
+
+## 10. 构建期资源（build.rs 与 resources/）
+
+- `resources/icon.png`：`include_bytes!` 嵌入为 egui 窗口图标（256×256 圆角 PNG，有单测校验）。
+- `resources/app.ico` + `generate_icon.py`：Windows 下 `build.rs` 生成 `.rc`（ICON + VERSIONINFO，含 FileDescription/ProductVersion 等字段）并用 Windows SDK 的 `rc.exe` 编译进 exe，使 Explorer、任务栏与旧式托盘气泡显示应用图标与版本信息；`rc.exe` 缺失时仅告警不中断构建。非 Windows 平台直接跳过。
