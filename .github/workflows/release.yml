@@ -100,13 +100,41 @@ jobs:
           Remove-Item -Recurse -Force 'dist\portable'
           Get-ChildItem dist | Format-Table Name, Length
 
+      - name: Generate signed update manifest
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:UPDATE_SIGNING_KEY) {
+            throw 'Repository secret UPDATE_SIGNING_KEY is required to sign update manifests.'
+          }
+          $prevTag = git describe --tags --abbrev=0 2>$null
+          $range = if ($prevTag) { "$prevTag..HEAD" } else { 'HEAD' }
+          $lines = git log $range --pretty=format:'- %s (%h)'
+          if (-not $lines) { $lines = '- Maintenance release' }
+          $notes = "## Changes`n`n$lines`n"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -Path 'dist\release-notes.md' -Value $notes -Encoding utf8
+          python -m pip install --quiet cryptography
+          python scripts/generate_update_manifest.py `
+            --version '${{ steps.version.outputs.version }}' `
+            --tag '${{ steps.version.outputs.tag }}' `
+            --dist-dir dist `
+            --notes-file 'dist\release-notes.md'
+          if ($LASTEXITCODE -ne 0) { throw "update manifest generation failed with exit code $LASTEXITCODE" }
+          Get-Content dist\update.json -TotalCount 12
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ABDM-rs ${{ steps.version.outputs.tag }}
-          generate_release_notes: true
+          body_path: dist/release-notes.md
           fail_on_unmatched_files: true
           files: |
             dist/abdm-rs-${{ steps.version.outputs.version }}-setup.exe
             dist/abdm-rs-${{ steps.version.outputs.version }}-portable-x64.zip
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+            dist/update.json

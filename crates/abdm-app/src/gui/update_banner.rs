@@ -5,7 +5,7 @@ use egui::RichText;
 use super::widgets::{primary_button, secondary_button};
 use super::{AbdmApp, ToastKind};
 use crate::updater::{self, UpdateState};
-use crate::view_model::format_bytes;
+use crate::view_model::{format_bytes, format_speed};
 
 impl AbdmApp {
     /// Starts a background GitHub Releases check; ignored while one is already running.
@@ -37,6 +37,7 @@ impl AbdmApp {
                         info: info.clone(),
                         downloaded: 0,
                         total: info.asset_size,
+                        speed_bps: 0,
                     };
                     info
                 }
@@ -148,12 +149,18 @@ impl AbdmApp {
                             }
                         }
                         UpdateState::Downloading {
-                            downloaded, total, ..
+                            downloaded,
+                            total,
+                            speed_bps,
+                            ..
                         } => {
                             let pct = progress_percent(*downloaded, *total);
                             let mut label = s.fmt_update_downloading(pct);
                             if total.is_none() {
                                 label.push_str(&format!(" ({})", format_bytes(*downloaded)));
+                            }
+                            if *speed_bps > 0 {
+                                label.push_str(&format!(" · {}", format_speed(*speed_bps)));
                             }
                             ui.label(RichText::new(label).strong().color(p.info));
                         }

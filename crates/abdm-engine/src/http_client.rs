@@ -4,7 +4,7 @@
 //! `HttpResponseInfo.kt`, and `UserAgent.kt`.
 
 use crate::error::{EngineError, EngineResult};
-use crate::proxy_resolver::{ProxyResolver, ResolvedProxy};
+use crate::proxy_resolver::{apply_proxy, ProxyResolver, ResolvedProxy};
 use abdm_core::{
     extract_file_name_from_content_disposition, extract_file_name_from_url, parse_content_range,
     replace_extension, ContentRangeValue, ProxyConfig, ProxyStrategy,
@@ -12,7 +12,7 @@ use abdm_core::{
 use base64::Engine as _;
 use parking_lot::RwLock;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, RANGE, USER_AGENT};
-use reqwest::{Client, Method, Proxy, Response};
+use reqwest::{Client, Method, Response};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -525,7 +525,7 @@ fn build_reqwest_client(
     config: &HttpClientConfig,
     proxy: Option<&ResolvedProxy>,
 ) -> EngineResult<Client> {
-    let mut builder = Client::builder()
+    let builder = Client::builder()
         .connect_timeout(config.connect_timeout)
         .read_timeout(config.read_timeout)
         .redirect(reqwest::redirect::Policy::limited(config.max_redirects))
@@ -535,21 +535,7 @@ fn build_reqwest_client(
         .no_deflate()
         .no_brotli();
 
-    match proxy {
-        None => {
-            builder = builder.no_proxy();
-        }
-        Some(p) => {
-            let mut req_proxy = Proxy::all(&p.url)?;
-            // reqwest forwards these credentials for both HTTP basic proxy auth
-            // and SOCKS5 username/password authentication.
-            if let Some(u) = p.username.as_deref().filter(|u| !u.is_empty()) {
-                req_proxy = req_proxy.basic_auth(u, p.password.as_deref().unwrap_or(""));
-            }
-            builder = builder.proxy(req_proxy);
-        }
-    }
-
+    let builder = apply_proxy(builder, proxy)?;
     Ok(builder.build()?)
 }
 

@@ -42,6 +42,7 @@ mime_guess = "2"
 hex = "0.4"
 sha2 = "0.10"
 regex = "1"
+ed25519-dalek = { version = "2", features = ["std"] }
 
 # Error handling & logging
 thiserror = "2"

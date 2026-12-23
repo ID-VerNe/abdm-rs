@@ -13,14 +13,14 @@ use url::Url;
 use crate::error::{EngineError, EngineResult};
 
 #[derive(Debug, Clone)]
-pub(crate) struct ResolvedProxy {
+pub struct ResolvedProxy {
     pub url: String,
     pub username: Option<String>,
     pub password: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ResolvedProxyRoute {
+pub struct ResolvedProxyRoute {
     pub cache_key: String,
     pub proxy: ResolvedProxy,
 }
@@ -29,12 +29,12 @@ type ProxyResolution = Option<ResolvedProxyRoute>;
 
 /// Caches URL-specific PAC/system lookups until the HTTP config changes.
 #[derive(Default)]
-pub(crate) struct ProxyResolver {
+pub struct ProxyResolver {
     cache: RwLock<HashMap<String, ProxyResolution>>,
 }
 
 impl ProxyResolver {
-    pub(crate) fn validate(strategy: &ProxyStrategy) -> EngineResult<()> {
+    pub fn validate(strategy: &ProxyStrategy) -> EngineResult<()> {
         match strategy {
             ProxyStrategy::Manual(manual) => {
                 Proxy::all(manual.proxy.to_url_string())?;
@@ -52,7 +52,7 @@ impl ProxyResolver {
         Ok(())
     }
 
-    pub(crate) fn resolve(
+    pub fn resolve(
         &self,
         strategy: &ProxyStrategy,
         target_url: &str,
@@ -68,7 +68,7 @@ impl ProxyResolver {
         entry
     }
 
-    pub(crate) fn clear(&self) {
+    pub fn clear(&self) {
         self.cache.write().clear();
     }
 
@@ -112,7 +112,7 @@ fn resolved_proxy_from_url(raw: &str) -> Option<ResolvedProxyRoute> {
     })
 }
 
-pub(crate) fn resolve_proxy_for_url(
+pub fn resolve_proxy_for_url(
     strategy: &ProxyStrategy,
     target_url: &str,
 ) -> Option<ResolvedProxyRoute> {
@@ -168,6 +168,38 @@ pub(crate) fn resolve_proxy_for_url(
             }
         }
     }
+}
+
+/// Applies a resolved proxy route (or explicit direct mode) to a reqwest builder.
+///
+/// `None` calls `.no_proxy()` so direct mode ignores system/env proxy variables.
+/// Manual HTTP and SOCKS routes attach basic credentials when a username is set.
+pub fn apply_proxy(
+    builder: reqwest::ClientBuilder,
+    proxy: Option<&ResolvedProxy>,
+) -> EngineResult<reqwest::ClientBuilder> {
+    match proxy {
+        None => Ok(builder.no_proxy()),
+        Some(p) => {
+            let mut req_proxy = Proxy::all(&p.url)?;
+            // reqwest forwards these credentials for both HTTP basic proxy auth
+            // and SOCKS5 username/password authentication.
+            if let Some(u) = p.username.as_deref().filter(|u| !u.is_empty()) {
+                req_proxy = req_proxy.basic_auth(u, p.password.as_deref().unwrap_or(""));
+            }
+            Ok(builder.proxy(req_proxy))
+        }
+    }
+}
+
+/// Applies proxy settings for a single target URL using a fresh resolution.
+pub fn apply_proxy_for_url(
+    builder: reqwest::ClientBuilder,
+    strategy: &ProxyStrategy,
+    target_url: &str,
+) -> EngineResult<reqwest::ClientBuilder> {
+    let route = resolve_proxy_for_url(strategy, target_url);
+    apply_proxy(builder, route.as_ref().map(|r| &r.proxy))
 }
 
 fn normalize_proxy_url(raw: &str) -> Option<String> {
