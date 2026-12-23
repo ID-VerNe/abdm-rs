@@ -1,6 +1,6 @@
 use egui::{Color32, CornerRadius, Response, RichText, Stroke, Vec2};
 
-use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS};
+use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS, CONTROL_HEIGHT};
 
 #[derive(Clone, Copy)]
 struct ButtonStyle {
@@ -92,7 +92,7 @@ fn disabled_style(p: ThemePalette, strong: bool) -> ButtonStyle {
         strong,
         small: false,
         padding: None,
-        min_size: Vec2::new(0.0, 28.0),
+        min_size: Vec2::new(0.0, CONTROL_HEIGHT),
     }
 }
 
@@ -109,7 +109,7 @@ fn secondary_style(p: ThemePalette, enabled: bool) -> ButtonStyle {
             strong: false,
             small: false,
             padding: None,
-            min_size: Vec2::new(0.0, 28.0),
+            min_size: Vec2::new(0.0, CONTROL_HEIGHT),
         }
     } else {
         ButtonStyle {
@@ -134,7 +134,7 @@ fn danger_outline_style(p: ThemePalette, enabled: bool) -> ButtonStyle {
             strong: false,
             small: false,
             padding: None,
-            min_size: Vec2::new(0.0, 28.0),
+            min_size: Vec2::new(0.0, CONTROL_HEIGHT),
         }
     } else {
         ButtonStyle {
@@ -160,7 +160,7 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool, p: ThemePale
             strong: true,
             small: false,
             padding: None,
-            min_size: Vec2::new(0.0, 28.0),
+            min_size: Vec2::new(0.0, CONTROL_HEIGHT),
         }
     } else {
         disabled_style(p, true)
@@ -202,7 +202,7 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str, p: ThemePalette) -> Response
         strong: true,
         small: false,
         padding: None,
-        min_size: Vec2::new(0.0, 28.0),
+        min_size: Vec2::new(0.0, CONTROL_HEIGHT),
     };
     let resp = styled_button(ui, text, true, style);
     paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
@@ -232,8 +232,8 @@ pub fn tab_button(ui: &mut egui::Ui, label: &str, selected: bool, p: ThemePalett
         radius: CONTROL_CORNER_RADIUS,
         strong: selected,
         small: false,
-        padding: Some(Vec2::new(12.0, 5.0)),
-        min_size: Vec2::new(0.0, 30.0),
+        padding: Some(Vec2::new(12.0, 4.0)),
+        min_size: Vec2::new(0.0, CONTROL_HEIGHT),
         border: Color32::TRANSPARENT,
         hover_border: Color32::TRANSPARENT,
         ..secondary_style(p, true)

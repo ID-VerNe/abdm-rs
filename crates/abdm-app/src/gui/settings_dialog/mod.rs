@@ -162,7 +162,7 @@ impl AbdmApp {
 
         let limit = dialog_screen_limit(ctx);
         let dialog_w = 700.0_f32.min(limit.x);
-        let dialog_h = 600.0_f32.min(limit.y);
+        let dialog_h = 500.0_f32.min(limit.y);
         modal_scrim(ctx, p);
 
         egui::Window::new(s.settings.title)
@@ -250,6 +250,7 @@ impl AbdmApp {
                                 },
                             );
                         });
+                        ui.add_space(4.0);
                     });
 
                 egui::CentralPanel::default()

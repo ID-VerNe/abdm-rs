@@ -8,7 +8,7 @@ use abdm_core::{AppSettings, DownloadId, DownloadJobStatus, PartDownloadStatus, 
 use abdm_engine::{HttpClientConfig, UiPart};
 use egui::{Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS};
+use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS, CONTROL_HEIGHT};
 use crate::view_model::{RowStatusKind, SidebarFilter};
 
 pub use buttons::*;
@@ -227,27 +227,39 @@ pub fn folder_picker_row_labeled(
 }
 
 /// Shared tinted pill status badge used in Browser Integration & Windows settings tabs.
-/// Uses both symbol and text (never color alone).
+/// Uses both symbol and text (never color alone) and matches the standard
+/// control height/radius so it aligns with neighboring buttons.
 pub fn status_badge(
     ui: &mut egui::Ui,
     active: bool,
     active_text: &str,
     inactive_text: &str,
     p: ThemePalette,
-) {
+) -> egui::Response {
     let (dot, txt, fg, bg) = if active {
         ("●", active_text, p.success, p.success_bg)
     } else {
         ("○", inactive_text, p.muted, p.neutral_bg)
     };
-    egui::Frame::NONE
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.32)))
-        .corner_radius(CornerRadius::same(CONTROL_CORNER_RADIUS))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(format!("{dot} {txt}")).small().strong().color(fg));
-        });
+    let text = format!("{dot} {txt}");
+    let font = FontId::proportional(11.5);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text, font, fg));
+    let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
+    let size = Vec2::new(galley.size().x + 18.0, CONTROL_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, radius, bg);
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, fg.linear_multiply(0.32)),
+        egui::StrokeKind::Inside,
+    );
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, fg);
+    response
 }
 
 /// Compact tinted status pill for table rows using semantic badge foreground + background pairs.
@@ -633,6 +645,35 @@ mod tests {
         assert_eq!(h("icon"), 24.0);
         assert_eq!(h("secondary"), 28.0);
         assert_eq!(h("primary"), 28.0);
+    }
+
+    #[test]
+    fn settings_controls_share_standard_height() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Light);
+        let mut heights = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                heights.push((
+                    "badge",
+                    status_badge(ui, true, "Registered", "Not registered", p).rect.height(),
+                ));
+                heights.push(("tab", tab_button(ui, "General", true, p).rect.height()));
+                heights.push(("primary", primary_button(ui, "Save", true, p).rect.height()));
+                heights.push(("secondary", secondary_button(ui, "Cancel", p).rect.height()));
+                heights.push((
+                    "danger_outline",
+                    danger_outline_button(ui, "Unregister", p).rect.height(),
+                ));
+                heights.push(("raw", ui.button("Raw").rect.height()));
+            });
+        });
+        for (name, height) in heights {
+            assert_eq!(
+                height, CONTROL_HEIGHT,
+                "{name} should match standard control height"
+            );
+        }
     }
 
     #[test]

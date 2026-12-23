@@ -8,6 +8,9 @@ use egui::{
 /// Shared corner radius for every in-panel control and surface:
 /// buttons, inputs, pills, chips, tabs, badges, cards, banners, progress bars and sidebar rows.
 pub const CONTROL_CORNER_RADIUS: u8 = 6;
+/// Shared height for standard buttons, tabs and control badges so adjacent
+/// controls line up on the same baseline across dialogs and panels.
+pub const CONTROL_HEIGHT: f32 = 28.0;
 /// Shared corner radius for elevated overlay containers (windows and menus).
 pub const CONTAINER_CORNER_RADIUS: u8 = 8;
 
@@ -454,7 +457,7 @@ pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.window_margin = Margin::same(14);
     style.spacing.menu_margin = Margin::same(6);
-    style.spacing.interact_size = egui::vec2(44.0, 28.0);
+    style.spacing.interact_size = egui::vec2(44.0, CONTROL_HEIGHT);
     style.spacing.indent = 18.0;
 
     style.spacing.scroll = egui::style::ScrollStyle {
@@ -795,7 +798,7 @@ mod tests {
             let style = ctx.style_of(slot);
             assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 6.0), "{slot:?}");
             assert_eq!(style.spacing.item_spacing, egui::vec2(8.0, 6.0), "{slot:?}");
-            assert_eq!(style.spacing.interact_size, egui::vec2(44.0, 28.0), "{slot:?}");
+            assert_eq!(style.spacing.interact_size, egui::vec2(44.0, CONTROL_HEIGHT), "{slot:?}");
             assert_eq!(style.spacing.window_margin, Margin::same(14), "{slot:?}");
             assert_eq!(style.text_styles[&TextStyle::Body].size, 13.5, "{slot:?}");
             assert_eq!(style.text_styles[&TextStyle::Button].size, 13.5, "{slot:?}");
