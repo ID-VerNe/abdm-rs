@@ -1,6 +1,6 @@
 # abdm-rs 文档索引
 
-本目录下的文档均基于源码静态阅读（未在运行环境实测），生成日期：2026-12-23。项目为 5-crate workspace（`abdm-core` / `abdm-win` / `abdm-bridge` / `abdm-engine` / `abdm-app`），各文档对应如下。
+本目录下的文档均基于源码静态阅读（未在运行环境实测），生成日期：2026-12-23，并于同日按最新源码复核更新（主表多选/框选、6-tab 设置页、签名更新器与 WinHTTP PAC 结果解析均已同步）。项目为 5-crate workspace（`abdm-core` / `abdm-win` / `abdm-bridge` / `abdm-engine` / `abdm-app`），各文档对应如下。
 
 | 文档 | 对应 crate | 主题简介 |
 |---|---|---|

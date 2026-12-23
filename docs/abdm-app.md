@@ -1,6 +1,6 @@
 # abdm-app 文档
 
-> 本文档基于源码静态阅读（`crates/abdm-app` 全部 33 个 `.rs` 文件及 `Cargo.toml`、`build.rs`、`resources/`），未在目标环境实测。生成日期：2026-12-23。
+> 本文档基于源码静态阅读（`crates/abdm-app` 全部 53 个 `.rs` 文件及 `Cargo.toml`、`build.rs`、`resources/`），未在目标环境实测。生成日期：2026-12-23（同日按最新源码复核更新）。
 
 ## 1. crate 职责总览
 
@@ -8,7 +8,7 @@
 
 - 解析 CLI，分发到四种运行模式：**GUI**（默认）、**headless 单次下载**、**Native Messaging 主机**、**集成探测**。
 - 组装 `abdm-engine`（DownloadManager）、`abdm-bridge`（浏览器集成 HTTP 服务 + Native Messaging）、`abdm-core`（模型/存储）、`abdm-win`（托盘、任务栏、自启、深链、防休眠等 Windows 能力）与 `eframe`/`egui` GUI。
-- 提供 i18n（英/简中）、主题、自动更新检查（GitHub Releases）等应用级功能。
+- 提供 i18n（英/简中）、主题、自动更新检查（GitHub Releases 签名 feed + API 兜底）等应用级功能。
 
 关键依赖：`abdm-core`、`abdm-win`、`abdm-bridge`、`abdm-engine`、`clap`、`eframe`/`egui`/`egui_extras`、`tokio`、`reqwest`、`rfd`（文件选择）、`chrono`、`parking_lot`、`raw-window-handle`。
 
@@ -23,17 +23,20 @@
 | `backend.rs` | `AppIntegrationBackend`：实现 bridge 的 `IntegrationBackend` trait，直连 DownloadManager/队列/分类与 GUI 事件队列 |
 | `gui/mod.rs` | `AbdmApp`（eframe::App）：应用状态、初始化、每帧渲染与关闭/退出流程 |
 | `gui/state.rs` | 行数据构建、队列调度 tick、键盘快捷键、行操作执行、删除 |
-| `gui/toolbar.rs` / `gui/sidebar.rs` / `gui/download_table.rs` / `gui/status_bar.rs` | 主界面四大区块 |
+| `gui/selection.rs`（+ `tests.rs`） | 主表选择状态机：`SelectionState`（单选、`Ctrl`/`Shift` 点选、跨帧拖拽框选、Shift+方向键扩展、可见行裁剪）与 `PointerSelectionInput` |
+| `gui/toolbar.rs` / `gui/sidebar.rs` / `gui/status_bar.rs` | 主界面工具栏、侧栏、状态栏 |
+| `gui/download_table/`（`mod.rs` / `row.rs` / `tests.rs`） | 主下载表格：`TableBuilder` 列布局、单元格响应、跨帧框选接入、行内动作与回归测试 |
+| `gui/delete_confirm.rs` | 批量删除确认状态 `DeleteConfirmState { targets, also_delete_file }` 与确认弹窗 |
 | `gui/add_download_dialog.rs` | 独立「添加下载」原生窗口 |
 | `gui/progress_dialog.rs` | 独立下载进度/完成/准备中窗口 |
-| `gui/settings_dialog/mod.rs` + `tabs.rs` | 设置对话框（5 个 tab：常规/下载/网络/浏览器/系统，按认知分组排列） |
+| `gui/settings_dialog/`（`mod.rs` / `about.rs` / `transaction.rs` / `validation.rs`，`tabs/{general,download,network,browser,windows}.rs`） | 设置对话框（6 个 tab：常规/下载/网络/浏览器/Windows/关于；固定 tab 栏与 footer + 可滚动内容区） |
 | `gui/queue_dialog.rs` / `gui/category_dialog.rs` | 队列与分类管理 |
 | `gui/tray.rs` | 「关闭到托盘」与托盘命令处理 |
-| `gui/update_banner.rs` | 更新检查/下载/安装重启的 UI 接线 |
+| `gui/update_banner.rs` | 更新检查/下载/安装重启的 UI 接线（包含自动重启空闲检查） |
 | `gui/widgets/mod.rs` + `buttons.rs` | 共享控件、`RowAction` 枚举、HTTP 配置构建 |
 | `i18n/` | 编译期字符串目录（en/zh-CN）、locale/语言偏好、格式化器 |
 | `theme.rs` | 主题偏好与调色板（Dark/Light/Obsidian/DeepOcean + 跟随系统） |
-| `updater.rs` | GitHub Releases 更新检查、安装包下载与静默安装 |
+| `updater.rs` + `updater/`（`feed.rs` / `download.rs` / `engine_job.rs` / `service.rs` / `state.rs` / `types.rs` + `tests.rs` / `p1_tests.rs`） | 签名更新 feed 拉取与校验、GitHub API 兜底、引擎下载复用、调度/节流/持久化状态与静默安装 |
 | `view_model.rs` | `RowSummary`、过滤/排序、字节/时间格式化 |
 | `headless.rs` | CLI headless 单次下载流程 |
 | `native_host.rs` | Native Messaging 主机安装/卸载/运行 |
@@ -123,34 +126,36 @@
 
 ### 主界面区块
 
-- **工具栏（toolbar.rs，顶部 50px）**：应用标题、「添加 URL」（悬停提示 Ctrl+N）、恢复/暂停/删除、移入队列/移出队列、搜索框（Ctrl+F 聚焦）、设置按钮。
+- **工具栏（toolbar.rs，顶部 50px）**：应用标题、「添加 URL」（悬停提示 Ctrl+N）、恢复/暂停/删除（支持当前多选，按钮文案和可用态随选择数量变化）、移入队列/移出队列、搜索框（Ctrl+F 聚焦）、设置按钮。
 - **侧栏（sidebar.rs，左侧 220px，可调 175–320）**：下载分区（全部/下载中/已完成/已暂停/出错，带计数）、队列分区（列表 + 新建/管理队列、启动/停止队列）、分类分区（新建/编辑/删除分类）。选择项映射为 `SidebarFilter`。
-- **下载表格（download_table.rs）**：`egui_extras::TableBuilder`，列为名称/大小/进度/速度/剩余时间/状态/添加时间/分类，表头可排序（`SortColumn` × `SortOrder`），行点击产生 `RowAction`（选中、打开进度窗、恢复/暂停、打开文件、在文件夹中显示、复制链接、重置、请求删除）；底部含删除确认（`DeleteConfirmState`，可选同时删本地文件）。
+- **下载表格（download_table/）**：`egui_extras::TableBuilder`，列为名称/大小/进度/速度/剩余时间/状态/添加时间/分类（带列宽预算常量，默认窗口 1160 宽），表头可排序（`SortColumn` × `SortOrder`）。行点击在单元格响应层完成——行内 `Label` 关闭文本选择（`selectable_labels = false`）避免吞掉点击，表格与横向 `ScrollArea` 关闭 `drag_to_scroll`；鼠标点选只更新选择，不再滚动定位到该行。`selection.rs` 的 `SelectionState` 接入跨帧指针输入（拖拽超过 5 px 启动框选，`other_drag_active` 避开列宽拖拽），支持 `Ctrl`+点击切换单行、`Shift`+点击从锚点选中可见连续区间、`Ctrl+Shift`+点击把该区间追加到现有选择、`Shift+↑/↓` 从锚点扩展、`Ctrl+A` 全选可见行与 `Esc` 清空；普通拖拽框选替换选择，按住 `Ctrl`/`Shift` 拖拽则把命中行并入原有选择，结果限制在当前可见行集合内。行内动作产生 `RowAction`（打开进度窗、恢复/暂停、打开文件、在文件夹中显示、复制链接、重置、请求删除）；底部内联的 `DeleteConfirmState` 可一次确认多个删除目标（`targets: Vec<DeleteTarget>`），并可统一勾选「同时删除本地文件」。
 - **状态栏（status_bar.rs，底部 32px）**：总速度、活动任务数、条目数、Toast 消息区（右侧）；全局限速徽章（点击在 Disabled/Enabled 间切换并立即生效，持久化）；bridge 状态胶囊（位于限速徽章左侧，在线显示监听端口，离线显示「桥接未启动」，点击打开设置的 Browser tab）。
 
 ### 对话框/独立窗口
 
 - **添加下载对话框（add_download_dialog.rs）**：独立原生窗口（默认 600×430），URL 输入 + 探测（probe）结果、文件名、保存文件夹（`rfd` 选择）、分类/队列、线程数、可展开的「高级」区（HTTP 头、下载来源页、限速、重复策略），支持 HLS 标记；可携带来自浏览器桥或 `--add` 的 `AddDownloadPrefill` 预填（多 URL 批量）。提交走 `DownloadManager::add_download`，可选立即开始/加入队列/暂停添加。
 - **进度窗口（progress_dialog.rs）**：每个活动下载可开独立进度窗口（默认 600×460），显示状态、已下载/总大小、速度、ETA/已用时长、断点续传支持、保存路径、错误信息与修复提示、分段（part）进度条；完成后切换为完成视图（500×240），准备中为紧凑窗口（380×140）；多窗口级联定位。
-- **设置对话框（settings_dialog/，模态，默认 700×600）**：5 个 tab，每个 tab 用分组标题按「高频/基础 → 低频/高级 → 危险项」排序——
-  - **常规（General）**：外观与语言（界面语言、外观主题）→ 保存位置（默认保存目录）→ 启动（开机自动启动，仅 Windows；勾选后随保存/应用同步 HKCU Run，取消不会残留注册表项）→ 下载显示（开始下载时打开进度窗口、用平均速度计算剩余时间）→ 软件更新（当前版本 + 检查更新、启动时检查更新、自动下载更新）；
+- **设置对话框（settings_dialog/，模态，默认 700×600）**：6 个 tab（General/Download/Network/Browser/Windows/About），顶部 tab 栏与底部 footer 固定、中间内容区滚动；每个编辑 tab 用分组标题按「高频/基础 → 低频/高级 → 危险项」排序——
+  - **常规（General）**：外观与语言（界面语言、外观主题）→ 保存位置（默认保存目录）→ 启动（开机自动启动，仅 Windows；勾选后随保存/应用同步 HKCU Run，取消不会残留注册表项）→ 下载显示（开始下载时打开进度窗口、用平均速度计算剩余时间）→ 软件更新（当前版本 + 检查更新按钮、启动时检查更新、检查间隔 1–168 小时默认 6、自动下载更新、后台自动下载节流间隔 1–720 小时默认 24、空闲时自动重启并安装默认关闭）；
   - **下载（Download）**：并发与分片（最大同时下载数、单任务默认线程数、动态拆分分片）→ 文件处理（NTFS 稀疏文件、`.incomplete` 后缀）→ 删除（删除任务默认同时删本地文件）；
-  - **网络（Network）**：代理（直连/系统/手动/PAC，手动时展开 HTTP/SOCKS5 主机端口，校验错误就近显示在代理区下方）→ 速度与容错（全局限速、最大重试次数、超时时间）→ 高级（User-Agent、忽略 SSL 证书错误）；
+  - **网络（Network）**：代理（直连/系统/手动/PAC；手动时展开 HTTP/SOCKS5 类型、主机端口、可选认证、以空白分隔的排除 URL 模式；PAC 填 http/https 脚本 URL；系统模式检测到 AutoConfigURL 时给出提示；校验错误就近显示在代理区下方）→ 速度与容错（全局限速、最大重试次数、超时时间）→ 高级（User-Agent、忽略 SSL 证书错误并带警告）；
   - **浏览器（Browser）**：本地 HTTP 桥接（启用 + 监听状态、HTTP 端口，仅监听 `127.0.0.1` 且不做鉴权，附一行说明）→ 原生消息宿主（额外扩展 ID、Chrome/Edge/全部注册、全部注销、结果横幅、manifest 状态查询）；额外扩展 ID 仅被原生宿主注册使用，因此与注册按钮放在同一分组；
-  - **系统（System，原 Windows tab）**：Windows 系统集成——`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）。
-  草稿式编辑（`SettingsDraft`，校验逻辑在 `settings_dialog/validation.rs`），有脏检查与就近显示的表单校验：默认目录（最近已存在祖先必须是目录，对齐 Kotlin `FileUtils.canWriteInThisFolder`）、手动代理（非空/裸主机格式/端口 1..65535，拒绝 `http://` 前缀与裸 IPv6）、全局限速（启用时至少 1 KB/s）；任一错误会禁用保存/应用并在对应控件下方显示。`apply_settings_draft` 分步执行：先纯校验 + `HttpDownloaderClient::validate_config`（含手动代理 URL 预解析），再同步开机自启动、原子保存 `settings.json`/`proxy.json`、更新活客户端；任一步失败会回滚已做副作用并在页脚提示，不再把保存失败误报为成功。开机自启动走同一草稿语义。若新端口无法绑定，已保存的设置保留，但对话框保持打开并提示换端口重试。
+  - **Windows**：Windows 系统集成——`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）；
+  - **关于（About，只读）**：当前版本、GitHub 仓库与 issue 链接、日志目录快捷入口、作者/上游署名与 Apache-2.0 许可；footer 仅保留 `Close`。
+  `SettingsTab` 提交/校验/事务逻辑分在 `settings_dialog/{mod,transaction,validation,about}.rs` 与 `tabs/` 下各 tab 文件。草稿式编辑（`SettingsDraft`，校验逻辑在 `settings_dialog/validation.rs`），有脏检查与就近显示的表单校验：默认目录（最近已存在祖先必须是目录，对齐 Kotlin `FileUtils.canWriteInThisFolder`）、手动代理（非空/裸主机格式/端口 1..65535，拒绝 `http://` 前缀与裸 IPv6）、PAC URL（仅 http/https 且不能嵌入凭据）、全局限速（启用时至少 1 KB/s）；任一错误会禁用保存/应用并在对应控件下方显示。更新检查/节流小时数由控件 `DragValue` 限制在各自范围内。`apply_settings_draft` 分步执行：先纯校验 + `HttpDownloaderClient::validate_config`（进而调用 `ProxyResolver::validate` 并预解析手动代理 URL），再同步开机自启动、原子保存 `settings.json`/`proxy.json`、更新活客户端与代理解析缓存；任一步失败会回滚已做副作用并在页脚提示，不再把保存失败误报为成功。`Apply` 保存但保持窗口打开，`Save` 保存并关闭，`Cancel`/`Esc`/关闭窗口丢弃草稿；开机自启动走同一草稿语义。若新端口无法绑定，已保存的设置保留，但对话框保持打开并提示换端口重试。
 - **队列对话框（queue_dialog.rs）**：队列列表、新建队列、编辑名称/最大并发/队列空时自动停止、定时启停（起止时间 + 星期勾选）；主队列（Main）不可删除。
 - **分类对话框（category_dialog.rs）**：新建/编辑分类：名称、扩展名 CSV、URL 模式 CSV、是否使用独立路径及路径选择。
-- **删除确认**：表格内联模态，含「同时删除本地文件」勾选。
+- **删除确认**：`delete_confirm.rs` 维护 `DeleteConfirmState { targets: Vec<DeleteTarget>, also_delete_file }`；支持单选与多选批量删除，汇总已选数量，默认是否勾选「同时删除本地文件」读取 `delete_local_file_by_default`，但仅对已完成的下载目标显示/生效。
 - **Toast**：Info/Success/Error 三类短时提示（设置已保存、链接已复制、队列启停等）。
 
 ### 系统托盘（tray.rs）
 
 关闭主窗口默认**不退出**：拦截 close 请求 → 最小化窗口 → 移除任务栏按钮 → 首次弹一次气泡提示（本地化文案）；托盘菜单提供「显示主窗口」「退出」；再次从外部启动程序会通过命名唤醒事件触发现有实例恢复主窗口并调用 `focus_window` 唤起前台。仅托盘 Exit 或更新器重启时 `allow_close = true` 放行真正退出。退出时 `perform_shutdown`：丢弃托盘图标、停 bridge、停 monitor、`manager.shutdown()`、释放防休眠；字段析构顺序保证先关闭唤醒事件监听线程、再释放单实例互斥量。
 
-### 快捷键（state.rs）
+### 快捷键与主表选择（state.rs / selection.rs / download_table/）
 
-`Ctrl+N` 打开添加对话框；`Ctrl+F` 聚焦搜索；`Esc` 按优先级关闭删除确认→分类→队列→设置→清空搜索；无对话框聚焦时：`↑/↓` 移动选中行、`Space` 暂停/恢复选中项、`Delete` 弹删除确认。
+- 有对话框或文本输入焦点时：`Ctrl+N` 打开添加对话框；`Ctrl+F` 聚焦搜索；`Esc` 按优先级关闭最上层对话框（删除确认→添加→分类→队列→设置），随后才是清空搜索/清空行选择。
+- 无对话框且不在输入框中时：`↑/↓` 移动单选，`Shift+↑/↓` 从锚点扩展连续选择，`Ctrl+A` 全选当前可见行，`Space` 批量暂停/恢复所有选中项，`Delete` 为所有选中项打开删除确认；`Ctrl`+鼠标点击切换单行，`Shift`+点击选择锚点区间，`Ctrl+Shift`+点击追加区间；按住主键拖拽超过 5 px 画框批量选中与框相交的可见行（按住 `Ctrl`/`Shift` 时追加到原选择，避开表头列宽拖拽手柄）。
 
 ### 队列调度（state.rs `tick_queues`）
 
@@ -160,14 +165,16 @@
 
 `ThemePreference`（system/dark/light/obsidian/deep_ocean，持久化到 `AppSettings.theme`，含旧值兼容解析）→ `AppThemeKind` → `ThemePalette`（各控件颜色 token），`apply_theme` 应用到 egui `Visuals`；统一 6px 控件圆角、8px 容器圆角；另负责 Windows 字体配置。
 
-## 5. 自动更新（updater.rs + gui/update_banner.rs）
+## 5. 自动更新（updater.rs + updater/ + gui/update_banner.rs）
 
 - **版本**：`current_version()` 取编译期 `ABDM_RELEASE_VERSION`（发布流水线注入的时间戳版本，如 `2026.1222.201635`），本地构建回退 `CARGO_PKG_VERSION`。`Version` 为三段 u64，零填充使 `Ord` 与时间顺序一致，兼容时间戳版与传统 `x.y.z`。
-- **检查**：请求 `https://api.github.com/repos/ID-VerNe/abdm-rs/releases/latest`（UA `abdm-rs/<ver>`，API 客户端 10s 连接/30s 总超时），tag 严格新于当前版本才算有更新；资产优先选文件名含 `setup` 的 `.exe`（Inno Setup 安装包），其次任意 `.exe`；资产名经 `sanitize_asset_name` 过滤为单段安全名（阻断路径穿越），非法则回退 `abdm-rs-setup.exe`。
-- **状态机**：`UpdateState = Idle / Checking / UpToDate / Available(info) / Downloading{downloaded,total} / Ready{installer} / Failed(err)`，经 `Arc<Mutex<...>>` 在 UI 与后台任务间共享，每次变更 `request_repaint`。
-- **下载**：写入 `%LOCALAPPDATA%\ABDM-rs\updates\`，先写 `.part` 临时文件，按 ~120ms 节流上报进度；已存在且大小与资产一致则直接复用；长度不符则删除并报失败；完成后重命名为正式文件。
-- **安装**：`launch_installer` 以 Inno Setup 静默参数启动（`/VERYSILENT /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART`，`CREATE_NO_WINDOW`），仅 Windows 支持。
-- **UI 接线**：开机检查受 `check_updates_on_startup` 控制；更新横幅展示各状态；「下载」按钮手动触发下载；「安装并重启」放行窗口关闭并拉起安装器；用户可忽略某版本（`update_dismissed_version`）。
+- **签名 feed 与兜底（feed.rs）**：优先请求 `https://github.com/ID-VerNe/abdm-rs/releases/latest/download/update.json`，用内置 Ed25519 公钥验签并核对清单中的安装包 SHA-256 与签名 `SHA256SUMS` 一致；仅当 manifest 不可用（网络错误/404）才回退 GitHub API，回退路径仍必须下载并验证 `SHA256SUMS` + `SHA256SUMS.sig` 后才信任安装包哈希。签名或校验失败直接中止检查，不会静默回退。版本严格新于当前版本才视为有更新；资产优先选文件名含 `setup` 的 `.exe`（Inno Setup 安装包），其次任意 `.exe`；资产名经 `sanitize_asset_name` 过滤为单段安全名（阻断路径穿越）。
+- **状态机（types.rs / state.rs）**：`UpdateState = Idle / Checking / UpToDate / Available(info) / Downloading{downloaded,total} / Ready{installer} / Failed(err)`，经共享状态在 UI 与后台任务间同步，每次变更 `request_repaint`。`update-state.json`（`%LOCALAPPDATA%\ABDM-rs\`）持久化上次检查/下载时间、忽略版本与失败重试时刻。
+- **引擎下载（download.rs / engine_job.rs）**：复用 `abdm-engine` 的 `HttpDownloadJob`（多连接 Range 分段、动态拆分、引擎重试/退避、持久化分片于 `updates/.engine`，并沿用应用下载设置中的线程数、重试次数、稀疏分配与全局限速）；要求签名清单同时给出下载 URL 与 SHA-256，复用已校验的现有安装包，先写 `<asset>.part`，校验文件大小与 SHA-256 后再重命名到 `%LOCALAPPDATA%\ABDM-rs\updates\`，随后清理引擎 job 元数据。进度上报按约 120ms 节流。
+- **代理一致**：feed 检查与安装包下载复用与下载管理器相同的 `HttpDownloaderClient`（`Direct` 走 `.no_proxy()`），保存/应用代理设置会更新客户端并清空共享 `ProxyResolver` 缓存。
+- **调度、节流与清理（service.rs / state.rs）**：启用「启动时检查更新」时，启动约 8 秒后首次检查，之后按设置的检查间隔（默认 6 小时，范围 1–168）周期检查；后台自动下载受节流间隔限制（默认 24 小时，范围 1–720），手动检查与手动重试绕过节流。下载失败安排 30 分钟后自动重试一次。忽略某版本后在 72 小时内不再提示该版本。启动时及暂存后清理旧 `.part`、过期引擎元数据与不新于当前版本的安装包，但保留刚暂存的新安装包。
+- **UI 接线（update_banner.rs）**：横幅展示大小、下载进度/字节/速度、简短 release notes 与失败时的重试按钮；手动「下载」立即触发下载；「重启并安装」放行窗口关闭并拉起安装器；无安装包资产时回退打开 GitHub Release 页面。设置 → General 提供「自动下载更新」「空闲时自动重启并安装」（默认关）及检查/节流小时数；自动重启仅在一次会话内触发一次，且要求更新已 `Ready`、无活动下载、无任何设置/添加/队列/分类/删除确认对话框打开。
+- **安装（updater.rs）**：`launch_installer` 以 Inno Setup 静默参数启动（`/VERYSILENT /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART`，`CREATE_NO_WINDOW`），仅 Windows 支持。
 
 ## 6. i18n 机制（i18n/）
 
