@@ -85,7 +85,7 @@ pub fn inline_banner(
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).color(fg));
+            ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
         });
 }
 

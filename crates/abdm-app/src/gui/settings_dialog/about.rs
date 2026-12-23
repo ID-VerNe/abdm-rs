@@ -72,7 +72,7 @@ pub(super) fn render_about_tab(
     //    the issue tracker and the exact log folder in one glance.
     ui.add_space(SECTION_GAP);
     section_heading(ui, s.about.section_feedback, p);
-    ui.label(RichText::new(s.about.feedback_hint).color(p.on_surface));
+    ui.add(egui::Label::new(RichText::new(s.about.feedback_hint).color(p.on_surface)).wrap());
     ui.add_space(ITEM_GAP);
     ui.horizontal_wrapped(|ui| {
         if secondary_button(ui, s.about.report_issue, p).clicked() {
@@ -98,25 +98,26 @@ pub(super) fn render_about_tab(
     egui::Grid::new("set_about_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
+        .striped(false)
         .show(ui, |ui| {
-            ui.label(s.about.repository);
+            ui.label(RichText::new(s.about.repository).color(p.muted));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(REPO_URL).small().color(p.on_surface));
+                ui.label(RichText::new(REPO_URL).color(p.on_surface));
                 if secondary_button(ui, s.about.open_repository, p).clicked() {
                     open_repo = true;
                 }
             });
             ui.end_row();
 
-            ui.label(s.about.author);
+            ui.label(RichText::new(s.about.author).color(p.muted));
             ui.label(RichText::new(AUTHOR).color(p.on_surface));
             ui.end_row();
 
-            ui.label(s.about.upstream);
+            ui.label(RichText::new(s.about.upstream).color(p.muted));
             ui.label(RichText::new(UPSTREAM).color(p.on_surface));
             ui.end_row();
 
-            ui.label(s.about.license);
+            ui.label(RichText::new(s.about.license).color(p.muted));
             ui.label(RichText::new(LICENSE).color(p.on_surface));
             ui.end_row();
         });

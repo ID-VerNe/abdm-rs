@@ -8,8 +8,8 @@ use egui::RichText;
 
 use super::{SettingsDraft, DEEPLINK_SCHEME};
 use crate::gui::widgets::{
-    danger_outline_button, folder_picker_row_labeled, form_error_label, inline_banner,
-    secondary_button, section_heading, status_badge,
+    card_frame, danger_outline_button, folder_picker_row_labeled, form_error_label, secondary_button,
+    section_heading, status_badge,
 };
 use crate::i18n::{LanguagePref, Strings};
 use crate::native_host::{
@@ -33,7 +33,7 @@ fn theme_pref_label(pref: ThemePreference, s: &Strings) -> &'static str {
 }
 
 fn hint_label(ui: &mut egui::Ui, text: &str, p: ThemePalette) {
-    ui.label(RichText::new(text).small().color(p.muted));
+    ui.add(egui::Label::new(RichText::new(text).small().color(p.muted)).wrap());
 }
 
 pub(super) fn render_general_tab(
@@ -50,6 +50,7 @@ pub(super) fn render_general_tab(
     egui::Grid::new("set_gen_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
+        .striped(false)
         .show(ui, |ui| {
             ui.label(s.settings.language);
             ui.vertical(|ui| {
@@ -96,7 +97,7 @@ pub(super) fn render_general_tab(
     folder_picker_row_labeled(
         ui,
         &mut draft.settings.default_download_folder,
-        310.0,
+        320.0,
         s.common.browse,
         p,
     );
@@ -163,7 +164,8 @@ pub(super) fn render_general_tab(
     hint_label(ui, s.update.startup_check_hint, p);
     ui.horizontal(|ui| {
         ui.label(s.update.check_interval);
-        ui.add(
+        ui.add_sized(
+            [90.0, 24.0],
             egui::DragValue::new(&mut draft.settings.update_check_interval_hours)
                 .range(
                     abdm_core::settings::UPDATE_CHECK_INTERVAL_HOURS_MIN
@@ -181,7 +183,8 @@ pub(super) fn render_general_tab(
     hint_label(ui, s.update.auto_download_hint, p);
     ui.horizontal(|ui| {
         ui.label(s.update.download_throttle);
-        ui.add(
+        ui.add_sized(
+            [90.0, 24.0],
             egui::DragValue::new(&mut draft.settings.update_download_throttle_hours)
                 .range(
                     abdm_core::settings::UPDATE_DOWNLOAD_THROTTLE_HOURS_MIN
@@ -210,6 +213,7 @@ pub(super) fn render_download_tab(
     egui::Grid::new("set_dl_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
+        .striped(false)
         .show(ui, |ui| {
             ui.label(s.settings.max_concurrent);
             ui.add_sized(
@@ -270,6 +274,7 @@ pub(super) fn render_network_tab(
     egui::Grid::new("set_net_proxy_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
+        .striped(false)
         .show(ui, |ui| {
             ui.label(s.settings.proxy_strategy);
             let mode = &mut draft.proxy.proxy_mode;
@@ -336,7 +341,7 @@ pub(super) fn render_network_tab(
                 if auth_enabled {
                     ui.label(s.settings.proxy_username);
                     let username = cfg.username.get_or_insert_with(String::new);
-                    ui.add(egui::TextEdit::singleline(username).desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(username).desired_width(320.0));
                     ui.end_row();
 
                     ui.label(s.settings.proxy_password);
@@ -344,7 +349,7 @@ pub(super) fn render_network_tab(
                     ui.add(
                         egui::TextEdit::singleline(password)
                             .password(true)
-                            .desired_width(260.0),
+                            .desired_width(320.0),
                     );
                     ui.end_row();
                 }
@@ -352,13 +357,13 @@ pub(super) fn render_network_tab(
                 ui.label(s.settings.proxy_exclude);
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.proxy_exclude_text)
-                        .desired_width(360.0),
+                        .desired_width(320.0),
                 );
                 ui.end_row();
             } else if draft.proxy.proxy_mode == ProxyMode::Pac {
                 ui.label(s.settings.proxy_pac_url);
                 ui.add(
-                    egui::TextEdit::singleline(&mut draft.proxy.pac.uri).desired_width(360.0),
+                    egui::TextEdit::singleline(&mut draft.proxy.pac.uri).desired_width(320.0),
                 );
                 ui.end_row();
             }
@@ -387,6 +392,7 @@ pub(super) fn render_network_tab(
     egui::Grid::new("set_net_speed_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
+        .striped(false)
         .show(ui, |ui| {
             ui.label(s.settings.global_speed_limit);
             ui.horizontal(|ui| {
@@ -434,6 +440,7 @@ pub(super) fn render_network_tab(
     egui::Grid::new("set_net_adv_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
+        .striped(false)
         .show(ui, |ui| {
             ui.label(s.settings.user_agent);
             ui.add(
@@ -448,7 +455,14 @@ pub(super) fn render_network_tab(
         &mut draft.settings.ignore_ssl_certificates,
         s.settings.ignore_ssl,
     );
-    hint_label(ui, s.settings.ignore_ssl_hint, p);
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!("⚠ {}", s.settings.ignore_ssl_hint))
+                .small()
+                .color(p.warning),
+        )
+        .wrap(),
+    );
 }
 
 pub(super) fn render_browser_tab(
@@ -480,6 +494,7 @@ pub(super) fn render_browser_tab(
     egui::Grid::new("set_br_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
+        .striped(false)
         .show(ui, |ui| {
             ui.label(s.settings.browser_http_port);
             ui.add_sized(
@@ -496,14 +511,19 @@ pub(super) fn render_browser_tab(
     section_heading(ui, s.settings.browser_native_heading, p);
     hint_label(ui, s.settings.browser_native_hint, p);
     ui.add_space(ITEM_GAP);
-    ui.horizontal(|ui| {
-        ui.label(s.settings.browser_extra_ext_id);
-        ui.add(
-            egui::TextEdit::singleline(&mut draft.custom_extension_id)
-                .desired_width(280.0)
-                .hint_text(s.settings.browser_extra_ext_id_placeholder),
-        );
-    });
+    egui::Grid::new("set_browser_ext_grid")
+        .num_columns(2)
+        .spacing([12.0, 10.0])
+        .striped(false)
+        .show(ui, |ui| {
+            ui.label(s.settings.browser_extra_ext_id);
+            ui.add(
+                egui::TextEdit::singleline(&mut draft.custom_extension_id)
+                    .desired_width(320.0)
+                    .hint_text(s.settings.browser_extra_ext_id_placeholder),
+            );
+            ui.end_row();
+        });
     ui.add_space(4.0);
 
     ui.horizontal(|ui| {
@@ -527,24 +547,17 @@ pub(super) fn render_browser_tab(
                 draft.manifest_statuses = query_all_manifest_statuses().unwrap_or_default();
             }
         }
-        if danger_outline_button(ui, s.settings.browser_uninstall_all, p).clicked() {
-            draft.feedback = Some(match uninstall_native_messaging(Browser::ALL.to_vec()) {
-                Ok(()) => (true, s.settings.browser_uninstalled_ok.to_string()),
-                Err(e) => (false, s.fmt_native_host_failed(&e.to_string())),
-            });
-            draft.manifest_statuses = query_all_manifest_statuses().unwrap_or_default();
-        }
+        // Keep the destructive bulk action visually separated from the install group.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if danger_outline_button(ui, s.settings.browser_uninstall_all, p).clicked() {
+                draft.feedback = Some(match uninstall_native_messaging(Browser::ALL.to_vec()) {
+                    Ok(()) => (true, s.settings.browser_uninstalled_ok.to_string()),
+                    Err(e) => (false, s.fmt_native_host_failed(&e.to_string())),
+                });
+                draft.manifest_statuses = query_all_manifest_statuses().unwrap_or_default();
+            }
+        });
     });
-
-    if let Some((ok, msg)) = &draft.feedback {
-        ui.add_space(6.0);
-        let (fg, bg) = if *ok {
-            (p.success, p.success_bg)
-        } else {
-            (p.error, p.error_bg)
-        };
-        inline_banner(ui, msg, fg, bg, fg.linear_multiply(0.45));
-    }
 
     ui.add_space(6.0);
     for st in &draft.manifest_statuses {
@@ -569,38 +582,59 @@ pub(super) fn render_windows_tab(
 ) {
     section_heading(ui, s.settings.windows_heading, p);
 
-    ui.horizontal(|ui| {
-        ui.label(s.settings.windows_deeplink);
-        status_badge(
-            ui,
-            draft.deeplink_registered,
-            s.settings.windows_deeplink_registered,
-            s.settings.windows_deeplink_unregistered,
-            p,
-        );
-        if draft.deeplink_registered {
-            if danger_outline_button(ui, s.common.unregister, p).clicked() {
-                draft.feedback = Some(match abdm_win::deeplink::unregister(DEEPLINK_SCHEME) {
-                    Ok(_) => {
-                        draft.deeplink_registered = false;
-                        (true, s.settings.windows_deeplink_removed.to_string())
+    let registered = draft.deeplink_registered;
+    let mut action_clicked = false;
+    card_frame(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(s.settings.windows_deeplink)
+                        .strong()
+                        .color(p.on_surface),
+                );
+                ui.add_space(2.0);
+                hint_label(ui, s.settings.windows_deeplink_hint, p);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if registered {
+                    if danger_outline_button(ui, s.common.unregister, p).clicked() {
+                        action_clicked = true;
+                    }
+                } else if secondary_button(ui, s.common.register, p).clicked() {
+                    action_clicked = true;
+                }
+                ui.add_space(4.0);
+                status_badge(
+                    ui,
+                    registered,
+                    s.settings.windows_deeplink_registered,
+                    s.settings.windows_deeplink_unregistered,
+                    p,
+                );
+            });
+        });
+    });
+
+    if action_clicked {
+        if registered {
+            draft.feedback = Some(match abdm_win::deeplink::unregister(DEEPLINK_SCHEME) {
+                Ok(_) => {
+                    draft.deeplink_registered = false;
+                    (true, s.settings.windows_deeplink_removed.to_string())
+                }
+                Err(e) => (false, e.to_string()),
+            });
+        } else if let Ok(exe) = std::env::current_exe() {
+            draft.feedback = Some(
+                match abdm_win::deeplink::register(DEEPLINK_SCHEME, s.common.app_title, &exe) {
+                    Ok(()) => {
+                        draft.deeplink_registered = true;
+                        (true, s.settings.windows_deeplink_installed.to_string())
                     }
                     Err(e) => (false, e.to_string()),
-                });
-            }
-        } else if secondary_button(ui, s.common.register, p).clicked() {
-            if let Ok(exe) = std::env::current_exe() {
-                draft.feedback = Some(
-                    match abdm_win::deeplink::register(DEEPLINK_SCHEME, s.common.app_title, &exe) {
-                        Ok(()) => {
-                            draft.deeplink_registered = true;
-                            (true, s.settings.windows_deeplink_installed.to_string())
-                        }
-                        Err(e) => (false, e.to_string()),
-                    },
-                );
-            }
+                },
+            );
         }
-    });
-    hint_label(ui, s.settings.windows_deeplink_hint, p);
+    }
 }

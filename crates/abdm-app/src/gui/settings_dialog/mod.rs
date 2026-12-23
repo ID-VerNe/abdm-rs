@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use abdm_bridge::native_messaging::manifest::ManifestStatus;
 use abdm_core::{AppSettings, AppSettingsStorage, ProxyData, ProxyRules, ProxyStorage};
-use egui::{RichText, Vec2};
+use egui::Vec2;
 use transaction::{ApplyBackend, ApplyFailure, ApplyStage};
 
 use super::widgets::{
@@ -168,109 +168,149 @@ impl AbdmApp {
         egui::Window::new(s.settings.title)
             .open(&mut keep_open)
             .collapsible(false)
-            .resizable(true)
+            .resizable(false)
             .default_width(dialog_w)
             .default_height(dialog_h)
-            .max_width(limit.x)
-            .max_height(limit.y)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let tabs = [
-                        (SettingsTab::General, s.settings.tab_general),
-                        (SettingsTab::Download, s.settings.tab_download),
-                        (SettingsTab::Network, s.settings.tab_network),
-                        (SettingsTab::Browser, s.settings.tab_browser),
-                        (SettingsTab::Windows, s.settings.tab_windows),
-                        (SettingsTab::About, s.settings.tab_about),
-                    ];
-                    for (tab, label) in tabs {
-                        if tab_button(ui, label, draft.tab == tab, p).clicked() {
-                            draft.tab = tab;
+                // Top and bottom panels keep the tab bar and actions anchored while
+                // the central scroll viewport fills the remaining space, so switching
+                // tabs or showing feedback never resizes/jumps the dialog.
+                egui::TopBottomPanel::top("settings_tabs_panel")
+                    .frame(egui::Frame::NONE)
+                    .show_inside(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let tabs = [
+                                (SettingsTab::General, s.settings.tab_general),
+                                (SettingsTab::Download, s.settings.tab_download),
+                                (SettingsTab::Network, s.settings.tab_network),
+                                (SettingsTab::Browser, s.settings.tab_browser),
+                                (SettingsTab::Windows, s.settings.tab_windows),
+                                (SettingsTab::About, s.settings.tab_about),
+                            ];
+                            for (tab, label) in tabs {
+                                if tab_button(ui, label, draft.tab == tab, p).clicked()
+                                    && draft.tab != tab
+                                {
+                                    draft.tab = tab;
+                                    draft.feedback = None;
+                                }
+                            }
+                        });
+                        ui.separator();
+                    });
+
+                egui::TopBottomPanel::bottom("settings_footer_panel")
+                    .frame(egui::Frame::NONE)
+                    .show_inside(ui, |ui| {
+                        if let Some((ok, msg)) = &draft.feedback {
+                            let (fg, bg) = if *ok {
+                                (p.success, p.success_bg)
+                            } else {
+                                (p.error, p.error_bg)
+                            };
+                            let text = if *ok {
+                                msg.clone()
+                            } else {
+                                format!("⚠ {msg}")
+                            };
+                            ui.add_space(6.0);
+                            inline_banner(ui, &text, fg, bg, fg.linear_multiply(0.45));
                         }
-                    }
-                });
-                ui.separator();
-
-                if dirty {
-                    inline_banner(
-                        ui,
-                        s.settings.unsaved_banner,
-                        p.warning,
-                        p.warning_bg,
-                        p.warning.linear_multiply(0.45),
-                    );
-                    ui.add_space(4.0);
-                }
-
-                let scroll_max_h = (dialog_h - 140.0).max(140.0);
-                egui::ScrollArea::vertical()
-                    .max_height(scroll_max_h)
-                    .show(ui, |ui| match draft.tab {
-                        SettingsTab::General => tabs::render_general_tab(
-                            ui,
-                            &mut draft,
-                            validation.folder_error,
-                            &update_status,
-                            update_busy,
-                            s,
-                            p,
-                        ),
-                        SettingsTab::Download => tabs::render_download_tab(ui, &mut draft, s, p),
-                        SettingsTab::Network => {
-                            tabs::render_network_tab(
-                                ui,
-                                &mut draft,
-                                &validation.proxy_errors,
-                                validation.speed_error,
-                                s,
-                                p,
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if draft.tab == SettingsTab::About {
+                                        if primary_button(ui, s.about.close, true, p).clicked() {
+                                            about_close_clicked = true;
+                                        }
+                                    } else {
+                                        if primary_button(ui, s.settings.save, form_valid, p)
+                                            .clicked()
+                                        {
+                                            save_clicked = true;
+                                        }
+                                        if secondary_button_enabled(
+                                            ui,
+                                            s.settings.apply,
+                                            form_valid,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            apply_clicked = true;
+                                        }
+                                        if secondary_button(ui, s.settings.cancel, p).clicked() {
+                                            cancel_clicked = true;
+                                        }
+                                    }
+                                },
                             );
-                        }
-                        SettingsTab::Browser => {
-                            tabs::render_browser_tab(ui, &mut draft, live_port, s, p);
-                        }
-                        SettingsTab::Windows => tabs::render_windows_tab(ui, &mut draft, s, p),
-                        SettingsTab::About => about::render_about_tab(
-                            ui,
-                            &mut draft,
-                            &about_icon,
-                            &logs_dir,
-                            s,
-                            p,
-                        ),
+                        });
                     });
 
-                ui.add_space(8.0);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if let Some((ok, msg)) = &draft.feedback {
-                        ui.label(RichText::new(msg).small().color(if *ok {
-                            p.success
-                        } else {
-                            p.error
-                        }));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if draft.tab == SettingsTab::About {
-                            if primary_button(ui, s.about.close, true, p).clicked() {
-                                about_close_clicked = true;
-                            }
-                        } else {
-                            if primary_button(ui, s.settings.save, form_valid, p).clicked() {
-                                save_clicked = true;
-                            }
-                            if secondary_button_enabled(ui, s.settings.apply, form_valid, p)
-                                .clicked()
-                            {
-                                apply_clicked = true;
-                            }
-                            if secondary_button(ui, s.settings.cancel, p).clicked() {
-                                cancel_clicked = true;
-                            }
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show_inside(ui, |ui| {
+                        if dirty {
+                            inline_banner(
+                                ui,
+                                s.settings.unsaved_banner,
+                                p.warning,
+                                p.warning_bg,
+                                p.warning.linear_multiply(0.45),
+                            );
+                            ui.add_space(4.0);
                         }
+
+                        egui::ScrollArea::vertical()
+                            .id_salt(("settings_tab_scroll", draft.tab as u8))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                match draft.tab {
+                                    SettingsTab::General => tabs::render_general_tab(
+                                        ui,
+                                        &mut draft,
+                                        validation.folder_error,
+                                        &update_status,
+                                        update_busy,
+                                        s,
+                                        p,
+                                    ),
+                                    SettingsTab::Download => {
+                                        tabs::render_download_tab(ui, &mut draft, s, p);
+                                    }
+                                    SettingsTab::Network => {
+                                        tabs::render_network_tab(
+                                            ui,
+                                            &mut draft,
+                                            &validation.proxy_errors,
+                                            validation.speed_error,
+                                            s,
+                                            p,
+                                        );
+                                    }
+                                    SettingsTab::Browser => {
+                                        tabs::render_browser_tab(ui, &mut draft, live_port, s, p);
+                                    }
+                                    SettingsTab::Windows => {
+                                        tabs::render_windows_tab(ui, &mut draft, s, p);
+                                    }
+                                    SettingsTab::About => about::render_about_tab(
+                                        ui,
+                                        &mut draft,
+                                        &about_icon,
+                                        &logs_dir,
+                                        s,
+                                        p,
+                                    ),
+                                }
+                                ui.add_space(8.0);
+                            });
                     });
-                });
             });
 
         let check_requested = draft.check_update_requested;
