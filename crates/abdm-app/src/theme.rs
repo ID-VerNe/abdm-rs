@@ -164,39 +164,45 @@ impl ThemePalette {
         match kind {
             AppThemeKind::Dark => Self {
                 is_light: false,
-                primary: Color32::from_rgb(0x22, 0x74, 0xA8),
-                primary_hover: Color32::from_rgb(0x1B, 0x62, 0x8F),
-                primary_variant: Color32::from_rgb(0x78, 0xC2, 0xF8),
-                on_primary: Color32::WHITE,
-                background: Color32::from_rgb(0x16, 0x18, 0x1D),
-                on_background: Color32::from_rgb(0xE6, 0xE9, 0xEF),
-                panel_alt: Color32::from_rgb(0x1C, 0x1F, 0x26),
-                surface: Color32::from_rgb(0x23, 0x27, 0x30),
-                on_surface: Color32::from_rgb(0xF0, 0xF2, 0xF6),
-                surface_elevated: Color32::from_rgb(0x2A, 0x2F, 0x3A),
-                hover_bg: Color32::from_rgb(0x31, 0x37, 0x45),
-                selected_bg: Color32::from_rgb(0x1F, 0x36, 0x4A),
-                divider: Color32::from_rgb(0x2D, 0x32, 0x3E),
-                border: Color32::from_rgb(0x3E, 0x45, 0x56),
-                control_border: Color32::from_rgb(0x7A, 0x82, 0x96),
-                focus_ring: Color32::from_rgb(0x78, 0xC2, 0xF8),
+                // Brand primary for dark surfaces: the brand hue (#14517a, 204 deg)
+                // lifted to #4a9bd0 with deep ink (#0b1a24) on top: 5.80:1 text
+                // contrast, 5.41:1 against the #1f1f1f canvas and 4.52:1 against
+                // elevated surfaces (all >= 3:1 non-text, >= 4.5:1 text).
+                primary: Color32::from_rgb(0x4A, 0x9B, 0xD0),
+                primary_hover: Color32::from_rgb(0x6B, 0xB6, 0xE3),
+                primary_variant: Color32::from_rgb(0x7C, 0xC4, 0xF0),
+                on_primary: Color32::from_rgb(0x0B, 0x1A, 0x24),
+                background: Color32::from_rgb(0x1F, 0x1F, 0x1F),
+                on_background: Color32::from_rgb(0xEC, 0xEC, 0xEC),
+                panel_alt: Color32::from_rgb(0x19, 0x19, 0x19),
+                surface: Color32::from_rgb(0x26, 0x26, 0x26),
+                on_surface: Color32::from_rgb(0xF2, 0xF2, 0xF2),
+                surface_elevated: Color32::from_rgb(0x2D, 0x2D, 0x2D),
+                hover_bg: Color32::from_rgb(0x36, 0x36, 0x36),
+                selected_bg: Color32::from_rgb(0x1E, 0x3F, 0x5A),
+                divider: Color32::from_rgb(0x34, 0x34, 0x34),
+                border: Color32::from_rgb(0x46, 0x46, 0x46),
+                control_border: Color32::from_rgb(0x90, 0x90, 0x90),
+                focus_ring: Color32::from_rgb(0x7C, 0xC4, 0xF0),
                 error: Color32::from_rgb(0xFC, 0xA5, 0xA5),
                 on_error: Color32::WHITE,
                 success: Color32::from_rgb(0x6E, 0xE7, 0xA0),
                 warning: Color32::from_rgb(0xFC, 0xD3, 0x6A),
                 info: Color32::from_rgb(0x7D, 0xD3, 0xFC),
-                muted: Color32::from_rgb(0xA3, 0xAD, 0xBE),
+                muted: Color32::from_rgb(0xA8, 0xA8, 0xA8),
                 success_bg: Color32::from_rgb(0x15, 0x33, 0x24),
                 warning_bg: Color32::from_rgb(0x36, 0x2A, 0x12),
                 error_bg: Color32::from_rgb(0x3B, 0x1A, 0x1D),
                 info_bg: Color32::from_rgb(0x15, 0x2E, 0x42),
-                neutral_bg: Color32::from_rgb(0x2B, 0x30, 0x3B),
+                neutral_bg: Color32::from_rgb(0x30, 0x30, 0x30),
             },
             AppThemeKind::Light => Self {
                 is_light: true,
-                primary: Color32::from_rgb(0x1D, 0x6F, 0xA5),
-                primary_hover: Color32::from_rgb(0x17, 0x5A, 0x87),
-                primary_variant: Color32::from_rgb(0x16, 0x5A, 0x88),
+                // Brand primary #14517a with white text: 8.44:1 contrast (WCAG AAA);
+                // hover #0f415f keeps white text at 10.82:1.
+                primary: Color32::from_rgb(0x14, 0x51, 0x7A),
+                primary_hover: Color32::from_rgb(0x0F, 0x41, 0x5F),
+                primary_variant: Color32::from_rgb(0x14, 0x51, 0x7A),
                 on_primary: Color32::WHITE,
                 background: Color32::WHITE,
                 on_background: Color32::from_rgb(0x18, 0x20, 0x2C),
@@ -205,11 +211,11 @@ impl ThemePalette {
                 on_surface: Color32::from_rgb(0x18, 0x20, 0x2C),
                 surface_elevated: Color32::WHITE,
                 hover_bg: Color32::from_rgb(0xE1, 0xE7, 0xEE),
-                selected_bg: Color32::from_rgb(0xDC, 0xEB, 0xFB),
+                selected_bg: Color32::from_rgb(0xD7, 0xE5, 0xF0),
                 divider: Color32::from_rgb(0xE2, 0xE8, 0xF0),
                 border: Color32::from_rgb(0xC6, 0xCF, 0xDC),
                 control_border: Color32::from_rgb(0x76, 0x82, 0x91),
-                focus_ring: Color32::from_rgb(0x1D, 0x6F, 0xA5),
+                focus_ring: Color32::from_rgb(0x14, 0x51, 0x7A),
                 error: Color32::from_rgb(0xB9, 0x1C, 0x1C),
                 on_error: Color32::WHITE,
                 success: Color32::from_rgb(0x16, 0x65, 0x34),
@@ -737,6 +743,37 @@ mod tests {
             assert_eq!(style.text_styles[&TextStyle::Body].size, 13.5);
             assert_eq!(style.text_styles[&TextStyle::Small].size, 11.5);
             assert_eq!(style.text_styles[&TextStyle::Monospace].size, 12.5);
+        }
+    }
+
+    #[test]
+    fn brand_primary_matches_icon_and_meets_contrast_targets() {
+        let light = ThemePalette::for_kind(AppThemeKind::Light);
+        let brand = Color32::from_rgb(0x14, 0x51, 0x7A);
+        assert_eq!(light.primary, brand, "light primary uses the brand color");
+        assert_eq!(light.primary_variant, brand);
+        assert!(contrast_ratio(light.on_primary, light.primary) >= 7.0);
+        assert!(contrast_ratio(light.on_primary, light.primary_hover) >= 7.0);
+
+        let dark = ThemePalette::for_kind(AppThemeKind::Dark);
+        assert_eq!(
+            dark.background,
+            Color32::from_rgb(0x1F, 0x1F, 0x1F),
+            "dark canvas uses #1f1f1f"
+        );
+        assert!(contrast_ratio(dark.on_primary, dark.primary) >= WCAG_AA_TEXT);
+        assert!(contrast_ratio(dark.on_primary, dark.primary_hover) >= WCAG_AA_TEXT);
+        for (name, surface) in [
+            ("background", dark.background),
+            ("surface", dark.surface),
+            ("surface_elevated", dark.surface_elevated),
+            ("hover_bg", dark.hover_bg),
+        ] {
+            let ratio = contrast_ratio(dark.primary, surface);
+            assert!(
+                ratio >= 3.0,
+                "dark primary/{name} below WCAG 1.4.11 non-text contrast: {ratio:.2}:1"
+            );
         }
     }
 

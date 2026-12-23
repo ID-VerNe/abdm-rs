@@ -4,9 +4,10 @@ Run from the repository root with Pillow installed:
 
     python crates/abdm-app/resources/generate_icon.py
 
-The artwork is a rounded blue tile with a white download arrow dropping into a
-tray. It is drawn once at 1024 px and downsampled with Lanczos to every size
-embedded in the .ico container (16-256 px).
+The artwork is a rounded deep-blue (#14517a) tile with a white download arrow
+dropping into a tray. The tile color matches the light-mode primary button.
+It is drawn once at 1024 px and downsampled with Lanczos to every size embedded
+in the .ico container (16-256 px).
 """
 
 from pathlib import Path
@@ -16,33 +17,12 @@ from PIL import Image, ImageChops, ImageDraw
 OUT_DIR = Path(__file__).resolve().parent
 MASTER = 1024
 
-# Palette sampled along the diagonal gradient (top-left -> bottom-right).
-STOPS = [
-    (0.0, (104, 176, 255)),
-    (0.5, (59, 130, 246)),
-    (1.0, (29, 78, 216)),
-]
+# Brand background color; matches the light-mode primary button (#14517a).
+BRAND_BLUE = (0x14, 0x51, 0x7A)
 
 
-def lerp_color(t: float) -> tuple[int, int, int]:
-    t = max(0.0, min(1.0, t))
-    for i in range(len(STOPS) - 1):
-        t0, c0 = STOPS[i]
-        t1, c1 = STOPS[i + 1]
-        if t <= t1 or i == len(STOPS) - 2:
-            k = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
-            return tuple(round(a + (b - a) * k) for a, b in zip(c0, c1))
-    return STOPS[-1][1]
-
-
-def gradient_tile() -> Image.Image:
-    n = 128
-    small = Image.new("RGB", (n, n))
-    px = small.load()
-    for y in range(n):
-        for x in range(n):
-            px[x, y] = lerp_color((x + y) / (2 * (n - 1)))
-    return small.resize((MASTER, MASTER), Image.Resampling.BICUBIC)
+def brand_tile() -> Image.Image:
+    return Image.new("RGB", (MASTER, MASTER), BRAND_BLUE)
 
 
 def draw_master() -> Image.Image:
@@ -55,7 +35,7 @@ def draw_master() -> Image.Image:
     )
 
     canvas = Image.new("RGBA", (MASTER, MASTER), (0, 0, 0, 0))
-    canvas.paste(gradient_tile(), (0, 0), mask)
+    canvas.paste(brand_tile(), (0, 0), mask)
 
     glyph = Image.new("L", (MASTER, MASTER), 0)
     g = ImageDraw.Draw(glyph)
