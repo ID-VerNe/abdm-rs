@@ -114,7 +114,7 @@
 `AbdmApp::new` 依次完成：
 
 1. Windows 字体配置、启动唤醒事件监听回调；
-2. 存储：`StoragePaths`（`--data-dir` 覆盖），加载 `FileAppSettingsStorage`/`FileCategoryStorage`/`FileProxyStorage`（均基于 `TransactionalFileSaver` 原子写）；分类不存在时落盘 `default_categories`；加载设置后调用 `autostart::reconcile(settings.auto_start_on_boot)` 对齐 HKCU `Run` 项（默认 `auto_start_on_boot=true`，修复便携版移动后的路径、清除旧构建遗留项）；
+2. 存储：`StoragePaths`（`--data-dir` 覆盖），加载 `FileAppSettingsStorage`/`FileCategoryStorage`/`FileProxyStorage`（均基于 `TransactionalFileSaver` 原子写；缺失 `proxy.json` 或加载失败时回退 `ProxyData::install_default()`，即全新安装默认 `UseSystem`，已保存的代理模式原样保留）；分类不存在时落盘 `default_categories`；加载设置后调用 `autostart::reconcile(settings.auto_start_on_boot)` 对齐 HKCU `Run` 项（默认 `auto_start_on_boot=true`，修复便携版移动后的路径、清除旧构建遗留项）；
 3. `init_engine`：由 `AppSettings`/`ProxyData` 构建 `HttpClientConfig` 与 `DownloadSettings`，创建并 `boot` `DownloadManager`，启动 `DownloadMonitor`（350ms 刷新周期）；
 4. 构建 `UiEventQueue`（repaint 回调接到 egui ctx）、队列启动通道 `mpsc`、`active_bridge_port: AtomicU16`、`AppIntegrationBackend`（注入分类映射、分类存储、队列启动发送端）；
 5. 主题/语言解析（见 §6）；
@@ -138,7 +138,7 @@
 - **设置对话框（settings_dialog/，模态，默认 700×500）**：6 个 tab（General/Download/Network/Browser/Windows/About），顶部 tab 栏与底部 footer 固定、中间内容区滚动；tab、footer 按钮与状态徽章统一使用 28px 控件高度和 6px 圆角；每个编辑 tab 用分组标题按「高频/基础 → 低频/高级 → 危险项」排序——
   - **常规（General）**：外观与语言（界面语言、外观主题）→ 保存位置（默认保存目录）→ 启动（开机自动启动，仅 Windows；勾选后随保存/应用同步 HKCU Run，取消不会残留注册表项）→ 下载显示（开始下载时打开进度窗口、用平均速度计算剩余时间）→ 软件更新（当前版本 + 检查更新按钮、启动时检查更新、检查间隔 1–168 小时默认 6、自动下载更新、后台自动下载节流间隔 1–720 小时默认 24、空闲时自动重启并安装默认关闭）；
   - **下载（Download）**：并发与分片（最大同时下载数、单任务默认线程数、动态拆分分片）→ 文件处理（NTFS 稀疏文件、`.incomplete` 后缀）→ 删除（删除任务默认同时删本地文件）；
-  - **网络（Network）**：代理（直连/系统/手动/PAC；手动时展开 HTTP/SOCKS5 类型、主机端口、可选认证、以空白分隔的排除 URL 模式；PAC 填 http/https 脚本 URL；系统模式检测到 AutoConfigURL 时给出提示；校验错误就近显示在代理区下方）→ 速度与容错（全局限速、最大重试次数、超时时间）→ 高级（User-Agent、忽略 SSL 证书错误并带警告）；
+  - **网络（Network）**：代理（直连/系统/手动/PAC，全新安装默认「使用 Windows 系统代理」；手动时展开 HTTP/SOCKS5 类型、主机端口、可选认证、以空白分隔的排除 URL 模式；PAC 填 http/https 脚本 URL；系统模式检测到 AutoConfigURL 时给出提示；校验错误就近显示在代理区下方）→ 速度与容错（全局限速、最大重试次数、超时时间）→ 高级（User-Agent、忽略 SSL 证书错误并带警告）；
   - **浏览器（Browser）**：本地 HTTP 桥接（启用 + 监听状态、HTTP 端口，仅监听 `127.0.0.1` 且不做鉴权，附一行说明）→ 原生消息宿主（额外扩展 ID、Chrome/Edge/全部注册、全部注销、结果横幅、manifest 状态查询）；额外扩展 ID 仅被原生宿主注册使用，因此与注册按钮放在同一分组；
   - **Windows**：Windows 系统集成——`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）；
   - **关于（About，只读）**：当前版本、GitHub 仓库与 issue 链接、日志目录快捷入口、作者/上游署名与 Apache-2.0 许可；footer 仅保留 `Close`。
@@ -171,7 +171,7 @@
 - **签名 feed 与兜底（feed.rs）**：优先请求 `https://github.com/ID-VerNe/abdm-rs/releases/latest/download/update.json`，用内置 Ed25519 公钥验签并核对清单中的安装包 SHA-256 与签名 `SHA256SUMS` 一致；仅当 manifest 不可用（网络错误/404）才回退 GitHub API，回退路径仍必须下载并验证 `SHA256SUMS` + `SHA256SUMS.sig` 后才信任安装包哈希。签名或校验失败直接中止检查，不会静默回退。版本严格新于当前版本才视为有更新；资产优先选文件名含 `setup` 的 `.exe`（Inno Setup 安装包），其次任意 `.exe`；资产名经 `sanitize_asset_name` 过滤为单段安全名（阻断路径穿越）。
 - **状态机（types.rs / state.rs）**：`UpdateState = Idle / Checking / UpToDate / Available(info) / Downloading{downloaded,total} / Ready{installer} / Failed(err)`，经共享状态在 UI 与后台任务间同步，每次变更 `request_repaint`。`update-state.json`（`%LOCALAPPDATA%\ABDM-rs\`）持久化上次检查/下载时间、忽略版本与失败重试时刻。
 - **引擎下载（download.rs / engine_job.rs）**：复用 `abdm-engine` 的 `HttpDownloadJob`（多连接 Range 分段、动态拆分、引擎重试/退避、持久化分片于 `updates/.engine`，并沿用应用下载设置中的线程数、重试次数、稀疏分配与全局限速）；要求签名清单同时给出下载 URL 与 SHA-256，复用已校验的现有安装包，先写 `<asset>.part`，校验文件大小与 SHA-256 后再重命名到 `%LOCALAPPDATA%\ABDM-rs\updates\`，随后清理引擎 job 元数据。进度上报按约 120ms 节流。
-- **代理一致**：feed 检查与安装包下载复用与下载管理器相同的 `HttpDownloaderClient`（`Direct` 走 `.no_proxy()`），保存/应用代理设置会更新客户端并清空共享 `ProxyResolver` 缓存。
+- **代理一致**：feed 检查与安装包下载复用与下载管理器相同的 `HttpDownloaderClient`（`Direct` 走 `.no_proxy()`）；`UseSystem` 每次新解析动态读取当前 Windows 系统代理（不缓存系统代理结果），保存/应用代理设置会更新客户端并清空共享 `ProxyResolver` 的 PAC 结果缓存。
 - **调度、节流与清理（service.rs / state.rs）**：启用「启动时检查更新」时，启动约 8 秒后首次检查，之后按设置的检查间隔（默认 6 小时，范围 1–168）周期检查；后台自动下载受节流间隔限制（默认 24 小时，范围 1–720），手动检查与手动重试绕过节流。下载失败安排 30 分钟后自动重试一次。忽略某版本后在 72 小时内不再提示该版本。启动时及暂存后清理旧 `.part`、过期引擎元数据与不新于当前版本的安装包，但保留刚暂存的新安装包。
 - **UI 接线（update_banner.rs）**：横幅展示大小、下载进度/字节/速度、简短 release notes 与失败时的重试按钮；手动「下载」立即触发下载；「重启并安装」放行窗口关闭并拉起安装器；无安装包资产时回退打开 GitHub Release 页面。设置 → General 提供「自动下载更新」「空闲时自动重启并安装」（默认关）及检查/节流小时数；自动重启仅在一次会话内触发一次，且要求更新已 `Ready`、无活动下载、无任何设置/添加/队列/分类/删除确认对话框打开。
 - **安装（updater.rs）**：`launch_installer` 以 Inno Setup 静默参数启动（`/VERYSILENT /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART`，`CREATE_NO_WINDOW`），仅 Windows 支持。

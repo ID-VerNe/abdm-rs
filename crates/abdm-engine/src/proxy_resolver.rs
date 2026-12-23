@@ -27,7 +27,10 @@ pub struct ResolvedProxyRoute {
 
 type ProxyResolution = Option<ResolvedProxyRoute>;
 
-/// Caches URL-specific PAC/system lookups until the HTTP config changes.
+/// Caches PAC evaluation results per script + target URL until the HTTP config changes.
+///
+/// Windows system proxy settings (registry values and manual proxy fields) are
+/// re-read on every resolution so new downloads follow live system changes.
 #[derive(Default)]
 pub struct ProxyResolver {
     cache: RwLock<HashMap<String, ProxyResolution>>,
@@ -57,15 +60,63 @@ impl ProxyResolver {
         strategy: &ProxyStrategy,
         target_url: &str,
     ) -> Option<ResolvedProxyRoute> {
-        let Some(key) = resolution_cache_key(strategy, target_url) else {
-            return resolve_proxy_for_url(strategy, target_url);
-        };
-        if let Some(cached) = self.cache.read().get(&key).cloned() {
-            return cached;
+        match strategy {
+            ProxyStrategy::UseSystem => resolve_system_proxy_with_pac(target_url, |pac_url, url| {
+                self.resolve_pac_cached(pac_url, url)
+            }),
+            ProxyStrategy::ByScript { script_path } => {
+                self.resolve_script_proxy(script_path, target_url)
+            }
+            ProxyStrategy::Direct | ProxyStrategy::Manual(_) => {
+                resolve_proxy_for_url(strategy, target_url)
+            }
         }
-        let entry = resolve_proxy_for_url(strategy, target_url);
+    }
+
+    fn resolve_script_proxy(
+        &self,
+        script_path: &str,
+        target_url: &str,
+    ) -> Option<ResolvedProxyRoute> {
+        let Some(pac_url) = normalize_pac_url(script_path) else {
+            tracing::warn!("Ignoring invalid PAC script URL; connecting directly");
+            return None;
+        };
+        match self.resolve_pac_cached(&pac_url, target_url) {
+            Ok(route) => route,
+            Err(err) => {
+                tracing::warn!("PAC script evaluation failed ({err}); connecting directly");
+                None
+            }
+        }
+    }
+
+    fn resolve_pac_cached(
+        &self,
+        pac_url: &str,
+        target_url: &str,
+    ) -> abdm_win::WinResult<Option<ResolvedProxyRoute>> {
+        self.resolve_pac_cached_with(pac_url, target_url, || {
+            evaluate_pac_proxy(pac_url, target_url)
+        })
+    }
+
+    fn resolve_pac_cached_with<F>(
+        &self,
+        pac_url: &str,
+        target_url: &str,
+        evaluate: F,
+    ) -> abdm_win::WinResult<Option<ResolvedProxyRoute>>
+    where
+        F: FnOnce() -> abdm_win::WinResult<Option<ResolvedProxyRoute>>,
+    {
+        let key = pac_cache_key(pac_url, target_url);
+        if let Some(cached) = self.cache.read().get(&key).cloned() {
+            return Ok(cached);
+        }
+        let entry = evaluate()?;
         self.cache.write().insert(key, entry.clone());
-        entry
+        Ok(entry)
     }
 
     pub fn clear(&self) {
@@ -78,13 +129,19 @@ impl ProxyResolver {
     }
 }
 
+fn pac_cache_key(pac_url: &str, target_url: &str) -> String {
+    let normalized = normalize_pac_url(pac_url).unwrap_or_else(|| pac_url.trim().to_string());
+    format!("pac|{normalized}|{target_url}")
+}
+
+#[cfg(test)]
 fn resolution_cache_key(strategy: &ProxyStrategy, target_url: &str) -> Option<String> {
     match strategy {
-        ProxyStrategy::UseSystem => Some(format!("system|{target_url}")),
-        ProxyStrategy::ByScript { script_path } => {
-            Some(format!("pac|{}|{target_url}", script_path.trim()))
-        }
-        ProxyStrategy::Direct | ProxyStrategy::Manual(_) => None,
+        ProxyStrategy::ByScript { script_path } => normalize_pac_url(script_path)
+            .map(|pac_url| pac_cache_key(&pac_url, target_url)),
+        ProxyStrategy::Direct
+        | ProxyStrategy::UseSystem
+        | ProxyStrategy::Manual(_) => None,
     }
 }
 
@@ -110,6 +167,38 @@ fn resolved_proxy_from_url(raw: &str) -> Option<ResolvedProxyRoute> {
             password: None,
         },
     })
+}
+
+fn evaluate_pac_proxy(
+    pac_url: &str,
+    target_url: &str,
+) -> abdm_win::WinResult<Option<ResolvedProxyRoute>> {
+    Ok(
+        abdm_win::proxy::resolve_pac_proxy_for_url(target_url, pac_url)?
+            .and_then(|raw| resolved_proxy_from_url(&raw)),
+    )
+}
+
+fn resolve_system_proxy_with_pac<F>(
+    target_url: &str,
+    resolve_pac: F,
+) -> Option<ResolvedProxyRoute>
+where
+    F: Fn(&str, &str) -> abdm_win::WinResult<Option<ResolvedProxyRoute>>,
+{
+    // Always re-read the live Windows registry settings; never cache the
+    // system proxy result itself. Only PAC evaluation results may be cached.
+    let sys = abdm_win::proxy::read_system_proxy().ok()?;
+    if let Some(auto_config) = sys.auto_config_url.as_deref() {
+        match resolve_pac(auto_config, target_url) {
+            Ok(route) => return route,
+            Err(err) => tracing::warn!(
+                "Windows system PAC evaluation failed ({err}); falling back to manual system proxy settings"
+            ),
+        }
+    }
+    sys.proxy_for_url(target_url)
+        .and_then(resolved_proxy_from_url)
 }
 
 pub fn resolve_proxy_for_url(
@@ -140,27 +229,15 @@ pub fn resolve_proxy_for_url(
             })
         }
         ProxyStrategy::UseSystem => {
-            let sys = abdm_win::proxy::read_system_proxy().ok()?;
-            if let Some(auto_config) = sys.auto_config_url.as_deref() {
-                match abdm_win::proxy::resolve_pac_proxy_for_url(target_url, auto_config) {
-                    Ok(Some(raw)) => return resolved_proxy_from_url(&raw),
-                    Ok(None) => return None,
-                    Err(err) => tracing::warn!(
-                        "Windows system PAC evaluation failed ({err}); falling back to manual system proxy settings"
-                    ),
-                }
-            }
-            sys.proxy_for_url(target_url)
-                .and_then(resolved_proxy_from_url)
+            resolve_system_proxy_with_pac(target_url, evaluate_pac_proxy)
         }
         ProxyStrategy::ByScript { script_path } => {
             let Some(pac_url) = normalize_pac_url(script_path) else {
                 tracing::warn!("Ignoring invalid PAC script URL; connecting directly");
                 return None;
             };
-            match abdm_win::proxy::resolve_pac_proxy_for_url(target_url, &pac_url) {
-                Ok(Some(raw)) => resolved_proxy_from_url(&raw),
-                Ok(None) => None,
+            match evaluate_pac_proxy(&pac_url, target_url) {
+                Ok(route) => route,
                 Err(err) => {
                     tracing::warn!("PAC script evaluation failed ({err}); connecting directly");
                     None
@@ -219,6 +296,7 @@ fn normalize_proxy_url(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
     use abdm_core::{ProxyConfig, ProxyWithRules};
+    use std::cell::Cell;
 
     #[test]
     fn validates_manual_proxy_and_pac_urls() {
@@ -261,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_keys_and_clear_cover_system_and_pac_strategies() {
+    fn cache_keys_and_clear_cover_pac_only_and_never_system() {
         assert_eq!(
             resolution_cache_key(
                 &ProxyStrategy::ByScript {
@@ -271,9 +349,15 @@ mod tests {
             ),
             Some("pac|http://localhost/proxy.pac|https://example.com/file".to_string())
         );
-        assert_eq!(
-            resolution_cache_key(&ProxyStrategy::UseSystem, "https://example.com/file"),
-            Some("system|https://example.com/file".to_string())
+        assert!(resolution_cache_key(
+            &ProxyStrategy::ByScript {
+                script_path: "not-a-url".to_string()
+            },
+            "https://example.com/file"
+        )
+        .is_none());
+        assert!(
+            resolution_cache_key(&ProxyStrategy::UseSystem, "https://example.com/file").is_none()
         );
         assert!(resolution_cache_key(&ProxyStrategy::Direct, "https://example.com/file").is_none());
 
@@ -294,5 +378,61 @@ mod tests {
             "https://example.com/file"
         )
         .is_none());
+    }
+
+    #[test]
+    fn pac_cache_reuses_script_url_results_until_cleared() {
+        let resolver = ProxyResolver::default();
+        let calls = Cell::new(0);
+        let evaluate = || {
+            calls.set(calls.get() + 1);
+            Ok(Some(ResolvedProxyRoute {
+                cache_key: "http://127.0.0.1:7890".to_string(),
+                proxy: ResolvedProxy {
+                    url: "http://127.0.0.1:7890".to_string(),
+                    username: None,
+                    password: None,
+                },
+            }))
+        };
+        let target = "https://example.com/file";
+        let pac = "http://localhost/proxy.pac";
+
+        let first = resolver
+            .resolve_pac_cached_with(pac, target, evaluate)
+            .unwrap();
+        assert!(first.is_some());
+        assert_eq!(calls.get(), 1);
+        assert_eq!(resolver.cache_len(), 1);
+
+        let cached = resolver
+            .resolve_pac_cached_with(pac, target, || {
+                panic!("cached PAC result must not be re-evaluated")
+            })
+            .unwrap();
+        assert!(cached.is_some());
+        assert_eq!(calls.get(), 1);
+
+        // A different target URL has its own PAC evaluation entry.
+        let other_target = "https://other.example/file";
+        resolver
+            .resolve_pac_cached_with(pac, other_target, || {
+                calls.set(calls.get() + 1);
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(resolver.cache_len(), 2);
+
+        resolver.clear();
+        assert_eq!(resolver.cache_len(), 0);
+        resolver
+            .resolve_pac_cached_with(pac, target, || {
+                calls.set(calls.get() + 1);
+                Ok(None)
+            })
+            .unwrap();
+        assert_eq!(calls.get(), 3);
+        assert_eq!(resolver.cache_len(), 1);
     }
 }

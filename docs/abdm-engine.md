@@ -20,7 +20,7 @@
 |---|---|
 | `error` | `EngineError` / `EngineResult`，含错误分类（可重试 / 关键校验失败 / 正常取消） |
 | `http_client` | reqwest 客户端构建、响应元数据提取、URL 探测（代理决策委托 `proxy_resolver`） |
-| `proxy_resolver` | 统一代理解析与 URL 级缓存：Direct / Manual（排除规则、认证）/ UseSystem（注册表 + 可选系统 PAC）/ ByScript（PAC），以及各策略校验 |
+| `proxy_resolver` | 统一代理解析与 PAC 结果缓存：Direct / Manual（排除规则、认证）/ UseSystem（每次动态读取注册表 + 可选系统 PAC）/ ByScript（PAC），以及各策略校验 |
 | `destination` | 下载落盘目标：`.part` 临时文件、稀疏文件预分配、HLS 分段临时目录、原子改名 |
 | `hls_parser` | 纯 Rust M3U8 解析（master / media playlist） |
 | `job` | `DownloadJob` trait、事件类型、`JobContext` |
@@ -37,7 +37,7 @@
 `HttpDownloaderClient` 是对 reqwest 的可复用封装，可克隆（内部为 `Arc<RwLock<...>>`）：
 
 - **`HttpClientConfig` 默认值**：connect_timeout 30s、read_timeout 60s、max_redirects 10、`enable_cookies: true`、`danger_accept_invalid_certs: false`、user_agent None、代理 Direct（http_client.rs:79-101）。
-- **客户端实例管理**：一个直连 `direct_client`，加上按解析结果（代理 URL + 用户名 + 密码）为 key 的 `proxy_cache`，并持有 `ProxyResolver`。`client_for_url(target_url)` 对 Direct 直接返回直连客户端，其他策略调用 `resolver.resolve(&strategy, target_url)`——命中 URL 级缓存或 `proxy_cache` 则复用客户端，否则用 `apply_proxy` 构建并缓存；`None` 分支显式调用 `.no_proxy()`，确保 Direct 与绕过代理的请求不受环境变量影响。`update_config()` 校验代理策略、重建直连客户端、清空 `proxy_cache`，同时调用 `resolver.clear()`。
+- **客户端实例管理**：一个直连 `direct_client`，加上按解析结果（代理 URL + 用户名 + 密码）为 key 的 `proxy_cache`，并持有 `ProxyResolver`。`client_for_url(target_url)` 对 Direct 直接返回直连客户端，其他策略调用 `resolver.resolve(&strategy, target_url)`——命中 PAC 结果缓存或 `proxy_cache` 则复用客户端，否则用 `apply_proxy` 构建并缓存；`None` 分支显式调用 `.no_proxy()`，确保 Direct 与绕过代理的请求不受环境变量影响。`UseSystem` 不做系统代理结果缓存，每个新下载的新解析都会重新读取 Windows 系统代理，因此系统代理开关/服务器变更无需保存设置或重启即可生效。`update_config()` 校验代理策略、重建直连客户端、清空 `proxy_cache`，同时调用 `resolver.clear()`。
 - **请求头构建**（`build_headers`）：User-Agent 默认 `DEFAULT_USER_AGENT`（Chrome 120 UA），凭据可覆盖；自定义头会跳过 `Host`（保证重定向正确）；插入 `Accept-Encoding: identity`（使 `Content-Length` 与字节范围对应原始字节，http_client.rs:336）；gzip/deflate/brotli 压缩禁用发生在客户端构建层——`build_reqwest_client` 调用 `no_gzip()/no_deflate()/no_brotli()`（http_client.rs:588-590）；用户名/密码走 Basic 认证 base64 头；可选 `Range` 头。
 - **`HttpResponseInfo`**：从响应提取状态码、最终 URL（重定向后）、全部头（键小写化）、`content_length`、`content_range`、`total_length`（206 时优先取 Content-Range 的 full size）、`is_partial`、`resume_support`（206 且带 full_size，或 200 且 `accept-ranges: bytes` 且有 content-length）、`is_web_page`、mime 类型、文件名（`Content-Disposition` 优先，否则从 URL 提取；HTML 目标强制 `.html` 扩展名）、etag、last-modified、401 与 Basic 认证标记。
 - **`probe()` 探测策略**：先 HEAD —— 若 2xx 且 `accept-ranges: bytes` 带长度则采信；`accept-ranges: none` 采信不可续传；无 accept-ranges 头时用 `GET Range: bytes=0-0` 确认（并把 HEAD 的元数据补进结果）。HEAD 失败（400/403/405/501）时退化到 1 字节 Range GET；Range GET 返回 416 且 full_size=0 时视作 0 字节空文件；最后兜底普通 GET（拿到头即丢弃 body）。
@@ -45,9 +45,9 @@
 - **代理解析（proxy_resolver.rs）**：
   - `ProxyResolver::validate` 检查策略本身：Manual 校验主机/端口、类型与用户名密码组合；PAC 只接受 `http://`/`https://` 且不允许嵌入凭据的脚本 URL；Direct/UseSystem 始终合法。
   - `Manual` 直接用配置的主机/端口、类型和可选凭据构造代理 URL；目标 URL 命中 `manual.rules.is_excluded(target_url)`（`exclude_url_patterns` 以空白分隔，使用 `abdm_core` 的 `wildcard_match` 大小写不敏感匹配）时返回直连。
-  - `UseSystem` 经 `abdm_win::proxy::read_system_proxy()` 读取 `ProxyEnable`/`ProxyServer`/`ProxyOverride`/`AutoConfigURL`：存在 `AutoConfigURL` 时先调用 `abdm_win::proxy::resolve_pac_proxy_for_url(target_url, auto_config)`；PAC 评估失败仅记 warn 并回退注册表手工代理字段；无 AutoConfigURL 时用 `proxy_for_url()` 按协议/绕过规则选择。
-  - `ByScript { script_path }` 规范化 PAC URL 后调用同一个 `resolve_pac_proxy_for_url`；URL 非法或 WinHTTP 评估失败记 warn 并直连，`Ok(None)`（DIRECT）也直连。
-  - **缓存**：仅 UseSystem 与 ByScript 在 resolver 内按目标 URL 缓存（key 分别为 `system|{url}`、`pac|{script}|{url}`）；Manual/Direct 不缓存。`HttpDownloaderClient::update_config` 与 `UpdateService::update_proxy` 在代理设置保存/应用时清缓存。
+  - `UseSystem` 每次解析都经 `abdm_win::proxy::read_system_proxy()` 重新读取 `ProxyEnable`/`ProxyServer`/`ProxyOverride`/`AutoConfigURL`（不缓存系统代理解析结果）：存在 `AutoConfigURL` 时先调用 `abdm_win::proxy::resolve_pac_proxy_for_url(target_url, auto_config)`（结果按 `pac|{script}|{url}` 缓存）；PAC 评估失败仅记 warn 并回退注册表手工代理字段；无 AutoConfigURL 时用最新 `proxy_for_url()` 按协议/绕过规则选择。
+  - `ByScript { script_path }` 规范化 PAC URL 后调用同一个 `resolve_pac_proxy_for_url`（结果按 `pac|{script}|{url}` 缓存）；URL 非法或 WinHTTP 评估失败记 warn 并直连，`Ok(None)`（DIRECT）也直连。
+  - **缓存**：`ProxyResolver` 仅缓存 PAC 评估结果（key 为 `pac|{normalized_script}|{target_url}`，包括 `UseSystem` 的 `AutoConfigURL` 评估与 `ByScript`）；系统注册表/手工系统代理解析、Manual 与 Direct 均不缓存。`HttpDownloaderClient::update_config` 与 `UpdateService::update_proxy` 在代理设置保存/应用时清空缓存。
 
 ## 3. 落盘目标（destination.rs）
 

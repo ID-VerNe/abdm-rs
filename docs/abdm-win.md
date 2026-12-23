@@ -153,7 +153,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 **PAC 评估 API**（Windows 构建使用 WinHTTP，非 Windows 返回 `UnsupportedPlatform`）：
 - `resolve_pac_proxy_for_url(url, pac_url) -> WinResult<Option<String>>` 调用 `WinHttpGetProxyForUrl`（`WINHTTP_AUTOPROXY_CONFIG_URL` 指向给定 PAC），返回 `Ok(Some(proxy_url))` 或 `Ok(None)` 表示 `DIRECT`（也用于空结果），错误向上返回。
 - WinHTTP 结果先经 `proxy_from_winhttp_result(raw, target_url)` 解析：支持纯 `host:port`、`PROXY host:port`、`SOCKS`/`SOCKS4`/`SOCKS5 host:port`、`http=...;https=...` 分协议列表以及 `DIRECT`/多候选；规范化后转成 `http://`、`socks4://`、`socks5://` 等代理 URL，并按目标 URL 协议选择（例如 `https=` 优先于 `http=`）；`DIRECT` 或空串返回 `None`。
-- 系统代理路径（`ProxyStrategy::UseSystem`）若 `AutoConfigURL` 存在先走上述评估，失败才回退注册表手工代理；`ByScript`（应用设置的 PAC URL）直接调用此 API，URL 规范化和缓存由 `abdm-engine::proxy_resolver` 负责。
+- 系统代理路径（`ProxyStrategy::UseSystem`）每次解析都会重新读取系统代理注册表，若 `AutoConfigURL` 存在先走上述评估（仅 PAC 评估结果由 `abdm-engine::proxy_resolver` 按脚本+URL 缓存），失败才回退注册表手工代理；`ByScript`（应用设置的 PAC URL）直接调用此 API，URL 规范化和缓存由 `abdm-engine::proxy_resolver` 负责。
 
 **测试**（代理相关，Windows）：`winhttp_result_parser_accepts_plain_and_pac_styles`（跨平台解析器测试，覆盖 `PROXY`/`SOCKS5`/分协议/`DIRECT`）、`winhttp_evaluates_local_pac_script`（仅 Windows，本地回环 HTTP 提供 PAC 脚本并由 WinHTTP 实际评估）、`isolated_proxy_registry_read`、`real_system_proxy_key_reads_without_error`、`parse_single_and_per_protocol_proxy`。
 

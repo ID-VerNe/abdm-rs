@@ -198,7 +198,7 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 
 ### 4.7 config_stores.rs（四个单文件配置存储）
 
-都基于 `JsonFileStore`，读不到文件时回退 `Default`：
+都基于 `JsonFileStore`，读不到文件时回退 `Default`（`FileProxyStorage` 读不到 `proxy.json` 时回退 `ProxyData::install_default()`，即 `ProxyMode::UseSystem`；已显式保存的代理模式原样加载）：
 
 | trait | 实现 | 文件 | 内容 |
 | --- | --- | --- | --- |
@@ -268,9 +268,9 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 - `ProxyRules`：`excludeURLPatterns` 排除列表，`is_excluded(url)` 用通配符匹配（跳过空 pattern）。
 - `ProxyWithRules` = `ProxyConfig` + `ProxyRules`。
 - `PacProxy`：单个 `uri`，默认 `http://localhost/some.pac`。
-- `ProxyMode`：`Direct`（默认）/ `UseSystem` / `Manual` / `Pac`（serde 带首字母大写 alias）。
+- `ProxyMode`：`Direct`（enum 默认）/ `UseSystem` / `Manual` / `Pac`（serde 带首字母大写 alias）。
 - `ProxyStrategy`（tag = "strategy"）：`Direct` / `UseSystem` / `Manual(ProxyConfig)` / `ByScript { script_path }` —— 供实际网络层消费的最终形态。
-- `ProxyData`：持久化形态（`proxyMode` + `proxyWithRules` + `pac`），`to_strategy()` 按当前 mode 投影为 `ProxyStrategy`。
+- `ProxyData`：持久化形态（`proxyMode` + `proxyWithRules` + `pac`），`to_strategy()` 按当前 mode 投影为 `ProxyStrategy`。`ProxyData::default()` 保持 `Direct`（对齐上游 Kotlin）；`ProxyData::install_default()` 使用 `ProxyMode::UseSystem`，作为全新安装/缺失 `proxy.json` 时的应用默认值。
 
 ## 7. utils 工具函数（`utils/`）
 

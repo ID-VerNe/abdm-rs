@@ -228,8 +228,8 @@ impl AbdmApp {
         // (repairs a moved portable exe / drops stale entries on upgrades).
         crate::autostart::reconcile(settings.auto_start_on_boot);
         let proxy_data = rt.block_on(proxy_storage.load()).unwrap_or_else(|e| {
-            tracing::warn!("Failed to load proxy settings, using defaults: {e}");
-            ProxyData::default()
+            tracing::warn!("Failed to load proxy settings, using install defaults: {e}");
+            ProxyData::install_default()
         });
         let categories_vec = rt.block_on(async {
             if category_storage.is_categories_set().await {

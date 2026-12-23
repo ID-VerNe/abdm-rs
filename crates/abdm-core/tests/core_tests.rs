@@ -309,6 +309,23 @@ async fn transactional_file_saver_and_all_storages_roundtrip() {
 }
 
 #[tokio::test]
+async fn missing_proxy_file_defaults_to_system_proxy_but_saved_direct_is_preserved() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::new(tmp.path());
+    let store = FileProxyStorage::new(paths.proxy_file(), TransactionalFileSaver::new());
+
+    // Core library default keeps Kotlin parity; fresh installs use Windows system proxy.
+    assert_eq!(ProxyData::default().proxy_mode, ProxyMode::Direct);
+    let fresh = store.load().await.unwrap();
+    assert_eq!(fresh.proxy_mode, ProxyMode::UseSystem);
+
+    let explicit_direct = ProxyData::default();
+    store.save(&explicit_direct).await.unwrap();
+    let loaded = store.load().await.unwrap();
+    assert_eq!(loaded.proxy_mode, ProxyMode::Direct);
+}
+
+#[tokio::test]
 async fn settings_storage_recovers_per_field_and_tolerates_broken_json() {
     let tmp = TempDir::new().unwrap();
     let paths = StoragePaths::new(tmp.path());

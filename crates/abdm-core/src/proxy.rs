@@ -145,6 +145,17 @@ impl Default for ProxyData {
 }
 
 impl ProxyData {
+    /// Default proxy configuration for a fresh install or a missing `proxy.json`.
+    ///
+    /// Keeps [`ProxyData::default`] aligned with upstream Kotlin (`Direct`), while
+    /// new Windows installations follow the current Windows system proxy.
+    pub fn install_default() -> Self {
+        Self {
+            proxy_mode: ProxyMode::UseSystem,
+            ..Self::default()
+        }
+    }
+
     pub fn to_strategy(&self) -> ProxyStrategy {
         match self.proxy_mode {
             ProxyMode::Direct => ProxyStrategy::Direct,

@@ -176,7 +176,11 @@ impl FileProxyStorage {
 #[async_trait]
 impl ProxyStorage for FileProxyStorage {
     async fn load(&self) -> Result<ProxyData> {
-        self.store.read_or_default().await
+        Ok(self
+            .store
+            .read_opt()
+            .await?
+            .unwrap_or_else(ProxyData::install_default))
     }
 
     async fn save(&self, data: &ProxyData) -> Result<()> {
