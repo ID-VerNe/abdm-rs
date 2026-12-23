@@ -1,3 +1,4 @@
+mod about;
 mod tabs;
 mod transaction;
 mod validation;
@@ -69,6 +70,7 @@ pub(in crate::gui) enum SettingsTab {
     Network,
     Browser,
     Windows,
+    About,
 }
 
 pub(super) struct SettingsDraft {
@@ -151,9 +153,12 @@ impl AbdmApp {
         let mut cancel_clicked = false;
         let mut save_clicked = false;
         let mut apply_clicked = false;
+        let mut about_close_clicked = false;
         let update_state = self.updater.current_state();
         let update_status = self.update_status_text(&update_state);
         let update_busy = update_state.is_busy();
+        let about_icon = self.about_icon.clone();
+        let logs_dir = self.logs_dir.clone();
 
         let limit = dialog_screen_limit(ctx);
         let dialog_w = 700.0_f32.min(limit.x);
@@ -177,6 +182,7 @@ impl AbdmApp {
                         (SettingsTab::Network, s.settings.tab_network),
                         (SettingsTab::Browser, s.settings.tab_browser),
                         (SettingsTab::Windows, s.settings.tab_windows),
+                        (SettingsTab::About, s.settings.tab_about),
                     ];
                     for (tab, label) in tabs {
                         if tab_button(ui, label, draft.tab == tab, p).clicked() {
@@ -225,6 +231,14 @@ impl AbdmApp {
                             tabs::render_browser_tab(ui, &mut draft, live_port, s, p);
                         }
                         SettingsTab::Windows => tabs::render_windows_tab(ui, &mut draft, s, p),
+                        SettingsTab::About => about::render_about_tab(
+                            ui,
+                            &mut draft,
+                            &about_icon,
+                            &logs_dir,
+                            s,
+                            p,
+                        ),
                     });
 
                 ui.add_space(8.0);
@@ -238,14 +252,22 @@ impl AbdmApp {
                         }));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(ui, s.settings.save, form_valid, p).clicked() {
-                            save_clicked = true;
-                        }
-                        if secondary_button_enabled(ui, s.settings.apply, form_valid, p).clicked() {
-                            apply_clicked = true;
-                        }
-                        if secondary_button(ui, s.settings.cancel, p).clicked() {
-                            cancel_clicked = true;
+                        if draft.tab == SettingsTab::About {
+                            if primary_button(ui, s.about.close, true, p).clicked() {
+                                about_close_clicked = true;
+                            }
+                        } else {
+                            if primary_button(ui, s.settings.save, form_valid, p).clicked() {
+                                save_clicked = true;
+                            }
+                            if secondary_button_enabled(ui, s.settings.apply, form_valid, p)
+                                .clicked()
+                            {
+                                apply_clicked = true;
+                            }
+                            if secondary_button(ui, s.settings.cancel, p).clicked() {
+                                cancel_clicked = true;
+                            }
                         }
                     });
                 });
@@ -255,7 +277,8 @@ impl AbdmApp {
         draft.check_update_requested = false;
 
         // Cancel / window close discards the draft; Apply keeps editing; Save closes.
-        let mut close_now = !keep_open || cancel_clicked;
+        // The read-only About tab closes directly via its single Close button.
+        let mut close_now = !keep_open || cancel_clicked || about_close_clicked;
         if !close_now && (save_clicked || apply_clicked) {
             let applied = self.apply_settings_draft(ctx, &mut draft, save_clicked);
             if applied && save_clicked {

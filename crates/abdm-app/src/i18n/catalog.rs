@@ -20,6 +20,7 @@ pub struct Strings {
     pub category: CategoryStrings,
     pub delete_confirm: DeleteConfirmStrings,
     pub update: UpdateStrings,
+    pub about: AboutStrings,
     pub toast: ToastStrings,
     pub tray: TrayStrings,
 }
@@ -201,6 +202,7 @@ pub struct SettingsStrings {
     pub tab_network: &'static str,
     pub tab_browser: &'static str,
     pub tab_windows: &'static str,
+    pub tab_about: &'static str,
     pub unsaved_banner: &'static str,
     pub apply: &'static str,
     pub save: &'static str,
@@ -372,6 +374,24 @@ pub struct UpdateStrings {
     pub open_release: &'static str,
     pub retry: &'static str,
     pub later: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AboutStrings {
+    pub tagline: &'static str,
+    pub version_label: &'static str,
+    pub section_feedback: &'static str,
+    pub feedback_hint: &'static str,
+    pub report_issue: &'static str,
+    pub open_logs: &'static str,
+    pub log_folder_label: &'static str,
+    pub section_project: &'static str,
+    pub repository: &'static str,
+    pub open_repository: &'static str,
+    pub author: &'static str,
+    pub upstream: &'static str,
+    pub license: &'static str,
+    pub close: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

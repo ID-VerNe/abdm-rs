@@ -282,6 +282,7 @@ mod tests {
         assert_non_empty("settings.windows_deeplink_unregistered", s.settings.windows_deeplink_unregistered);
         assert_non_empty("settings.windows_deeplink_installed", s.settings.windows_deeplink_installed);
         assert_non_empty("settings.windows_deeplink_removed", s.settings.windows_deeplink_removed);
+        assert_non_empty("settings.tab_about", s.settings.tab_about);
 
         // Queue, Category, DeleteConfirm, Toast
         assert_non_empty("queue.title", s.queue.title);
@@ -334,6 +335,20 @@ mod tests {
         assert_non_empty("update.open_release", s.update.open_release);
         assert_non_empty("update.retry", s.update.retry);
         assert_non_empty("update.later", s.update.later);
+        assert_non_empty("about.tagline", s.about.tagline);
+        assert_non_empty("about.version_label", s.about.version_label);
+        assert_non_empty("about.section_feedback", s.about.section_feedback);
+        assert_non_empty("about.feedback_hint", s.about.feedback_hint);
+        assert_non_empty("about.report_issue", s.about.report_issue);
+        assert_non_empty("about.open_logs", s.about.open_logs);
+        assert_non_empty("about.log_folder_label", s.about.log_folder_label);
+        assert_non_empty("about.section_project", s.about.section_project);
+        assert_non_empty("about.repository", s.about.repository);
+        assert_non_empty("about.open_repository", s.about.open_repository);
+        assert_non_empty("about.author", s.about.author);
+        assert_non_empty("about.upstream", s.about.upstream);
+        assert_non_empty("about.license", s.about.license);
+        assert_non_empty("about.close", s.about.close);
         assert_non_empty("toast.settings_saved", s.toast.settings_saved);
         assert_non_empty("toast.settings_applied", s.toast.settings_applied);
         assert_non_empty("toast.link_copied", s.toast.link_copied);
@@ -414,6 +429,7 @@ mod tests {
             assert!(!s.fmt_ext_prefill_note(0, true).is_empty());
             assert!(s.fmt_ext_prefill_note(0, false).is_empty());
             assert!(s.fmt_current_version("0.1.0").contains("0.1.0"));
+            assert!(s.fmt_about_open_failed("denied").contains("denied"));
             assert!(s.fmt_update_available("0.2.0").contains("0.2.0"));
             assert!(s.fmt_update_available_with_size("0.2.0", "12 MB").contains("12 MB"));
             assert!(s.fmt_update_downloading(45).contains("45%"));

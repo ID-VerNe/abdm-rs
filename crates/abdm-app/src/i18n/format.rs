@@ -125,6 +125,13 @@ impl Strings {
         }
     }
 
+    pub fn fmt_about_open_failed(&self, detail: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not open: {detail}"),
+            Locale::ZhCn => format!("无法打开：{detail}"),
+        }
+    }
+
     pub fn fmt_update_available(&self, version: &str) -> String {
         match self.locale {
             Locale::En => format!("New version v{version} is available."),

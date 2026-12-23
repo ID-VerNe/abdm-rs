@@ -109,6 +109,7 @@ pub struct AbdmApp {
     settings_storage: Arc<FileAppSettingsStorage>,
     category_storage: Arc<FileCategoryStorage>,
     proxy_storage: Arc<FileProxyStorage>,
+    logs_dir: PathBuf,
     settings: AppSettings,
     proxy_data: ProxyData,
     categories: Arc<RwLock<Vec<Category>>>,
@@ -128,6 +129,7 @@ pub struct AbdmApp {
     keep_awake: Option<KeepAwakeGuard>,
 
     palette: ThemePalette,
+    about_icon: egui::TextureHandle,
     theme_pref: ThemePreference,
     current_theme: AppThemeKind,
     lang_pref: LanguagePref,
@@ -199,6 +201,7 @@ impl AbdmApp {
             None => StoragePaths::default_paths(),
         };
         storage_paths.ensure_dirs()?;
+        let logs_dir = storage_paths.logs_dir();
 
         let saver = TransactionalFileSaver::new();
         let settings_storage = Arc::new(FileAppSettingsStorage::new(
@@ -283,6 +286,15 @@ impl AbdmApp {
             settings.to_download_settings(),
             updater::UpdateSchedule::from_settings(&settings),
         );
+        let icon = app_icon();
+        let about_icon = cc.egui_ctx.load_texture(
+            "about_app_icon",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            ),
+            egui::TextureOptions::LINEAR,
+        );
 
         let mut app = Self {
             rt,
@@ -291,6 +303,7 @@ impl AbdmApp {
             settings_storage,
             category_storage,
             proxy_storage,
+            logs_dir,
             settings,
             proxy_data,
             categories,
@@ -307,6 +320,7 @@ impl AbdmApp {
             _single_instance: single_instance,
             keep_awake: None,
             palette,
+            about_icon,
             theme_pref,
             current_theme,
             lang_pref,
