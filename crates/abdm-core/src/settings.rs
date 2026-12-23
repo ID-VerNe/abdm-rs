@@ -38,8 +38,7 @@ pub struct PerHostSettingsItem {
 }
 
 /// Application settings mirroring Kotlin `IAppSettingsModel` & `DefaultAppSettings`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppSettings {
     pub theme: String,
     pub default_dark_theme: String,
@@ -140,6 +139,122 @@ impl Default for AppSettings {
             check_updates_on_startup: true,
             auto_download_updates: true,
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for AppSettings {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_json_value_lenient(&value))
+    }
+}
+
+impl AppSettings {
+    /// Recover settings field by field: a missing, wrong-typed or out-of-range
+    /// value falls back to that field's default while every other valid field
+    /// is preserved. Mirrors the Kotlin schema's per-property
+    /// `catch(default)` behavior instead of discarding the whole file.
+    pub fn from_json_value_lenient(value: &serde_json::Value) -> Self {
+        let defaults = Self::default();
+        let Some(obj) = value.as_object() else {
+            return defaults;
+        };
+        macro_rules! field {
+            ($name:ident) => {
+                obj.get(stringify!($name))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_else(|| defaults.$name.clone())
+            };
+        }
+        Self {
+            theme: field!(theme),
+            default_dark_theme: field!(default_dark_theme),
+            default_light_theme: field!(default_light_theme),
+            language: field!(language),
+            font: field!(font),
+            ui_scale: field!(ui_scale),
+            show_icon_labels: field!(show_icon_labels),
+            use_relative_date_time: field!(use_relative_date_time),
+            thread_count: field!(thread_count),
+            max_concurrent_downloads: field!(max_concurrent_downloads),
+            max_download_retry_count: field!(max_download_retry_count),
+            dynamic_part_creation: field!(dynamic_part_creation),
+            use_server_last_modified_time: field!(use_server_last_modified_time),
+            append_extension_to_incomplete_downloads: field!(append_extension_to_incomplete_downloads),
+            use_sparse_file_allocation: field!(use_sparse_file_allocation),
+            use_average_speed: field!(use_average_speed),
+            show_download_progress_dialog: field!(show_download_progress_dialog),
+            show_download_completion_dialog: field!(show_download_completion_dialog),
+            use_speed_limit: field!(use_speed_limit),
+            speed_limit: field!(speed_limit),
+            min_part_size: field!(min_part_size),
+            auto_start_on_boot: field!(auto_start_on_boot),
+            notification_sound: field!(notification_sound),
+            general_notification_sound: field!(general_notification_sound),
+            success_notification_sound: field!(success_notification_sound),
+            error_notification_sound: field!(error_notification_sound),
+            default_download_folder: field!(default_download_folder),
+            api_enabled: field!(api_enabled),
+            api_port: field!(api_port),
+            api_auth_enabled: field!(api_auth_enabled),
+            api_auth_key: field!(api_auth_key),
+            track_deleted_files_on_disk: field!(track_deleted_files_on_disk),
+            delete_partial_file_on_download_cancellation: field!(
+                delete_partial_file_on_download_cancellation
+            ),
+            delete_local_file_by_default: field!(delete_local_file_by_default),
+            size_unit: field!(size_unit),
+            speed_unit: field!(speed_unit),
+            ignore_ssl_certificates: field!(ignore_ssl_certificates),
+            use_category_by_default: field!(use_category_by_default),
+            user_agent: field!(user_agent),
+            block_add_when_loading: field!(block_add_when_loading),
+            request_timeout_secs: field!(request_timeout_secs),
+            check_updates_on_startup: field!(check_updates_on_startup),
+            auto_download_updates: field!(auto_download_updates),
+        }
+        .sanitized()
+    }
+
+    /// Range checks matching the Kotlin schema limits and defensive fallbacks
+    /// for values that could break the engine (0 threads, 0-byte limiter,
+    /// out-of-range port/part size, blank API key with auth enabled).
+    pub fn sanitized(mut self) -> Self {
+        let defaults = Self::default();
+        if self.thread_count == 0 || self.thread_count > 256 {
+            self.thread_count = defaults.thread_count;
+        }
+        if self.max_concurrent_downloads > 1024 {
+            self.max_concurrent_downloads = defaults.max_concurrent_downloads;
+        }
+        if self.max_download_retry_count > 1024 {
+            self.max_download_retry_count = defaults.max_download_retry_count;
+        }
+        if self.speed_limit == 0 {
+            self.speed_limit = defaults.speed_limit;
+        }
+        if self.min_part_size < DownloadSettings::MIN_ALLOWED_MIN_PART_SIZE
+            || self.min_part_size > DownloadSettings::MAX_ALLOWED_MIN_PART_SIZE
+        {
+            self.min_part_size = defaults.min_part_size;
+        }
+        // Kotlin schema allows 0..65000 for the integration port.
+        if self.api_port > 65000 {
+            self.api_port = defaults.api_port;
+        }
+        if self.api_auth_enabled && self.api_auth_key.trim().is_empty() {
+            tracing::warn!(
+                "settings enable API key auth with a blank key; disabling auth requirement"
+            );
+            self.api_auth_enabled = false;
+        }
+        if self.ui_scale.is_some_and(|s| !s.is_finite() || s <= 0.0) {
+            self.ui_scale = None;
+        }
+        self
     }
 }
 

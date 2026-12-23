@@ -166,11 +166,20 @@ impl AbdmApp {
         ));
         let proxy_storage = Arc::new(FileProxyStorage::new(storage_paths.proxy_file(), saver));
 
-        let mut settings = rt.block_on(settings_storage.load()).unwrap_or_default();
+        let mut settings = rt.block_on(settings_storage.load()).unwrap_or_else(|e| {
+            tracing::warn!("Failed to load settings, using defaults: {e}");
+            AppSettings::default()
+        });
         if let Some(p) = opts.port_override {
             settings.api_port = p;
         }
-        let proxy_data = rt.block_on(proxy_storage.load()).unwrap_or_default();
+        // Keep the Windows "Run" entry aligned with the saved preference
+        // (repairs a moved portable exe / drops stale entries on upgrades).
+        crate::autostart::reconcile(settings.auto_start_on_boot);
+        let proxy_data = rt.block_on(proxy_storage.load()).unwrap_or_else(|e| {
+            tracing::warn!("Failed to load proxy settings, using defaults: {e}");
+            ProxyData::default()
+        });
 
         let categories_vec = rt.block_on(async {
             if category_storage.is_categories_set().await {
@@ -287,7 +296,7 @@ impl AbdmApp {
         };
 
         if app.settings.api_enabled {
-            app.start_bridge_server();
+            let _ = app.start_bridge_server();
         }
         if app.settings.check_updates_on_startup {
             app.spawn_update_check(&cc.egui_ctx);
@@ -317,7 +326,9 @@ impl AbdmApp {
         let store = Arc::clone(&self.settings_storage);
         let sc = self.settings.clone();
         self.rt.spawn(async move {
-            let _ = store.save(&sc).await;
+            if let Err(e) = store.save(&sc).await {
+                tracing::warn!("Failed to save settings: {e}");
+            }
         });
     }
 
@@ -390,13 +401,16 @@ impl AbdmApp {
         });
     }
 
-    pub(super) fn start_bridge_server(&mut self) {
+    pub(super) fn start_bridge_server(&mut self) -> Option<String> {
         self.stop_bridge_server();
         let port = self.port_override.unwrap_or(self.settings.api_port);
         let api_settings =
-            if self.settings.api_auth_enabled && !self.settings.api_auth_key.is_empty() {
+            if self.settings.api_auth_enabled && !self.settings.api_auth_key.trim().is_empty() {
                 IntegrationSettings::with_api_key(port, self.settings.api_auth_key.clone(), true)
             } else {
+                if self.settings.api_auth_enabled {
+                    tracing::warn!("API key auth requested but key is blank; starting bridge without auth");
+                }
                 IntegrationSettings::new(port)
             };
         let backend = Arc::clone(&self.backend);
@@ -409,11 +423,13 @@ impl AbdmApp {
                 self.active_bridge_port.store(bound, Ordering::Relaxed);
                 self.bridge_handle = Some(handle);
                 tracing::info!(port = bound, "Browser integration HTTP server listening");
+                None
             }
             Err(e) => {
                 self.active_bridge_port.store(0, Ordering::Relaxed);
                 tracing::error!("Failed to start browser bridge on port {port}: {e}");
                 self.set_toast(ToastKind::Error, format!(":{port} — {e}"));
+                Some(e.to_string())
             }
         }
     }

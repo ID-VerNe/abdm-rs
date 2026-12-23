@@ -268,8 +268,23 @@ impl HttpDownloaderClient {
         self.config.read().clone()
     }
 
+    /// Validate a config without touching the live client state.
+    ///
+    /// Proxy URLs are parsed eagerly so a malformed manual proxy is reported
+    /// while applying settings instead of failing later on the first download.
+    pub fn validate_config(config: &HttpClientConfig) -> EngineResult<()> {
+        if let ProxyStrategy::Manual(proxy) = &config.proxy_strategy {
+            Proxy::all(proxy.to_url_string())?;
+        }
+        let _ = build_reqwest_client(config, None)?;
+        Ok(())
+    }
+
     /// Update client configuration (e.g. proxy or user agent or timeout).
     pub fn update_config(&self, config: HttpClientConfig) -> EngineResult<()> {
+        if let ProxyStrategy::Manual(proxy) = &config.proxy_strategy {
+            Proxy::all(proxy.to_url_string())?;
+        }
         let new_direct = build_reqwest_client(&config, None)?;
         *self.config.write() = config;
         *self.direct_client.write() = new_direct;
@@ -618,4 +633,37 @@ pub fn parse_last_modified_ms(header: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc2822(header.trim())
         .ok()
         .map(|dt| dt.timestamp_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manual_config(host: &str, port: u16) -> HttpClientConfig {
+        HttpClientConfig {
+            proxy_strategy: ProxyStrategy::Manual(ProxyConfig {
+                proxy_type: ProxyType::Http,
+                host: host.to_string(),
+                port,
+                username: None,
+                password: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn validate_config_rejects_malformed_manual_proxy_without_touching_live_state() {
+        let client = HttpDownloaderClient::new(HttpClientConfig::default()).unwrap();
+        let before = client.config().proxy_strategy;
+
+        let bad = manual_config("", 8080);
+        assert!(HttpDownloaderClient::validate_config(&bad).is_err());
+        assert!(client.update_config(bad).is_err());
+        assert_eq!(client.config().proxy_strategy, before);
+
+        let good = manual_config("127.0.0.1", 8080);
+        assert!(HttpDownloaderClient::validate_config(&good).is_ok());
+        assert!(client.update_config(good).is_ok());
+    }
 }

@@ -1,8 +1,12 @@
+//! Settings tab content, ordered by task frequency and cognitive grouping:
+//! primary/identity settings first, frequent behavior next, advanced or
+//! destructive options last.
+
 use abdm_bridge::native_messaging::manifest::Browser;
 use abdm_core::{ProxyConfig, ProxyMode, ProxyType, SpeedLimitMode};
 use egui::RichText;
 
-use super::{SettingsDraft, DEEPLINK_SCHEME, STARTUP_APP_NAME};
+use super::{SettingsDraft, DEEPLINK_SCHEME};
 use crate::gui::widgets::{
     danger_outline_button, folder_picker_row_labeled, form_error_label, inline_banner,
     secondary_button, section_heading, status_badge,
@@ -12,6 +16,11 @@ use crate::native_host::{
     install_native_messaging, query_all_manifest_statuses, uninstall_native_messaging,
 };
 use crate::theme::{ThemePalette, ThemePreference};
+
+/// Vertical breathing room between two section groups.
+const SECTION_GAP: f32 = 14.0;
+/// Vertical gap between tightly related controls inside one group.
+const ITEM_GAP: f32 = 6.0;
 
 fn theme_pref_label(pref: ThemePreference, s: &Strings) -> &'static str {
     match pref {
@@ -23,14 +32,21 @@ fn theme_pref_label(pref: ThemePreference, s: &Strings) -> &'static str {
     }
 }
 
+fn hint_label(ui: &mut egui::Ui, text: &str, p: ThemePalette) {
+    ui.label(RichText::new(text).small().color(p.muted));
+}
+
 pub(super) fn render_general_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
+    folder_error: Option<&str>,
     update_status: &str,
     update_busy: bool,
     s: &Strings,
     p: ThemePalette,
 ) {
+    // 1. Identity & visibility: what the app looks like — instant feedback.
+    section_heading(ui, s.settings.section_appearance, p);
     egui::Grid::new("set_gen_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
@@ -50,7 +66,7 @@ pub(super) fn render_general_tab(
                             }
                         }
                     });
-                ui.label(RichText::new(s.settings.language_hint).small().color(p.muted));
+                hint_label(ui, s.settings.language_hint, p);
             });
             ui.end_row();
 
@@ -69,50 +85,57 @@ pub(super) fn render_general_tab(
                             }
                         }
                     });
-                ui.label(RichText::new(s.settings.theme_hint).small().color(p.muted));
-            });
-            ui.end_row();
-
-            ui.label(s.settings.default_folder);
-            ui.vertical(|ui| {
-                folder_picker_row_labeled(
-                    ui,
-                    &mut draft.settings.default_download_folder,
-                    310.0,
-                    s.common.browse,
-                    p,
-                );
-                ui.label(
-                    RichText::new(s.settings.default_folder_hint)
-                        .small()
-                        .color(p.muted),
-                );
+                hint_label(ui, s.settings.theme_hint, p);
             });
             ui.end_row();
         });
 
-    ui.add_space(10.0);
+    // 2. Where downloaded files land.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_location, p);
+    folder_picker_row_labeled(
+        ui,
+        &mut draft.settings.default_download_folder,
+        310.0,
+        s.common.browse,
+        p,
+    );
+    hint_label(ui, s.settings.default_folder_hint, p);
+    if let Some(err) = folder_error {
+        ui.add_space(4.0);
+        form_error_label(ui, err, p);
+    }
+
+    // 3. Startup behavior: follows the same Save/Apply/Cancel contract as
+    //    every other preference instead of mutating the registry immediately.
+    #[cfg(windows)]
+    {
+        ui.add_space(SECTION_GAP);
+        section_heading(ui, s.settings.section_startup, p);
+        ui.checkbox(
+            &mut draft.settings.auto_start_on_boot,
+            s.settings.windows_autostart,
+        );
+        hint_label(ui, s.settings.windows_autostart_hint, p);
+    }
+
+    // 4. Download-time feedback: windows and ETA display.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_display, p);
     ui.checkbox(
         &mut draft.settings.show_download_progress_dialog,
         s.settings.show_progress_dialog,
     );
-    ui.label(
-        RichText::new(s.settings.show_progress_dialog_hint)
-            .small()
-            .color(p.muted),
-    );
-    ui.add_space(6.0);
+    hint_label(ui, s.settings.show_progress_dialog_hint, p);
+    ui.add_space(ITEM_GAP);
     ui.checkbox(
         &mut draft.settings.use_average_speed,
         s.settings.use_average_speed,
     );
-    ui.label(
-        RichText::new(s.settings.use_average_speed_hint)
-            .small()
-            .color(p.muted),
-    );
+    hint_label(ui, s.settings.use_average_speed_hint, p);
 
-    ui.add_space(10.0);
+    // 5. Maintenance: software updates last.
+    ui.add_space(SECTION_GAP);
     section_heading(ui, s.update.section_title, p);
     ui.horizontal(|ui| {
         ui.label(
@@ -131,27 +154,19 @@ pub(super) fn render_general_tab(
             draft.check_update_requested = true;
         }
     });
-    ui.label(RichText::new(update_status).small().color(p.muted));
+    hint_label(ui, update_status, p);
     ui.add_space(4.0);
     ui.checkbox(
         &mut draft.settings.check_updates_on_startup,
         s.update.startup_check,
     );
-    ui.label(
-        RichText::new(s.update.startup_check_hint)
-            .small()
-            .color(p.muted),
-    );
+    hint_label(ui, s.update.startup_check_hint, p);
     ui.add_space(4.0);
     ui.checkbox(
         &mut draft.settings.auto_download_updates,
         s.update.auto_download,
     );
-    ui.label(
-        RichText::new(s.update.auto_download_hint)
-            .small()
-            .color(p.muted),
-    );
+    hint_label(ui, s.update.auto_download_hint, p);
 }
 
 pub(super) fn render_download_tab(
@@ -160,6 +175,8 @@ pub(super) fn render_download_tab(
     s: &Strings,
     p: ThemePalette,
 ) {
+    // 1. Throughput: how many files/connections run in parallel.
+    section_heading(ui, s.settings.section_concurrency, p);
     egui::Grid::new("set_dl_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
@@ -178,52 +195,49 @@ pub(super) fn render_download_tab(
             );
             ui.end_row();
         });
-    ui.add_space(10.0);
-    ui.checkbox(
-        &mut draft.settings.use_sparse_file_allocation,
-        s.settings.sparse_file,
-    );
-    ui.label(RichText::new(s.settings.sparse_file_hint).small().color(p.muted));
-    ui.add_space(6.0);
-    ui.checkbox(
-        &mut draft.settings.append_extension_to_incomplete_downloads,
-        s.settings.incomplete_suffix,
-    );
-    ui.label(
-        RichText::new(s.settings.incomplete_suffix_hint)
-            .small()
-            .color(p.muted),
-    );
-    ui.add_space(6.0);
+    ui.add_space(ITEM_GAP);
     ui.checkbox(
         &mut draft.settings.dynamic_part_creation,
         s.settings.dynamic_part_split,
     );
-    ui.label(
-        RichText::new(s.settings.dynamic_part_split_hint)
-            .small()
-            .color(p.muted),
+    hint_label(ui, s.settings.dynamic_part_split_hint, p);
+
+    // 2. On-disk behavior while a file is being written.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_file_handling, p);
+    ui.checkbox(
+        &mut draft.settings.use_sparse_file_allocation,
+        s.settings.sparse_file,
     );
-    ui.add_space(6.0);
+    hint_label(ui, s.settings.sparse_file_hint, p);
+    ui.add_space(ITEM_GAP);
+    ui.checkbox(
+        &mut draft.settings.append_extension_to_incomplete_downloads,
+        s.settings.incomplete_suffix,
+    );
+    hint_label(ui, s.settings.incomplete_suffix_hint, p);
+
+    // 3. Destructive default last, so it is never mistaken for a safe toggle.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_deletion, p);
     ui.checkbox(
         &mut draft.settings.delete_local_file_by_default,
         s.settings.delete_file_by_default,
     );
-    ui.label(
-        RichText::new(s.settings.delete_file_by_default_hint)
-            .small()
-            .color(p.muted),
-    );
+    hint_label(ui, s.settings.delete_file_by_default_hint, p);
 }
 
 pub(super) fn render_network_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
     net_errors: &[&'static str],
+    speed_error: Option<&str>,
     s: &Strings,
     p: ThemePalette,
 ) {
-    egui::Grid::new("set_net_grid")
+    // 1. Connectivity first: without the right proxy nothing else matters.
+    section_heading(ui, s.settings.section_proxy, p);
+    egui::Grid::new("set_net_proxy_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
         .show(ui, |ui| {
@@ -252,7 +266,11 @@ pub(super) fn render_network_tab(
                         ProxyType::Socks => s.settings.proxy_socks5,
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut cfg.proxy_type, ProxyType::Http, s.settings.proxy_http);
+                        ui.selectable_value(
+                            &mut cfg.proxy_type,
+                            ProxyType::Http,
+                            s.settings.proxy_http,
+                        );
                         ui.selectable_value(
                             &mut cfg.proxy_type,
                             ProxyType::Socks,
@@ -269,11 +287,27 @@ pub(super) fn render_network_tab(
                 });
                 ui.end_row();
             }
+        });
+    // Validation errors sit right under the proxy fields they refer to.
+    for err in net_errors.iter().copied() {
+        ui.add_space(4.0);
+        form_error_label(ui, err, p);
+    }
 
+    // Speed and resilience: throttling, retries, timeouts.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_speed_reliability, p);
+    egui::Grid::new("set_net_speed_grid")
+        .num_columns(2)
+        .spacing([12.0, 10.0])
+        .show(ui, |ui| {
             ui.label(s.settings.global_speed_limit);
             ui.horizontal(|ui| {
                 let mut enabled = draft.settings.use_speed_limit != SpeedLimitMode::Disabled;
-                if ui.checkbox(&mut enabled, s.settings.speed_limit_enable).changed() {
+                if ui
+                    .checkbox(&mut enabled, s.settings.speed_limit_enable)
+                    .changed()
+                {
                     draft.settings.use_speed_limit = if enabled {
                         SpeedLimitMode::Enabled
                     } else {
@@ -301,7 +335,19 @@ pub(super) fn render_network_tab(
                 egui::DragValue::new(&mut draft.settings.request_timeout_secs).range(5..=600),
             );
             ui.end_row();
+        });
+    if let Some(err) = speed_error {
+        ui.add_space(4.0);
+        form_error_label(ui, err, p);
+    }
 
+    // 3. Advanced / risky: identity spoofing and disabled TLS verification last.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_advanced, p);
+    egui::Grid::new("set_net_adv_grid")
+        .num_columns(2)
+        .spacing([12.0, 10.0])
+        .show(ui, |ui| {
             ui.label(s.settings.user_agent);
             ui.add(
                 egui::TextEdit::singleline(&mut draft.settings.user_agent)
@@ -310,24 +356,24 @@ pub(super) fn render_network_tab(
             );
             ui.end_row();
         });
-
-    for err in net_errors {
-        ui.add_space(4.0);
-        form_error_label(ui, err, p);
-    }
-
-    ui.add_space(6.0);
-    ui.checkbox(&mut draft.settings.ignore_ssl_certificates, s.settings.ignore_ssl);
-    ui.label(RichText::new(s.settings.ignore_ssl_hint).small().color(p.muted));
+    ui.add_space(ITEM_GAP);
+    ui.checkbox(
+        &mut draft.settings.ignore_ssl_certificates,
+        s.settings.ignore_ssl,
+    );
+    hint_label(ui, s.settings.ignore_ssl_hint, p);
 }
 
 pub(super) fn render_browser_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
     live_port: u16,
+    browser_auth_error: Option<&str>,
     s: &Strings,
     p: ThemePalette,
 ) {
+    // 1. Bridge switch and what it depends on (port, auth).
+    section_heading(ui, s.settings.section_bridge, p);
     ui.horizontal(|ui| {
         ui.checkbox(&mut draft.settings.api_enabled, s.settings.browser_enable_bridge);
         if live_port > 0 {
@@ -344,7 +390,7 @@ pub(super) fn render_browser_tab(
         }
     });
 
-    ui.add_space(4.0);
+    ui.add_space(ITEM_GAP);
     egui::Grid::new("set_br_grid")
         .num_columns(2)
         .spacing([12.0, 10.0])
@@ -352,7 +398,7 @@ pub(super) fn render_browser_tab(
             ui.label(s.settings.browser_http_port);
             ui.add_sized(
                 [90.0, 24.0],
-                egui::DragValue::new(&mut draft.settings.api_port).range(1024..=65535),
+                egui::DragValue::new(&mut draft.settings.api_port).range(1024..=65000),
             );
             ui.end_row();
 
@@ -366,19 +412,26 @@ pub(super) fn render_browser_tab(
                 );
             });
             ui.end_row();
-
-            ui.label(s.settings.browser_extra_ext_id);
-            ui.add(
-                egui::TextEdit::singleline(&mut draft.custom_extension_id)
-                    .desired_width(280.0)
-                    .hint_text(s.settings.browser_extra_ext_id_placeholder),
-            );
-            ui.end_row();
         });
+    if let Some(err) = browser_auth_error {
+        ui.add_space(4.0);
+        form_error_label(ui, err, p);
+    }
 
-    ui.add_space(10.0);
+    // 2. Native Messaging host registration. The custom extension ID is an
+    //    input to these registration buttons, so it sits right beside them.
+    ui.add_space(SECTION_GAP);
     section_heading(ui, s.settings.browser_native_heading, p);
-    ui.label(RichText::new(s.settings.browser_native_hint).small().color(p.muted));
+    hint_label(ui, s.settings.browser_native_hint, p);
+    ui.add_space(ITEM_GAP);
+    ui.horizontal(|ui| {
+        ui.label(s.settings.browser_extra_ext_id);
+        ui.add(
+            egui::TextEdit::singleline(&mut draft.custom_extension_id)
+                .desired_width(280.0)
+                .hint_text(s.settings.browser_extra_ext_id_placeholder),
+        );
+    });
     ui.add_space(4.0);
 
     ui.horizontal(|ui| {
@@ -434,6 +487,8 @@ pub(super) fn render_browser_tab(
     }
 }
 
+/// Rarely needed Windows shell integration (protocol handler). Kept in its own
+/// tab so the everyday tabs stay focused on download behavior.
 pub(super) fn render_windows_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
@@ -441,46 +496,7 @@ pub(super) fn render_windows_tab(
     p: ThemePalette,
 ) {
     section_heading(ui, s.settings.windows_heading, p);
-    ui.add_space(6.0);
 
-    ui.horizontal(|ui| {
-        ui.label(s.settings.windows_autostart);
-        status_badge(
-            ui,
-            draft.auto_start_registered,
-            s.settings.windows_autostart_enabled,
-            s.settings.windows_autostart_disabled,
-            p,
-        );
-        if draft.auto_start_registered {
-            if danger_outline_button(ui, s.common.disable, p).clicked() {
-                draft.feedback = Some(match abdm_win::startup::unregister(STARTUP_APP_NAME) {
-                    Ok(_) => {
-                        draft.auto_start_registered = false;
-                        draft.settings.auto_start_on_boot = false;
-                        (true, s.settings.windows_autostart_removed.to_string())
-                    }
-                    Err(e) => (false, e.to_string()),
-                });
-            }
-        } else if secondary_button(ui, s.common.enable, p).clicked() {
-            if let Ok(exe) = std::env::current_exe() {
-                draft.feedback = Some(
-                    match abdm_win::startup::register(STARTUP_APP_NAME, &exe, &["--background"]) {
-                        Ok(()) => {
-                            draft.auto_start_registered = true;
-                            draft.settings.auto_start_on_boot = true;
-                            (true, s.settings.windows_autostart_enabled.to_string())
-                        }
-                        Err(e) => (false, e.to_string()),
-                    },
-                );
-            }
-        }
-    });
-    ui.label(RichText::new(s.settings.windows_autostart_hint).small().color(p.muted));
-
-    ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.label(s.settings.windows_deeplink);
         status_badge(
@@ -514,5 +530,5 @@ pub(super) fn render_windows_tab(
             }
         }
     });
-    ui.label(RichText::new(s.settings.windows_deeplink_hint).small().color(p.muted));
+    hint_label(ui, s.settings.windows_deeplink_hint, p);
 }

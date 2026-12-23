@@ -35,9 +35,7 @@ mod tests {
         assert_non_empty("common.theme_deep_ocean", s.common.theme_deep_ocean);
         assert_non_empty("common.reset", s.common.reset);
         assert_non_empty("common.browse", s.common.browse);
-        assert_non_empty("common.enable", s.common.enable);
-        assert_non_empty("common.disable", s.common.disable);
-        assert_non_empty("common.register", s.common.register);
+                assert_non_empty("common.register", s.common.register);
         assert_non_empty("common.unregister", s.common.unregister);
         assert_non_empty("common.yes", s.common.yes);
         assert_non_empty("common.no", s.common.no);
@@ -194,12 +192,25 @@ mod tests {
         assert_non_empty("settings.apply", s.settings.apply);
         assert_non_empty("settings.save", s.settings.save);
         assert_non_empty("settings.cancel", s.settings.cancel);
+        assert_non_empty("settings.section_appearance", s.settings.section_appearance);
+        assert_non_empty("settings.section_location", s.settings.section_location);
+        assert_non_empty("settings.section_startup", s.settings.section_startup);
+        assert_non_empty("settings.section_display", s.settings.section_display);
+        assert_non_empty("settings.section_concurrency", s.settings.section_concurrency);
+        assert_non_empty("settings.section_file_handling", s.settings.section_file_handling);
+        assert_non_empty("settings.section_deletion", s.settings.section_deletion);
+        assert_non_empty("settings.section_proxy", s.settings.section_proxy);
+        assert_non_empty(
+            "settings.section_speed_reliability",
+            s.settings.section_speed_reliability,
+        );
+        assert_non_empty("settings.section_advanced", s.settings.section_advanced);
+        assert_non_empty("settings.section_bridge", s.settings.section_bridge);
         assert_non_empty("settings.language", s.settings.language);
         assert_non_empty("settings.language_hint", s.settings.language_hint);
         assert_non_empty("settings.theme", s.settings.theme);
         assert_non_empty("settings.theme_hint", s.settings.theme_hint);
-        assert_non_empty("settings.default_folder", s.settings.default_folder);
-        assert_non_empty("settings.default_folder_hint", s.settings.default_folder_hint);
+                assert_non_empty("settings.default_folder_hint", s.settings.default_folder_hint);
         assert_non_empty("settings.show_progress_dialog", s.settings.show_progress_dialog);
         assert_non_empty("settings.use_average_speed", s.settings.use_average_speed);
         assert_non_empty("settings.max_concurrent", s.settings.max_concurrent);
@@ -215,6 +226,8 @@ mod tests {
         assert_non_empty("settings.global_speed_limit", s.settings.global_speed_limit);
         assert_non_empty("settings.speed_limit_enable", s.settings.speed_limit_enable);
         assert_non_empty("settings.speed_limit_unit", s.settings.speed_limit_unit);
+        assert_non_empty("settings.speed_limit_invalid", s.settings.speed_limit_invalid);
+        assert_non_empty("settings.default_folder_invalid", s.settings.default_folder_invalid);
         assert_non_empty("settings.max_retries", s.settings.max_retries);
         assert_non_empty("settings.timeout_secs", s.settings.timeout_secs);
         assert_non_empty("settings.proxy_strategy", s.settings.proxy_strategy);
@@ -227,6 +240,7 @@ mod tests {
         assert_non_empty("settings.proxy_socks5", s.settings.proxy_socks5);
         assert_non_empty("settings.proxy_host_port", s.settings.proxy_host_port);
         assert_non_empty("settings.proxy_host_empty", s.settings.proxy_host_empty);
+        assert_non_empty("settings.proxy_host_invalid", s.settings.proxy_host_invalid);
         assert_non_empty("settings.proxy_port_invalid", s.settings.proxy_port_invalid);
         assert_non_empty("settings.user_agent", s.settings.user_agent);
         assert_non_empty("settings.user_agent_placeholder", s.settings.user_agent_placeholder);
@@ -236,6 +250,7 @@ mod tests {
         assert_non_empty("settings.browser_http_port", s.settings.browser_http_port);
         assert_non_empty("settings.browser_api_auth", s.settings.browser_api_auth);
         assert_non_empty("settings.browser_require_key", s.settings.browser_require_key);
+        assert_non_empty("settings.browser_auth_key_required", s.settings.browser_auth_key_required);
         assert_non_empty("settings.browser_extra_ext_id", s.settings.browser_extra_ext_id);
         assert_non_empty("settings.browser_native_heading", s.settings.browser_native_heading);
         assert_non_empty("settings.browser_native_hint", s.settings.browser_native_hint);
@@ -246,9 +261,7 @@ mod tests {
         assert_non_empty("settings.browser_uninstalled_ok", s.settings.browser_uninstalled_ok);
         assert_non_empty("settings.windows_heading", s.settings.windows_heading);
         assert_non_empty("settings.windows_autostart", s.settings.windows_autostart);
-        assert_non_empty("settings.windows_autostart_enabled", s.settings.windows_autostart_enabled);
-        assert_non_empty("settings.windows_autostart_disabled", s.settings.windows_autostart_disabled);
-        assert_non_empty("settings.windows_autostart_removed", s.settings.windows_autostart_removed);
+        assert_non_empty("settings.windows_autostart_hint", s.settings.windows_autostart_hint);
         assert_non_empty("settings.windows_deeplink", s.settings.windows_deeplink);
         assert_non_empty("settings.windows_deeplink_registered", s.settings.windows_deeplink_registered);
         assert_non_empty("settings.windows_deeplink_unregistered", s.settings.windows_deeplink_unregistered);
@@ -401,6 +414,9 @@ mod tests {
             assert!(s.fmt_native_host_status("Edge", false).contains("Edge"));
             assert_non_empty("fmt_browser_all_target", s.fmt_browser_all_target());
             assert!(s.fmt_invalid_proxy_config("bad").contains("bad"));
+            assert!(s.fmt_autostart_failed("denied").contains("denied"));
+            assert!(s.fmt_settings_save_failed("disk full").contains("disk full"));
+            assert!(s.fmt_bridge_start_failed("in use").contains("in use"));
             assert!(s.fmt_moved_to_queue("Main").contains("Main"));
             assert!(s.fmt_removed_item("a.zip").contains("a.zip"));
             assert!(s.fmt_started_item("a.zip").contains("a.zip"));

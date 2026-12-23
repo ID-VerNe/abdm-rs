@@ -7,10 +7,10 @@ Windows-only Rust port of ABDownloadManager, built as a 5-crate Cargo workspace 
 | Crate | Role | Key Modules |
 | --- | --- | --- |
 | `crates/abdm-core` | Domain models, atomic JSON storage, queues, categories, settings, proxy config, and utilities (no networking or UI) | `download_item/` (`status`, `credentials`, `item`, `settings`), `part`, `storage/` (`transactional`, `paths`, `json_store`, `download_store`, `part_store`, `queue_store`, `config_stores`), `queue/` (`mod`, `schedule`), `category`, `settings`, `proxy`, `utils/` (`file_name_extractor`, `range_header_extractor`, `on_duplicate_strategy`, `duplicate_filter`, `speed_limiter`, `wildcard`) |
-| `crates/abdm-win` | Windows OS integration with isolated test hooks and `UnsupportedPlatform` fallbacks on non-Windows targets | `registry`, `sparse_file`, `startup`, `deeplink`, `paths`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `idle_time`, `shell`, `single_instance`, `taskbar`, `tray`, `window_icon` |
+| `crates/abdm-win` | Windows OS integration with isolated test hooks and `UnsupportedPlatform` fallbacks on non-Windows targets | `registry`, `sparse_file`, `startup`, `deeplink`, `paths`, `proxy`, `appearance`, `clipboard`, `console`, `keep_awake`, `idle_time`, `shell`, `single_instance`, `taskbar`, `tray`, `window_icon` |
 | `crates/abdm-bridge` | Browser extension compatibility bridge (local HTTP REST server + Chrome/Firefox Native Messaging stdio host & manifest installer) | `models`, `backend`, `http_server`, `client`, `native_messaging/` (`messages`, `stdio`, `router`, `host`, `manifest`) |
 | `crates/abdm-engine` | Async download engine (HTTP multi-connection + dynamic part splitting, HLS M3U8), persistence lifecycle, and progress monitor | `http_client`, `destination`, `hls_parser`, `job`, `job_common`, `http_downloader/` (`mod`, `prepare`, `pool`, `part_worker`), `hls_downloader/` (`mod`, `prepare`, `segment_worker`), `manager`, `monitor` |
-| `crates/abdm-app` | Runnable Windows desktop binary (`abdm-rs.exe`): `clap` CLI, `eframe`/`egui` GUI, themes, EN/zh-CN i18n, auto-updater, and bridge wiring | `main`, `cli`, `backend`, `headless`, `native_host`, `theme`, `updater`, `view_model`, `i18n/` (`locale`, `catalog`, `en`, `zh_cn`, `format`), `gui/` (`mod`, `state`, `tray`, `toolbar`, `sidebar`, `download_table`, `status_bar`, `update_banner`, `add_download_dialog`, `progress_dialog`, `settings_dialog/`, `queue_dialog`, `category_dialog`, `widgets`) and `build.rs` + `resources/` (`app.ico`, `icon.png`, `generate_icon.py`) |
+| `crates/abdm-app` | Runnable Windows desktop binary (`abdm-rs.exe`): `clap` CLI, `eframe`/`egui` GUI, themes, EN/zh-CN i18n, auto-updater, and bridge wiring | `main`, `cli`, `autostart`, `logging`, `backend`, `headless`, `native_host`, `theme`, `updater`, `view_model`, `i18n/` (`locale`, `catalog`, `en`, `zh_cn`, `format`), `gui/` (`mod`, `state`, `tray`, `toolbar`, `sidebar`, `download_table`, `status_bar`, `update_banner`, `add_download_dialog`, `progress_dialog`, `settings_dialog/`, `queue_dialog`, `category_dialog`, `widgets`) and `build.rs` + `resources/` (`app.ico`, `icon.png`, `generate_icon.py`) |
 
 ## Quick Start & CLI Usage
 
@@ -41,7 +41,9 @@ Commands:
   download <URL> [-o|--output-dir <DIR>] [-n|--name <FILENAME>] [-t|--threads <N>] [-H|--header <HEADER>]... [--referer <URL>] [--speed-limit <BYTES_PER_SEC>]
 ```
 
-Default persistent data directory is `%LOCALAPPDATA%\ABDM-rs` (containing `downloads/`, `parts/`, `queues/`, `categories.json`, `per_host_settings.json`, `settings.json`, and `proxy.json`).
+Default persistent data directory is `%LOCALAPPDATA%\ABDM-rs` (containing `downloads/`, `parts/`, `queues/`, `logs/abdm-rs.log`, `categories.json`, `per_host_settings.json`, `settings.json`, and `proxy.json`).
+
+Release binaries are linked as a Windows GUI subsystem executable, so launching the app never opens a console window. GUI diagnostics go to `%LOCALAPPDATA%\ABDM-rs\logs\abdm-rs.log` (rotated to `abdm-rs.log.old` past 2 MiB); CLI subcommands re-attach to the parent terminal when started from `cmd`/PowerShell.
 
 ## Browser Extension Bridge Compatibility
 

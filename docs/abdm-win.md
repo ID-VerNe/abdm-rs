@@ -1,6 +1,6 @@
 # abdm-win 模块文档
 
-> 本文档基于对 `crates/abdm-win/src` 全部 17 个 `.rs` 文件的源码静态阅读编写，未实际运行验证。
+> 本文档基于对 `crates/abdm-win/src` 全部 18 个 `.rs` 文件的源码静态阅读编写，未实际运行验证。
 
 `abdm-win` 是 ABDM-rs 的 Windows 平台能力层：注册表读写、开机自启、URL 协议注册、系统代理读取、稀疏文件、剪贴板、防休眠、单实例锁、任务栏与托盘图标等，全部封装为安全 Rust API，供上层 crate（如 UI 层、`abdm-bridge`）调用。
 
@@ -31,7 +31,7 @@
 
 ## 1. crate 结构与导出
 
-`lib.rs` 声明 16 个公开模块（`appearance`、`clipboard`、`deeplink`、`error`、`idle_time`、`keep_awake`、`paths`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
+`lib.rs` 声明 17 个公开模块（`appearance`、`clipboard`、`console`、`deeplink`、`error`、`idle_time`、`keep_awake`、`paths`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
 
 - `WinError` / `WinResult`（error）
 - `KeepAwakeGuard`（keep_awake）
@@ -40,6 +40,10 @@
 - `DiskSpaceInfo`（shell）
 - `TrayCommand` / `TrayIcon` / `TrayLabels`（tray）
 - `SingleInstanceGuard`（single_instance）
+
+### console.rs — 父控制台附着（GUI 子系统 release 构建）
+
+**职责**：release 二进制以 Windows GUI 子系统（`windows_subsystem = "windows"`）链接，自身没有控制台。当用户从终端调用 CLI 子命令或 `--help` 时，`attach_parent_console()` 调用 `AttachConsole(ATTACH_PARENT_PROCESS)` 重新附着到父控制台，保证 `println!` / clap 输出可见；从资源管理器启动（没有父控制台）或 stdout 被重定向（管道、Native Messaging）时调用失败并返回 `false`，不会创建新的控制台窗口。调试构建本身是 console 子系统，无需调用。非 Windows 回退固定返回 `false`。测试 `attach_parent_console_is_safe_to_call` 只验证重复调用不会崩溃。
 
 ## 2. error.rs — 统一错误类型
 

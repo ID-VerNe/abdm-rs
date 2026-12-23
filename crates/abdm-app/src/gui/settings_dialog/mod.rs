@@ -1,10 +1,10 @@
 mod tabs;
+mod validation;
 
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 use abdm_bridge::native_messaging::manifest::ManifestStatus;
-use abdm_core::{AppSettings, ProxyData, ProxyMode, ProxyStorage};
+use abdm_core::{AppSettings, AppSettingsStorage, ProxyData, ProxyStorage};
 use egui::{RichText, Vec2};
 
 use super::widgets::{
@@ -12,11 +12,10 @@ use super::widgets::{
     secondary_button, secondary_button_enabled, tab_button,
 };
 use super::{AbdmApp, ToastKind};
-use crate::i18n::{LanguagePref, Strings};
+use crate::i18n::LanguagePref;
 use crate::native_host::query_all_manifest_statuses;
 use crate::theme::ThemePreference;
 
-pub(super) const STARTUP_APP_NAME: &str = "ABDM-rs";
 pub(super) const DEEPLINK_SCHEME: &str = "abdm";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +35,6 @@ pub(super) struct SettingsDraft {
     pub speed_limit_kbps: u64,
     pub custom_extension_id: String,
     pub manifest_statuses: Vec<ManifestStatus>,
-    pub auto_start_registered: bool,
     pub deeplink_registered: bool,
     pub feedback: Option<(bool, String)>,
     pub check_update_requested: bool,
@@ -50,29 +48,20 @@ impl SettingsDraft {
             != live_proxy.proxy_with_rules.proxy.port.to_string();
         s_cmp != *live_settings || self.proxy != *live_proxy || port_dirty
     }
-
-    pub fn validate_network(&self, s: &Strings) -> Vec<&'static str> {
-        let mut errs = Vec::new();
-        if self.proxy.proxy_mode == ProxyMode::Manual {
-            if self.proxy.proxy_with_rules.proxy.host.trim().is_empty() {
-                errs.push(s.settings.proxy_host_empty);
-            }
-            match self.proxy_port_str.trim().parse::<u16>() {
-                Ok(p) if p > 0 => {}
-                _ => errs.push(s.settings.proxy_port_invalid),
-            }
-        }
-        errs
-    }
 }
 
 impl AbdmApp {
     pub(super) fn open_settings_dialog(&mut self) {
         let manifest_statuses = query_all_manifest_statuses().unwrap_or_default();
-        let auto_start_registered = abdm_win::startup::is_enabled(STARTUP_APP_NAME).unwrap_or(false);
         let deeplink_registered =
             abdm_win::deeplink::is_registered(DEEPLINK_SCHEME).unwrap_or(false);
-        let speed_limit_kbps = self.settings.speed_limit / 1024;
+        // Sub-KB persisted limits round up to 1 KB/s in the UI so opening the dialog
+// never blocks saving on a value the original app accepted.
+        let speed_limit_kbps = if self.settings.speed_limit == 0 {
+            0
+        } else {
+            (self.settings.speed_limit / 1024).max(1)
+        };
         self.settings_dialog = Some(SettingsDraft {
             tab: SettingsTab::General,
             settings: self.settings.clone(),
@@ -81,7 +70,6 @@ impl AbdmApp {
             speed_limit_kbps,
             custom_extension_id: String::new(),
             manifest_statuses,
-            auto_start_registered,
             deeplink_registered,
             feedback: None,
             check_update_requested: false,
@@ -96,7 +84,8 @@ impl AbdmApp {
         let s = self.strings;
         let live_port = self.active_bridge_port.load(Ordering::Relaxed);
         let dirty = draft.is_dirty(&self.settings, &self.proxy_data);
-        let net_errors = draft.validate_network(s);
+        let validation = draft.validate(s);
+        let form_valid = validation.is_valid();
         let mut keep_open = true;
         let mut cancel_clicked = false;
         let mut save_clicked = false;
@@ -107,7 +96,7 @@ impl AbdmApp {
 
         let limit = dialog_screen_limit(ctx);
         let dialog_w = 700.0_f32.min(limit.x);
-        let dialog_h = 560.0_f32.min(limit.y);
+        let dialog_h = 600.0_f32.min(limit.y);
         modal_scrim(ctx, p);
 
         egui::Window::new(s.settings.title)
@@ -154,6 +143,7 @@ impl AbdmApp {
                         SettingsTab::General => tabs::render_general_tab(
                             ui,
                             &mut draft,
+                            validation.folder_error,
                             &update_status,
                             update_busy,
                             s,
@@ -161,10 +151,24 @@ impl AbdmApp {
                         ),
                         SettingsTab::Download => tabs::render_download_tab(ui, &mut draft, s, p),
                         SettingsTab::Network => {
-                            tabs::render_network_tab(ui, &mut draft, &net_errors, s, p);
+                            tabs::render_network_tab(
+                                ui,
+                                &mut draft,
+                                &validation.proxy_errors,
+                                validation.speed_error,
+                                s,
+                                p,
+                            );
                         }
                         SettingsTab::Browser => {
-                            tabs::render_browser_tab(ui, &mut draft, live_port, s, p);
+                            tabs::render_browser_tab(
+                                ui,
+                                &mut draft,
+                                live_port,
+                                validation.browser_auth_error,
+                                s,
+                                p,
+                            );
                         }
                         SettingsTab::Windows => tabs::render_windows_tab(ui, &mut draft, s, p),
                     });
@@ -180,16 +184,10 @@ impl AbdmApp {
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(ui, s.settings.save, net_errors.is_empty(), p).clicked() {
+                        if primary_button(ui, s.settings.save, form_valid, p).clicked() {
                             save_clicked = true;
                         }
-                        if secondary_button_enabled(
-                            ui,
-                            s.settings.apply,
-                            net_errors.is_empty(),
-                            p,
-                        )
-                        .clicked()
+                        if secondary_button_enabled(ui, s.settings.apply, form_valid, p).clicked()
                         {
                             apply_clicked = true;
                         }
@@ -229,26 +227,56 @@ impl AbdmApp {
         save: bool,
     ) -> bool {
         let s = self.strings;
-        if !draft.validate_network(s).is_empty() {
+        let validation = draft.validate(s);
+        if !validation.is_valid() {
+            if let Some(err) = validation.first_error() {
+                draft.feedback = Some((false, err.to_string()));
+            }
             return false;
         }
-        if draft.proxy.proxy_mode == ProxyMode::Manual {
-            draft.proxy.proxy_with_rules.proxy.port =
-                draft.proxy_port_str.trim().parse::<u16>().unwrap_or(2080);
-        }
-        draft.settings.speed_limit = draft.speed_limit_kbps.saturating_mul(1024);
+        draft.normalize();
 
-        // Validate the HTTP client config before mutating any live state.
+        // 1. Validate everything that can fail without side effects first.
         let http_cfg = build_http_config(&draft.settings, &draft.proxy);
-        if let Err(e) = self.manager.http_client().update_config(http_cfg) {
+        if let Err(e) = abdm_engine::HttpDownloaderClient::validate_config(&http_cfg) {
             draft.feedback = Some((false, s.fmt_invalid_proxy_config(&e.to_string())));
             return false;
         }
 
-        let port_changed = draft.settings.api_port != self.settings.api_port
-            || draft.settings.api_auth_enabled != self.settings.api_auth_enabled
-            || draft.settings.api_auth_key != self.settings.api_auth_key;
-        let enabled_changed = draft.settings.api_enabled != self.settings.api_enabled;
+        // 2. Persist and project side effects. Any failure rolls back earlier
+        //    external effects so the dialog never reports success on partial
+        //    state (registry entry, settings.json, proxy.json, live client).
+        let old_settings = self.settings.clone();
+        let old_proxy = self.proxy_data.clone();
+        let old_autostart = old_settings.auto_start_on_boot;
+
+        if let Err(e) = crate::autostart::sync(draft.settings.auto_start_on_boot) {
+            draft.feedback = Some((false, s.fmt_autostart_failed(&e)));
+            return false;
+        }
+        if let Err(e) = self.rt.block_on(self.settings_storage.save(&draft.settings)) {
+            let _ = crate::autostart::sync(old_autostart);
+            draft.feedback = Some((false, s.fmt_settings_save_failed(&e.to_string())));
+            return false;
+        }
+        if let Err(e) = self.rt.block_on(self.proxy_storage.save(&draft.proxy)) {
+            let _ = self.rt.block_on(self.settings_storage.save(&old_settings));
+            let _ = crate::autostart::sync(old_autostart);
+            draft.feedback = Some((false, s.fmt_settings_save_failed(&e.to_string())));
+            return false;
+        }
+        if let Err(e) = self.manager.http_client().update_config(http_cfg) {
+            let _ = self.rt.block_on(self.settings_storage.save(&old_settings));
+            let _ = self.rt.block_on(self.proxy_storage.save(&old_proxy));
+            let _ = crate::autostart::sync(old_autostart);
+            draft.feedback = Some((false, s.fmt_invalid_proxy_config(&e.to_string())));
+            return false;
+        }
+
+        let port_changed = draft.settings.api_port != old_settings.api_port
+            || draft.settings.api_auth_enabled != old_settings.api_auth_enabled
+            || draft.settings.api_auth_key != old_settings.api_auth_key;
+        let enabled_changed = draft.settings.api_enabled != old_settings.api_enabled;
 
         self.settings = draft.settings.clone();
         self.proxy_data = draft.proxy.clone();
@@ -264,21 +292,28 @@ impl AbdmApp {
         if let Some(mon) = &self.monitor {
             mon.set_use_average_speed(self.settings.use_average_speed);
         }
-        if enabled_changed || port_changed {
+        let bridge_error = if enabled_changed
+            || port_changed
+            || (self.settings.api_enabled && self.active_bridge_port.load(Ordering::Relaxed) == 0)
+        {
             if self.settings.api_enabled {
-                self.start_bridge_server();
+                self.start_bridge_server()
             } else {
                 self.stop_bridge_server();
+                None
             }
-        }
+        } else {
+            None
+        };
 
-        self.persist_settings();
         self.maybe_auto_download_update(ctx);
-        let p_store = Arc::clone(&self.proxy_storage);
-        let p_clone = self.proxy_data.clone();
-        self.rt.spawn(async move {
-            let _ = p_store.save(&p_clone).await;
-        });
+
+        if let Some(err) = bridge_error {
+            // Persisted settings are valid, but the requested port could not
+            // be bound; keep the dialog open so the user can pick another one.
+            draft.feedback = Some((false, s.fmt_bridge_start_failed(&err)));
+            return false;
+        }
 
         let msg = if save {
             s.toast.settings_saved

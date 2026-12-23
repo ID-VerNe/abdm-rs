@@ -2,6 +2,7 @@
 
 pub mod appearance;
 pub mod clipboard;
+pub mod console;
 pub mod deeplink;
 pub mod error;
 pub mod idle_time;

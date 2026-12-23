@@ -1,6 +1,6 @@
 # abdm-app 文档
 
-> 本文档基于源码静态阅读（`crates/abdm-app` 全部 31 个 `.rs` 文件及 `Cargo.toml`、`build.rs`、`resources/`），未在目标环境实测。生成日期：2026-12-23。
+> 本文档基于源码静态阅读（`crates/abdm-app` 全部 33 个 `.rs` 文件及 `Cargo.toml`、`build.rs`、`resources/`），未在目标环境实测。生成日期：2026-12-23。
 
 ## 1. crate 职责总览
 
@@ -16,15 +16,17 @@
 
 | 文件 | 职责 |
 |---|---|
-| `main.rs` | 入口：解析 CLI、初始化日志、按子命令分发四种运行模式 |
-| `cli.rs` | clap 定义：全局参数 + 子命令 + `DownloadArgs` + header 解析 |
+| `main.rs` | 入口：解析 CLI、初始化日志、按子命令分发四种运行模式；release 构建声明 `windows_subsystem = "windows"`，CLI 调用先附着父控制台 |
+| `cli.rs` | clap 定义：全局参数 + 子命令 + `DownloadArgs` + header 解析 + `is_gui_only_invocation`（判断是否需要附着父控制台） |
+| `autostart.rs` | 开机自启动：以 `AppSettings::auto_start_on_boot` 为单一事实源，启动时对账并在保存/应用时同步 HKCU `Run` 项（`abdm-rs.exe --background`） |
+| `logging.rs` | 日志初始化：CLI 写控制台（Native Messaging run 仅写 stderr）；release GUI 写 `<data_dir>\logs\abdm-rs.log`（超 2 MiB 轮转为 `.old`） |
 | `backend.rs` | `AppIntegrationBackend`：实现 bridge 的 `IntegrationBackend` trait，直连 DownloadManager/队列/分类与 GUI 事件队列 |
 | `gui/mod.rs` | `AbdmApp`（eframe::App）：应用状态、初始化、每帧渲染与关闭/退出流程 |
 | `gui/state.rs` | 行数据构建、队列调度 tick、键盘快捷键、行操作执行、删除 |
 | `gui/toolbar.rs` / `gui/sidebar.rs` / `gui/download_table.rs` / `gui/status_bar.rs` | 主界面四大区块 |
 | `gui/add_download_dialog.rs` | 独立「添加下载」原生窗口 |
 | `gui/progress_dialog.rs` | 独立下载进度/完成/准备中窗口 |
-| `gui/settings_dialog/mod.rs` + `tabs.rs` | 设置对话框（5 个 tab） |
+| `gui/settings_dialog/mod.rs` + `tabs.rs` | 设置对话框（5 个 tab：常规/下载/网络/浏览器/系统，按认知分组排列） |
 | `gui/queue_dialog.rs` / `gui/category_dialog.rs` | 队列与分类管理 |
 | `gui/tray.rs` | 「关闭到托盘」与托盘命令处理 |
 | `gui/update_banner.rs` | 更新检查/下载/安装重启的 UI 接线 |
@@ -49,7 +51,12 @@
 3. **`download <URL>`**：多线程 runtime 中执行 `headless::run_headless_download`。
 4. **无子命令**：`gui::run_gui(GuiLaunchOptions { minimized, background, initial_add_url, port_override, data_dir })`。
 
-日志：`init_logging` 按 `--debug` 选择级别，默认 filter 为 `abdm_app/abdm_engine/abdm_bridge/abdm_win=<level>,warn`；`native-messaging run` 模式下强制只写 stderr，保证 stdout 专用于 Native Messaging 的二进制 stdio 帧协议。
+日志：`logging.rs` 按 `--debug` 选择级别，默认 filter 为 `abdm_app/abdm_engine/abdm_bridge/abdm_win=<level>,warn`。
+
+- **控制台窗口**：`main.rs` 顶部对非测试的 release Windows 构建声明 `#![cfg_attr(all(not(debug_assertions), not(test), target_os = "windows"), windows_subsystem = "windows")]`，使 `abdm-rs.exe` 的 PE 子系统为 GUI（2）而不是 console（3），从资源管理器 / 安装器 / 开机启动拉起时不再创建命令行窗口。
+- **GUI 日志**：release GUI 无控制台，`init_gui_logging` 写入 `<data_dir>\logs\abdm-rs.log`（无 ANSI 转义、追加写，达到 2 MiB 时轮转到 `abdm-rs.log.old`，打开失败则静默丢弃）；debug 构建仍写控制台。
+- **CLI 日志**：`init_cli_logging` 写 stdout；`native-messaging run` 强制只写 stderr，保证 stdout 专用于 Native Messaging 的二进制 stdio 帧协议。
+- **CLI 附着控制台**：release GUI 子系统进程启动时，若 `cli::is_gui_only_invocation`（内部用 `Cli::try_parse_from` 完整校验参数，而非手写扫描）判定不是纯 GUI 启动（含子命令、`--help`/`--version`、未知参数或 `--port=abc` 这类非法值/缺值），先调用 `abdm_win::console::attach_parent_console()` 附着父终端，再交给 clap 解析；纯 GUI 启动不附着，避免窗口生命周期受终端影响，同时保证命令行报错不会被 GUI 子系统吞掉。使用 `args_os()` 避免非 UTF-8 参数触发 panic。
 
 端口回退：`load_configured_port` 用单线程 runtime 从 `FileAppSettingsStorage` 读 `api_port`，读不到回退 `abdm_bridge::DEFAULT_PORT`。
 
@@ -99,7 +106,7 @@
 `AbdmApp::new` 依次完成：
 
 1. Windows 字体配置、`SingleInstanceGuard`（Mutex 名 `ABDM-rs-SingleInstance`，单实例）；
-2. 存储：`StoragePaths`（`--data-dir` 覆盖），加载 `FileAppSettingsStorage`/`FileCategoryStorage`/`FileProxyStorage`（均基于 `TransactionalFileSaver` 原子写）；分类不存在时落盘 `default_categories`；
+2. 存储：`StoragePaths`（`--data-dir` 覆盖），加载 `FileAppSettingsStorage`/`FileCategoryStorage`/`FileProxyStorage`（均基于 `TransactionalFileSaver` 原子写）；分类不存在时落盘 `default_categories`；加载设置后调用 `autostart::reconcile(settings.auto_start_on_boot)` 对齐 HKCU `Run` 项（修复便携版移动后的路径、清除旧构建遗留项）；
 3. `init_engine`：由 `AppSettings`/`ProxyData` 构建 `HttpClientConfig` 与 `DownloadSettings`，创建并 `boot` `DownloadManager`，启动 `DownloadMonitor`（350ms 刷新周期）；
 4. 构建 `UiEventQueue`（repaint 回调接到 egui ctx）、队列启动通道 `mpsc`、`active_bridge_port: AtomicU16`、`AppIntegrationBackend`（注入分类映射、分类存储、队列启动发送端）；
 5. 主题/语言解析（见 §6）；
@@ -120,13 +127,13 @@
 
 - **添加下载对话框（add_download_dialog.rs）**：独立原生窗口（默认 600×430），URL 输入 + 探测（probe）结果、文件名、保存文件夹（`rfd` 选择）、分类/队列、线程数、可展开的「高级」区（HTTP 头、下载来源页、限速、重复策略），支持 HLS 标记；可携带来自浏览器桥或 `--add` 的 `AddDownloadPrefill` 预填（多 URL 批量）。提交走 `DownloadManager::add_download`，可选立即开始/加入队列/暂停添加。
 - **进度窗口（progress_dialog.rs）**：每个活动下载可开独立进度窗口（默认 600×460），显示状态、已下载/总大小、速度、ETA/已用时长、断点续传支持、保存路径、错误信息与修复提示、分段（part）进度条；完成后切换为完成视图（500×240），准备中为紧凑窗口（380×140）；多窗口级联定位。
-- **设置对话框（settings_dialog/，模态）**：5 个 tab——
-  - **General**：语言（跟随系统/English/简体中文）、主题（跟随系统/暗/亮/Obsidian/Deep Ocean）、默认下载目录、「下载时弹进度窗口」、平均速度开关、更新区（检查更新、开机检查、自动下载安装）；
-  - **Download**：最大并发、默认线程数、稀疏文件、`.abdm` 后缀、动态分片、删除任务默认同时删本地文件；
-  - **Network**：全局限速、最大重试、超时、代理（直连/系统/手动/PAC，HTTP/SOCKS5 主机端口）、User-Agent、忽略 SSL；
-  - **Browser**：启用 bridge、HTTP 端口、API Key 鉴权、额外扩展 ID、Native Messaging 安装（Chrome/Edge/全部）与卸载、manifest 状态查询；
-  - **Windows**：开机自启注册/注销（`abdm_win::startup`）、`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）。
-  草稿式编辑（`SettingsDraft`），有脏检查、校验（如手动代理的主机/端口）、应用（热生效）与保存（落盘）两个出口。
+- **设置对话框（settings_dialog/，模态，默认 700×600）**：5 个 tab，每个 tab 用分组标题按「高频/基础 → 低频/高级 → 危险项」排序——
+  - **常规（General）**：外观与语言（界面语言、外观主题）→ 保存位置（默认保存目录）→ 启动（开机自动启动，仅 Windows；勾选后随保存/应用同步 HKCU Run，取消不会残留注册表项）→ 下载显示（开始下载时打开进度窗口、用平均速度计算剩余时间）→ 软件更新（当前版本 + 检查更新、启动时检查更新、自动下载更新）；
+  - **下载（Download）**：并发与分片（最大同时下载数、单任务默认线程数、动态拆分分片）→ 文件处理（NTFS 稀疏文件、`.incomplete` 后缀）→ 删除（删除任务默认同时删本地文件）；
+  - **网络（Network）**：代理（直连/系统/手动/PAC，手动时展开 HTTP/SOCKS5 主机端口，校验错误就近显示在代理区下方）→ 速度与容错（全局限速、最大重试次数、超时时间）→ 高级（User-Agent、忽略 SSL 证书错误）；
+  - **浏览器（Browser）**：本地 HTTP 桥接（启用 + 监听状态、HTTP 端口、API 密钥）→ 原生消息宿主（额外扩展 ID、Chrome/Edge/全部注册、全部注销、结果横幅、manifest 状态查询）；额外扩展 ID 仅被原生宿主注册使用，因此与注册按钮放在同一分组；
+  - **系统（System，原 Windows tab）**：Windows 系统集成——`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）。
+  草稿式编辑（`SettingsDraft`，校验逻辑在 `settings_dialog/validation.rs`），有脏检查与就近显示的表单校验：默认目录（最近已存在祖先必须是目录，对齐 Kotlin `FileUtils.canWriteInThisFolder`）、手动代理（非空/裸主机格式/端口 1..65535，拒绝 `http://` 前缀与裸 IPv6）、全局限速（启用时至少 1 KB/s）、Browser API Key（开启 `X-Api-Key` 校验时密钥不能为空）；任一错误会禁用保存/应用并在对应控件下方显示。`apply_settings_draft` 分步执行：先纯校验 + `HttpDownloaderClient::validate_config`（含手动代理 URL 预解析），再同步开机自启动、原子保存 `settings.json`/`proxy.json`、更新活客户端；任一步失败会回滚已做副作用并在页脚提示，不再把保存失败误报为成功。开机自启动走同一草稿语义。若新端口无法绑定，已保存的设置保留，但对话框保持打开并提示换端口重试。
 - **队列对话框（queue_dialog.rs）**：队列列表、新建队列、编辑名称/最大并发/队列空时自动停止、定时启停（起止时间 + 星期勾选）；主队列（Main）不可删除。
 - **分类对话框（category_dialog.rs）**：新建/编辑分类：名称、扩展名 CSV、URL 模式 CSV、是否使用独立路径及路径选择。
 - **删除确认**：表格内联模态，含「同时删除本地文件」勾选。

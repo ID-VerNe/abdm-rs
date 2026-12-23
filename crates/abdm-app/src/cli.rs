@@ -129,6 +129,29 @@ pub struct DownloadArgs {
     pub speed_limit: Option<u64>,
 }
 
+/// Returns `true` when the arguments describe a plain GUI launch that clap
+/// parses successfully with no subcommand.
+///
+/// Release binaries are Windows GUI-subsystem apps; they only re-attach to a
+/// parent terminal when the invocation is *not* GUI-only, so launching the GUI
+/// from a terminal never ties its lifetime to that console. Malformed
+/// invocations (`--port abc`, missing option values, unknown flags, `--help`,
+/// `--version`) return `false` so clap's diagnostics remain visible.
+#[cfg_attr(
+    not(all(windows, not(debug_assertions))),
+    allow(dead_code)
+)]
+pub fn is_gui_only_invocation<I, T>(args: I) -> bool
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    match Cli::try_parse_from(args) {
+        Ok(cli) => cli.command.is_none(),
+        Err(_) => false,
+    }
+}
+
 /// Parse `"Key: Value"` or `"Key=Value"` header CLI arguments.
 pub fn parse_header_arg(raw: &str) -> Option<(String, String)> {
     let idx = raw.find(':').or_else(|| raw.find('='))?;
@@ -267,6 +290,28 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn gui_only_invocation_detection() {
+        let gui = ["abdm-rs", "--minimized", "--port", "15152", "--data-dir", r"C:\Temp"];
+        assert!(is_gui_only_invocation(gui));
+        assert!(is_gui_only_invocation(["abdm-rs"]));
+        assert!(is_gui_only_invocation(["abdm-rs", "--background", "--debug"]));
+        assert!(is_gui_only_invocation(["abdm-rs", "--add=https://example.com/a.zip"]));
+
+        assert!(!is_gui_only_invocation(["abdm-rs", "integration", "port"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "download", "https://example.com/a"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--help"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--version"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--port"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--port", "abc"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--port=abc"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--port=70000"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--add"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--add", "--background"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--unknown"]));
+        assert!(!is_gui_only_invocation(["abdm-rs", "--minimized", "download", "x"]));
     }
 
     #[test]

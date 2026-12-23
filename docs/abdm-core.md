@@ -176,7 +176,7 @@ Error / Added(默认) / Paused / Downloading / Completed
 - `spawn_storage_io(f)`：用 `tokio::task::spawn_blocking` 执行阻塞 IO，join 错误映射为 `CoreError::Storage`。所有存储方法都经它把同步文件操作包装成 async。
 - `remove_file_if_exists`：忽略 NotFound 的删除。
 - `list_numeric_json_ids(folder)`：列出目录内 `<数字>.json` 文件名并排序返回 id（目录不存在返回空）。
-- `JsonFileStore`：单文件配置存储的复用骨架（`tokio::sync::Mutex` 串行写 + spawn_blocking），提供 `exists`/`read_opt`/`read_or_default`/`write`。
+- `JsonFileStore`：单文件配置存储的复用骨架（`tokio::sync::Mutex` 串行写 + spawn_blocking），提供 `exists`/`read_text_opt`/`read_opt`/`read_or_default`/`write`。
 
 ### 4.4 download_store.rs（`FileDownloadListStorage`）
 
@@ -256,7 +256,8 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 - 常量：`DEFAULT_API_PORT = 15151`、`APP_DATA_FOLDER_NAME = "ABDM-rs"`。
 - `SpeedLimitMode`：`Disabled`（默认）/ `Enabled` / `EnabledWhenBusy`；`SupportedSizeUnits`：二进制/十进制 × bits/bytes 四种（默认 `BinaryBytes`）。
 - `PerHostSettingsItem`：按 host 覆盖 `username`/`password`/`user_agent`/`thread_count`/`speed_limit`（全部 Option，serde 时省略 None）。
-- `AppSettings`（`#[serde(default)]`，对齐 Kotlin `IAppSettingsModel`）约 40 个字段，涵盖：主题/语言/字体/UI 缩放、下载参数（`thread_count` 默认 8、`max_concurrent_downloads` 默认 3、重试 3、动态分片、稀疏文件、`min_part_size`）、限速（`use_speed_limit` + `speed_limit` 默认 256 KiB）、通知声音、`default_download_folder`（默认 用户下载目录/ABDM）、API（默认启用、端口 15151、可选鉴权 key）、删除相关三项（取消时删部分文件、删除确认对话框「同时删除本地文件」预选项 `delete_local_file_by_default`，默认 **false**、磁盘已删除文件追踪）、单位、忽略 SSL 证书、默认使用分类、user_agent、加载时阻止添加、`request_timeout_secs`（30）、启动检查更新与自动下载更新（默认都开）。
+- `AppSettings`（对齐 Kotlin `IAppSettingsModel`）约 40 个字段，涵盖：主题/语言/字体/UI 缩放、下载参数（`thread_count` 默认 8、`max_concurrent_downloads` 默认 3、重试 3、动态分片、稀疏文件、`min_part_size`）、限速（`use_speed_limit` + `speed_limit` 默认 256 KiB）、通知声音、`default_download_folder`（默认 用户下载目录/ABDM）、API（默认启用、端口 15151、可选鉴权 key）、删除相关三项（取消时删部分文件、删除确认对话框「同时删除本地文件」预选项 `delete_local_file_by_default`，默认 **false**、磁盘已删除文件追踪）、单位、忽略 SSL 证书、默认使用分类、user_agent、加载时阻止添加、`request_timeout_secs`（30）、启动检查更新与自动下载更新（默认都开）。
+- `AppSettings` 自定义 `Deserialize` 按字段容错（`from_json_value_lenient`）：缺失/类型错误/未知值只把该字段退回默认值，保留其余有效字段，对齐 Kotlin schema 的逐属性 `catch(default)`；随后 `sanitized()` 校正线程数（1..=256）、并发/重试上限 1024、限速不能为 0、`min_part_size` 夹在 [1 KiB, 2 GiB]、`api_port` ≤ 65000，并在启用鉴权但 key 全空白时关闭鉴权要求。`FileAppSettingsStorage::load` 对语法损坏的 JSON 记录 warn 后返回默认设置，而不是让整份配置错误上抛。
 - 方法：`effective_global_speed_limit()`（Disabled → 0，否则 `speed_limit`）；`to_download_settings()` 把 AppSettings 投影为引擎用的 `DownloadSettings`（thread_count 至少 1，min_part_size clamp 到 [1 KiB, 2 GiB]）。
 - `default_app_data_dir()`：`dirs::data_local_dir()/ABDM-rs`（失败回退当前目录）；`default_download_dir()`：系统下载目录（多级回退到 home/Downloads）。
 

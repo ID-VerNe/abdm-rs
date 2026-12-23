@@ -1,8 +1,19 @@
+// Release builds are linked as Windows GUI-subsystem binaries so launching
+// the app from Explorer / the installer / Windows Run never opens a console
+// window. CLI subcommands re-attach to the parent console in `main()`.
+// (`not(test)` keeps `cargo test --release` output visible.)
+#![cfg_attr(
+    all(not(debug_assertions), not(test), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
+mod autostart;
 mod backend;
 mod cli;
 mod gui;
 mod headless;
 mod i18n;
+mod logging;
 mod native_host;
 mod theme;
 mod updater;
@@ -14,25 +25,8 @@ use abdm_bridge::client::BridgeClient;
 use abdm_core::{AppSettingsStorage, FileAppSettingsStorage, StoragePaths, TransactionalFileSaver};
 use anyhow::Result;
 use clap::Parser;
-use tracing_subscriber::EnvFilter;
 
 use crate::cli::{Cli, Commands, IntegrationCmd, NativeMessagingCmd};
-
-fn init_logging(debug: bool, to_stderr_only: bool) {
-    let level = if debug { "debug" } else { "info" };
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(format!("abdm_app={level},abdm_engine={level},abdm_bridge={level},abdm_win={level},warn")));
-    if to_stderr_only {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_writer(std::io::stderr)
-            .try_init();
-    } else {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .try_init();
-    }
-}
 
 fn load_configured_port(data_dir: Option<&std::path::Path>, override_port: Option<u16>) -> u16 {
     if let Some(p) = override_port {
@@ -56,6 +50,15 @@ fn load_configured_port(data_dir: Option<&std::path::Path>, override_port: Optio
 }
 
 fn main() -> Result<()> {
+    // GUI-subsystem release binaries have no console of their own. When a CLI
+    // subcommand is invoked from a terminal, re-attach to that terminal before
+    // clap parses (so `--help`, errors and command output remain visible).
+    // Launch from Explorer has no parent console and stays silent.
+    #[cfg(all(windows, not(debug_assertions)))]
+    if !cli::is_gui_only_invocation(std::env::args_os()) {
+        let _ = abdm_win::console::attach_parent_console();
+    }
+
     let cli = Cli::parse();
 
     let is_native_run = matches!(
@@ -65,7 +68,15 @@ fn main() -> Result<()> {
         })
     );
     // Keep stdout completely clean for Native Messaging binary stdio framing.
-    init_logging(cli.debug, is_native_run);
+    if cli.command.is_some() {
+        logging::init_cli_logging(cli.debug, is_native_run);
+    } else {
+        let storage = match cli.data_dir.as_deref() {
+            Some(dir) => StoragePaths::new(dir),
+            None => StoragePaths::default_paths(),
+        };
+        logging::init_gui_logging(cli.debug, &storage.log_file());
+    }
 
     match cli.command {
         Some(Commands::NativeMessaging { command }) => match command {

@@ -124,7 +124,19 @@ impl FileAppSettingsStorage {
 #[async_trait]
 impl AppSettingsStorage for FileAppSettingsStorage {
     async fn load(&self) -> Result<AppSettings> {
-        self.store.read_or_default().await
+        // Tolerate malformed/partially-invalid files: a broken syntax falls
+        // back to defaults, while a valid JSON object recovers field by field.
+        let Some(text) = self.store.read_text_opt().await? else {
+            return Ok(AppSettings::default());
+        };
+        let value: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(e) => {
+                tracing::warn!("Failed to parse settings file, using defaults: {e}");
+                return Ok(AppSettings::default());
+            }
+        };
+        Ok(serde_json::from_value::<AppSettings>(value).unwrap_or_default())
     }
 
     async fn save(&self, settings: &AppSettings) -> Result<()> {

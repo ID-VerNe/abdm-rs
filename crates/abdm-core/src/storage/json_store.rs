@@ -73,6 +73,12 @@ impl JsonFileStore {
         self.file.exists()
     }
 
+    pub async fn read_text_opt(&self) -> Result<Option<String>> {
+        let file = self.file.clone();
+        let saver = self.saver.clone();
+        spawn_storage_io(move || saver.read_text(&file)).await
+    }
+
     pub async fn read_opt<T: DeserializeOwned + Send + 'static>(&self) -> Result<Option<T>> {
         let file = self.file.clone();
         let saver = self.saver.clone();

@@ -279,6 +279,31 @@ impl Strings {
         }
     }
 
+    pub fn fmt_autostart_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not update “Start with Windows”: {err}."),
+            Locale::ZhCn => format!("无法更新“开机自动启动”设置：{err}。"),
+        }
+    }
+
+    pub fn fmt_settings_save_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not save settings: {err}."),
+            Locale::ZhCn => format!("保存设置失败：{err}。"),
+        }
+    }
+
+    pub fn fmt_bridge_start_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => {
+                format!("Settings saved, but the local HTTP bridge could not start: {err}. Pick another port and apply again.")
+            }
+            Locale::ZhCn => {
+                format!("设置已保存，但本地 HTTP 桥接启动失败：{err}。请更换端口后重新应用。")
+            }
+        }
+    }
+
     pub fn fmt_moved_to_queue(&self, queue_name: &str) -> String {
         match self.locale {
             Locale::En => format!("Moved to queue \"{queue_name}\"."),

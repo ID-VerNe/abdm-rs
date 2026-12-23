@@ -48,6 +48,16 @@ impl StoragePaths {
         self.base_dir.join("proxy.json")
     }
 
+    /// Directory holding GUI diagnostic logs (`<base_dir>\logs`).
+    pub fn logs_dir(&self) -> PathBuf {
+        self.base_dir.join("logs")
+    }
+
+    /// GUI log file path (`<base_dir>\logs\abdm-rs.log`).
+    pub fn log_file(&self) -> PathBuf {
+        self.logs_dir().join("abdm-rs.log")
+    }
+
     pub fn ensure_dirs(&self) -> Result<()> {
         fs::create_dir_all(&self.base_dir)?;
         fs::create_dir_all(self.downloads_dir())?;

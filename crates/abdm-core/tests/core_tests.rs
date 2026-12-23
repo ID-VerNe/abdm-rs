@@ -308,6 +308,42 @@ async fn transactional_file_saver_and_all_storages_roundtrip() {
     );
 }
 
+#[tokio::test]
+async fn settings_storage_recovers_per_field_and_tolerates_broken_json() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::new(tmp.path());
+    let store = FileAppSettingsStorage::new(paths.app_settings_file(), TransactionalFileSaver::new());
+    fs::create_dir_all(paths.app_settings_file().parent().unwrap()).unwrap();
+    fs::write(
+        paths.app_settings_file(),
+        r#"{
+            "theme": "light",
+            "thread_count": "not-a-number",
+            "api_port": 70000,
+            "speed_limit": 0,
+            "min_part_size": 1,
+            "api_auth_enabled": true,
+            "api_auth_key": "   ",
+            "default_download_folder": "D:/custom"
+        }"#,
+    )
+    .unwrap();
+    let loaded = store.load().await.unwrap();
+    let defaults = AppSettings::default();
+    assert_eq!(loaded.theme, "light");
+    assert_eq!(loaded.default_download_folder, "D:/custom");
+    assert_eq!(loaded.thread_count, defaults.thread_count);
+    assert_eq!(loaded.api_port, defaults.api_port);
+    assert_eq!(loaded.speed_limit, defaults.speed_limit);
+    assert_eq!(loaded.min_part_size, defaults.min_part_size);
+    assert!(!loaded.api_auth_enabled);
+    assert_eq!(loaded.api_auth_key, "   ");
+
+    fs::write(paths.app_settings_file(), "{ broken json").unwrap();
+    let recovered = store.load().await.unwrap();
+    assert_eq!(recovered, defaults);
+}
+
 // ---------------------------------------------------------------------------
 // QueueManager & ScheduleTimes
 // ---------------------------------------------------------------------------
