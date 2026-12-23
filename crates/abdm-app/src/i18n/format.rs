@@ -213,38 +213,6 @@ impl Strings {
         }
     }
 
-    pub fn fmt_eta_seconds(&self, secs: u64) -> String {
-        if secs == 0 {
-            return match self.locale {
-                Locale::En => "0s".to_string(),
-                Locale::ZhCn => "0秒".to_string(),
-            };
-        }
-        let hours = secs / 3600;
-        let mins = (secs % 3600) / 60;
-        let rem = secs % 60;
-        match self.locale {
-            Locale::En => {
-                if hours > 0 {
-                    format!("{hours}h {mins:02}m")
-                } else if mins > 0 {
-                    format!("{mins}m {rem:02}s")
-                } else {
-                    format!("{rem}s")
-                }
-            }
-            Locale::ZhCn => {
-                if hours > 0 {
-                    format!("{hours}小时{mins:02}分")
-                } else if mins > 0 {
-                    format!("{mins}分{rem:02}秒")
-                } else {
-                    format!("{rem}秒")
-                }
-            }
-        }
-    }
-
     pub fn fmt_delete_prompt(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("Remove \"{name}\" from the list?"),

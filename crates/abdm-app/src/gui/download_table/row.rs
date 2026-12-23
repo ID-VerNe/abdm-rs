@@ -10,8 +10,7 @@ use super::super::widgets::{
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
 use crate::view_model::{
-    format_eta_localized, format_optional_bytes_localized, format_speed, format_timestamp_ms,
-    RowSummary,
+    format_eta, format_optional_bytes_localized, format_speed, format_timestamp_ms, RowSummary,
 };
 
 pub(super) struct RowRenderContext<'a> {
@@ -178,7 +177,7 @@ pub(super) fn render_download_row(
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
                 ui.add(egui::Label::new(
-                    RichText::new(format_eta_localized(row.eta_secs, s)).monospace(),
+                    RichText::new(format_eta(row.eta_secs)).monospace(),
                 ));
             },
         );

@@ -13,7 +13,7 @@ use super::AbdmApp;
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
 use crate::view_model::{
-    format_bytes, format_elapsed_ms, format_eta_localized, format_optional_bytes_localized,
+    format_bytes, format_elapsed_ms, format_eta, format_optional_bytes_localized,
     format_speed,
 };
 
@@ -354,7 +354,7 @@ fn render_active_progress_body(
             ui.label(
                 RichText::new(format!(
                     "{} / {}",
-                    format_eta_localized(a.remaining_time, s),
+                    format_eta(a.remaining_time),
                     format_elapsed_ms(elapsed_ms)
                 ))
                 .monospace(),

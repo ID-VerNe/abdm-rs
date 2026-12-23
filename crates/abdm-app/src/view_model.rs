@@ -137,17 +137,9 @@ pub fn format_speed(bytes_per_sec: u64) -> String {
     }
 }
 
-/// Format remaining seconds using the active locale.
-pub fn format_eta_localized(seconds: Option<u64>, s: &Strings) -> String {
-    match seconds {
-        Some(secs) => s.fmt_eta_seconds(secs),
-        None => "—".to_string(),
-    }
-}
-
-/// Format elapsed milliseconds into `HH:MM:SS` or `MM:SS`.
-pub fn format_elapsed_ms(ms: u64) -> String {
-    let total_secs = ms / 1000;
+/// Format a duration in seconds as a locale-independent clock string:
+/// `MM:SS` under an hour, `HH:MM:SS` from an hour onward.
+pub fn format_duration_secs(total_secs: u64) -> String {
     let hours = total_secs / 3600;
     let mins = (total_secs % 3600) / 60;
     let secs = total_secs % 60;
@@ -156,6 +148,19 @@ pub fn format_elapsed_ms(ms: u64) -> String {
     } else {
         format!("{mins:02}:{secs:02}")
     }
+}
+
+/// Format remaining seconds using the same clock format as elapsed time in every locale.
+pub fn format_eta(seconds: Option<u64>) -> String {
+    match seconds {
+        Some(secs) => format_duration_secs(secs),
+        None => "—".to_string(),
+    }
+}
+
+/// Format elapsed milliseconds into `HH:MM:SS` or `MM:SS`.
+pub fn format_elapsed_ms(ms: u64) -> String {
+    format_duration_secs(ms / 1000)
 }
 
 /// Format Unix epoch milliseconds into local `"YYYY-MM-DD HH:MM"`.
@@ -341,17 +346,18 @@ mod tests {
         assert_eq!(format_speed(0), "—");
         assert_eq!(format_speed(1024 * 1024), "1.00 MB/s");
 
-        assert_eq!(format_eta_localized(None, en), "—");
-        assert_eq!(format_eta_localized(Some(45), en), "45s");
-        assert_eq!(format_eta_localized(Some(135), en), "2m 15s");
-        assert_eq!(format_eta_localized(Some(3900), en), "1h 05m");
-        assert_eq!(format_eta_localized(Some(135), zh), "2分15秒");
+        assert_eq!(format_eta(None), "—");
+        assert_eq!(format_eta(Some(0)), "00:00");
+        assert_eq!(format_eta(Some(45)), "00:45");
+        assert_eq!(format_eta(Some(135)), "02:15");
+        assert_eq!(format_eta(Some(3900)), "01:05:00");
 
         assert_eq!(RowStatusKind::Paused.localized_label(en), "Paused");
         assert_eq!(RowStatusKind::Paused.localized_label(zh), "已暂停");
         assert_eq!(RowStatusKind::Error.localized_label(en), "Error");
         assert_eq!(RowStatusKind::Error.localized_label(zh), "出错");
 
+        assert_eq!(format_elapsed_ms(0), "00:00");
         assert_eq!(format_elapsed_ms(65_000), "01:05");
         assert_eq!(format_elapsed_ms(3_661_000), "01:01:01");
         assert_eq!(format_timestamp_ms(0), "—");

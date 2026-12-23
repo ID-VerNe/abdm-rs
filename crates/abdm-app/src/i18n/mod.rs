@@ -442,10 +442,6 @@ mod tests {
             assert!(s.fmt_status_preparing_pct(35).contains("35%"));
             assert!(s.fmt_status_retrying(2.5).contains("2.5"));
             assert!(s.fmt_status_error("404").contains("404"));
-            assert_non_empty("fmt_eta_seconds(0)", &s.fmt_eta_seconds(0));
-            assert_non_empty("fmt_eta_seconds(45)", &s.fmt_eta_seconds(45));
-            assert_non_empty("fmt_eta_seconds(125)", &s.fmt_eta_seconds(125));
-            assert_non_empty("fmt_eta_seconds(3720)", &s.fmt_eta_seconds(3720));
             assert!(s.fmt_delete_prompt("file.bin").contains("file.bin"));
             assert!(s.fmt_delete_prompt_count(3).contains('3'));
             assert!(s.fmt_native_host_installed("Chrome").contains("Chrome"));

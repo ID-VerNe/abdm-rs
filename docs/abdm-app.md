@@ -180,9 +180,9 @@
 
 - **编译期目录**：`Strings`（catalog.rs）是 `const` 结构体，除 `locale` 外分 15 组字符串字段（common/toolbar/sidebar/table/status_bar/empty/add_dialog/progress/settings/queue/category/delete_confirm/update/toast/tray）；`en.rs` 与 `zh_cn.rs` 各自完整实现 `EN`/`ZH_CN`，漏字段即编译失败，配合 mod.rs 的测试逐字段断言非空，保证零缺键。
 - **两层解析**：`LanguagePref`（system/en/zh-CN，持久化到 `AppSettings.language`，`from_option` 宽松解析各种 BCP-47 变体）+ `Locale`（En/ZhCn，最终 UI 语言）。`System` 偏好按 `abdm_win::appearance::system_locale()` 的 OS 区域解析：zh/zh-CN/zh-SG/zh-Hans* → 简中，其余 → 英文。`get(locale)` 返回 `&'static Strings`。
-- **格式化器（format.rs）**：带参数的本地化消息（如 `fmt_bridge_listening(port)`、`fmt_eta_seconds`、`fmt_update_downloading(pct)` 等），按 locale 分支生成，避免手工拼接。
+- **格式化器（format.rs）**：带参数的本地化消息（如 `fmt_bridge_listening(port)`、`fmt_update_downloading(pct)` 等），按 locale 分支生成，避免手工拼接。
 - **动态切换**：设置中改语言 → `apply_language_pref` 重解析 locale、刷新 `strings` 引用、更新托盘文案，并持久化。
-- 数字/时间格式化（`format_bytes`、`format_speed`、`format_elapsed_ms`、`format_timestamp_ms`）在 `view_model.rs`，与 locale 无关的部分保持统一（IEC 单位 `12.34 MB`）。
+- 数字/时间格式化（`format_bytes`、`format_speed`、`format_duration_secs`、`format_elapsed_ms`、`format_timestamp_ms`）在 `view_model.rs`，与 locale 无关的部分保持统一（IEC 单位 `12.34 MB`）；剩余时间与已用时间在所有语言下都使用 `MM:SS`/`HH:MM:SS` 时钟格式（如 `02:15`、`01:05:00`）。
 
 ## 7. 与 abdm-bridge 的接线（backend.rs + gui/mod.rs）
 
@@ -215,7 +215,7 @@
 - `RowStatusKind`：9 种状态桶（Downloading/Resuming/Preparing/Retrying/Waiting/Paused/Added/Error/Finished），带本地化标签与分组判定（active/finished/paused-or-idle/error）。
 - `SidebarFilter`：All/Downloading/Finished/Paused/Error/Queue(id)/Category(id)。
 - `filter_and_sort_rows`：过滤（含名称/链接/分类名的搜索子串）+ 排序（8 列，id 作稳定次序 tiebreak），GUI 与单测共用。
-- 格式化函数：`format_bytes`（IEC）、`format_speed`、`format_eta_localized`、`format_elapsed_ms`、`format_timestamp_ms`（本地时区 `YYYY-MM-DD HH:MM`）。
+- 格式化函数：`format_bytes`（IEC）、`format_speed`、`format_duration_secs`、`format_eta`、`format_elapsed_ms`、`format_timestamp_ms`（本地时区 `YYYY-MM-DD HH:MM`）。
 
 ## 10. 构建期资源（build.rs 与 resources/）
 
