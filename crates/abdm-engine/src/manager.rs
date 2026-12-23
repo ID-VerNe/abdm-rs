@@ -5,7 +5,9 @@
 
 use crate::error::{EngineError, EngineResult};
 use crate::hls_downloader::HlsDownloadJob;
-use crate::http_client::{HttpClientConfig, HttpDownloaderClient, HttpResponseInfo, RequestCredentials};
+use crate::http_client::{
+    HttpClientConfig, HttpDownloaderClient, HttpResponseInfo, RequestCredentials,
+};
 use crate::http_downloader::HttpDownloadJob;
 use crate::job::{
     new_event_channel, validate_folder_path, DownloadJob, DownloadManagerEvent, JobContext,
@@ -96,10 +98,9 @@ impl DownloadManager {
     pub fn from_config(config: DownloadManagerConfig) -> EngineResult<Arc<Self>> {
         config.storage_paths.ensure_dirs()?;
         let saver = TransactionalFileSaver::new();
-        let download_storage: Arc<dyn DownloadListStorage> = Arc::new(FileDownloadListStorage::new(
-            config.storage_paths.downloads_dir(),
-            saver.clone(),
-        ));
+        let download_storage: Arc<dyn DownloadListStorage> = Arc::new(
+            FileDownloadListStorage::new(config.storage_paths.downloads_dir(), saver.clone()),
+        );
         let part_storage: Arc<dyn PartListStorage> = Arc::new(FilePartListStorage::new(
             config.storage_paths.parts_dir(),
             saver.clone(),
@@ -272,7 +273,9 @@ impl DownloadManager {
         validate_folder_path(folder)?;
 
         if item.name().trim().is_empty() {
-            return Err(EngineError::InvalidFileName("filename is empty".to_string()));
+            return Err(EngineError::InvalidFileName(
+                "filename is empty".to_string(),
+            ));
         }
         let clean_name = if is_valid_windows_filename(item.name()) {
             item.name().to_string()
@@ -511,20 +514,30 @@ impl DownloadManager {
         let context = self.contexts.read().get(&id).cloned().unwrap_or_default();
         match (item_opt, existing_job_status) {
             (None, _) => return Err(EngineError::NotFound(id)),
-            (Some(item), Some(DownloadJobStatus::Finished))
-            | (Some(item), None)
+            (Some(item), Some(DownloadJobStatus::Finished)) | (Some(item), None)
                 if item.status() == DownloadStatus::Completed =>
             {
                 return Ok(DownloadManagerEvent::JobCompleted { item, context });
             }
-            (Some(item), Some(DownloadJobStatus::Canceled { reason, is_normal: false })) => {
+            (
+                Some(item),
+                Some(DownloadJobStatus::Canceled {
+                    reason,
+                    is_normal: false,
+                }),
+            ) => {
                 return Ok(DownloadManagerEvent::JobError {
                     item,
                     context,
                     reason,
                 });
             }
-            (Some(item), Some(DownloadJobStatus::Canceled { is_normal: true, .. })) => {
+            (
+                Some(item),
+                Some(DownloadJobStatus::Canceled {
+                    is_normal: true, ..
+                }),
+            ) => {
                 return Ok(DownloadManagerEvent::JobPaused { item, context });
             }
             _ => {}
@@ -639,5 +652,93 @@ fn pick_unique_name(
                 .unwrap_or("download")
                 .to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abdm_core::{HttpDownloadCredentials, HttpDownloadItem};
+    use std::collections::HashSet;
+
+    fn http_item(id: DownloadId, folder: &Path, name: &str) -> DownloadItem {
+        let mut item = DownloadItem::Http(HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new("https://example.test/file.bin"),
+            0,
+            folder.to_string_lossy().into_owned(),
+            name,
+        ));
+        item.set_id(id);
+        item
+    }
+
+    #[test]
+    fn pick_unique_name_returns_base_when_no_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("unique.bin");
+        let name = pick_unique_name(&target, &[], &HashSet::new());
+        assert_eq!(name, "unique.bin");
+    }
+
+    #[test]
+    fn pick_unique_name_numbers_past_existing_files_with_and_without_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("movie.mkv");
+        std::fs::write(&target, b"a").unwrap();
+        assert_eq!(
+            pick_unique_name(&target, &[], &HashSet::new()),
+            "movie_1.mkv"
+        );
+        std::fs::write(dir.path().join("movie_1.mkv"), b"b").unwrap();
+        assert_eq!(
+            pick_unique_name(&target, &[], &HashSet::new()),
+            "movie_2.mkv"
+        );
+
+        let no_ext = dir.path().join("README");
+        std::fs::write(&no_ext, b"a").unwrap();
+        assert_eq!(pick_unique_name(&no_ext, &[], &HashSet::new()), "README_1");
+    }
+
+    #[test]
+    fn pick_unique_name_avoids_case_insensitive_db_collision_in_same_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Report.PDF");
+        let same_folder = http_item(1, dir.path(), "report.pdf");
+        let other_folder = http_item(2, other_dir.path(), "Report.PDF");
+
+        // Different folder does not collide.
+        assert_eq!(
+            pick_unique_name(
+                &target,
+                std::slice::from_ref(&other_folder),
+                &HashSet::new()
+            ),
+            "Report.PDF"
+        );
+        // Same folder + case-insensitive name collides -> numbered.
+        assert_eq!(
+            pick_unique_name(&target, std::slice::from_ref(&same_folder), &HashSet::new()),
+            "Report_1.PDF"
+        );
+        // A removed ID is ignored when checking DB collisions.
+        let removed = HashSet::from([same_folder.id()]);
+        assert_eq!(
+            pick_unique_name(&target, &[same_folder], &removed),
+            "Report.PDF"
+        );
+    }
+
+    #[test]
+    fn numbered_path_fallback_yields_next_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("overflow.bin");
+        std::fs::write(&target, b"existing").unwrap();
+        let numbered = numbered_path(&target);
+        assert_eq!(
+            numbered.file_name().unwrap().to_str().unwrap(),
+            "overflow_1.bin"
+        );
     }
 }

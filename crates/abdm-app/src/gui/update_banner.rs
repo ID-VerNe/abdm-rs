@@ -212,3 +212,31 @@ fn short_reason(reason: &str) -> String {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_percent_handles_missing_zero_and_clamped_totals() {
+        assert_eq!(progress_percent(10, None), 0);
+        assert_eq!(progress_percent(10, Some(0)), 0);
+        assert_eq!(progress_percent(50, Some(200)), 25);
+        assert_eq!(progress_percent(1, Some(3)), 33);
+        assert_eq!(progress_percent(250, Some(200)), 100);
+        assert_eq!(progress_percent(0, Some(200)), 0);
+    }
+
+    #[test]
+    fn short_reason_trims_and_truncates_long_unicode_reason() {
+        assert_eq!(short_reason("   "), "");
+        assert_eq!(short_reason("  network down  "), "network down");
+        let exact = "a".repeat(120);
+        assert_eq!(short_reason(&exact), exact);
+        let long = "下载失败原因".repeat(30);
+        let shortened = short_reason(&long);
+        assert_eq!(shortened.chars().count(), 120);
+        assert!(shortened.ends_with('…'));
+        assert!(shortened.chars().take(119).all(|c| long.contains(c)));
+    }
+}

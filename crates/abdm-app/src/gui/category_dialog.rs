@@ -201,3 +201,42 @@ impl AbdmApp {
         self.persist_categories();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_empty_uses_default_folder_and_empty_filters() {
+        let state = CategoryDialogState::new_empty("D:\\Downloads");
+        assert_eq!(state.selected_id, None);
+        assert!(state.name.is_empty());
+        assert_eq!(state.path, "D:\\Downloads");
+        assert!(state.use_path);
+        assert!(state.extensions_csv.is_empty());
+        assert!(state.url_patterns_csv.is_empty());
+        assert!(!state.submitted_once);
+    }
+
+    #[test]
+    fn from_category_maps_filters_and_path_switch() {
+        let category = Category {
+            id: 9,
+            name: "Videos".to_string(),
+            icon: "film".to_string(),
+            path: "E:\\Media".to_string(),
+            use_path: false,
+            accepted_file_types: vec!["mp4".to_string(), "mkv".to_string()],
+            accepted_url_patterns: vec!["*youtube*".to_string()],
+            items: Vec::new(),
+        };
+        let state = CategoryDialogState::from_category(&category);
+        assert_eq!(state.selected_id, Some(9));
+        assert_eq!(state.name, "Videos");
+        assert_eq!(state.path, "E:\\Media");
+        assert!(!state.use_path);
+        assert_eq!(state.extensions_csv, "mp4, mkv");
+        assert_eq!(state.url_patterns_csv, "*youtube*");
+        assert!(!state.submitted_once);
+    }
+}

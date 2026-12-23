@@ -183,3 +183,21 @@ pub(super) fn root_window_hwnd(frame: &eframe::Frame) -> Option<isize> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{get, Locale};
+
+    #[test]
+    fn tray_labels_follow_selected_locale() {
+        for locale in [Locale::En, Locale::ZhCn] {
+            let strings = get(locale);
+            let labels = tray_labels(strings);
+            assert_eq!(labels.tooltip, strings.tray.tooltip);
+            assert_eq!(labels.show_window, strings.tray.show_window);
+            assert_eq!(labels.exit, strings.tray.exit);
+            assert!(!labels.tooltip.trim().is_empty());
+        }
+    }
+}

@@ -273,3 +273,71 @@ impl AbdmApp {
         state.feedback = Some((true, s.queue.updated.to_string()));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{get, Locale};
+
+    #[test]
+    fn from_model_maps_all_fields_and_selected_days() {
+        let mut q = QueueModel::new(7, "Night");
+        q.max_concurrent = 3;
+        q.stop_queue_on_empty = true;
+        q.scheduled_times.start_time = NaiveTime::from_hms_opt(22, 30, 0).unwrap();
+        q.scheduled_times.end_time = NaiveTime::from_hms_opt(6, 0, 0).unwrap();
+        q.scheduled_times.enabled_start_time = true;
+        q.scheduled_times.enabled_end_time = false;
+        q.scheduled_times.days_of_week.clear();
+        q.scheduled_times.days_of_week.insert(DayOfWeek::Monday);
+        q.scheduled_times.days_of_week.insert(DayOfWeek::Sunday);
+
+        let state = QueueDialogState::from_model(&q);
+        assert_eq!(state.selected_id, 7);
+        assert_eq!(state.edit_name, "Night");
+        assert_eq!(state.edit_max_concurrent, 3);
+        assert!(state.edit_stop_on_empty);
+        assert!(state.edit_sched_start_enabled);
+        assert!(!state.edit_sched_end_enabled);
+        assert_eq!(state.edit_start_time, "22:30");
+        assert_eq!(state.edit_end_time, "06:00");
+        assert!(state.edit_days[0]);
+        assert!(state.edit_days[6]);
+        assert!(!state.edit_days[1]);
+        assert!(state.new_queue_name.is_empty());
+        assert!(state.feedback.is_none());
+    }
+
+    #[test]
+    fn validate_edits_collects_name_time_and_days_errors_and_accepts_valid_input() {
+        let s = get(Locale::En);
+        let mut state = QueueDialogState::from_model(&QueueModel::new(1, "Main"));
+        state.edit_name = "   ".to_string();
+        state.edit_sched_start_enabled = true;
+        state.edit_start_time = "25:00".to_string();
+        state.edit_sched_end_enabled = true;
+        state.edit_end_time = "not-a-time".to_string();
+        state.edit_days = [false; 7];
+        assert_eq!(
+            state.validate_edits(s),
+            vec![
+                s.queue.err_name_empty,
+                s.queue.err_time_invalid,
+                s.queue.err_days_empty
+            ]
+        );
+
+        state.edit_name = "Main".to_string();
+        state.edit_start_time = " 22:15 ".to_string();
+        state.edit_end_time = "06:00".to_string();
+        state.edit_days[2] = true;
+        assert!(state.validate_edits(s).is_empty());
+
+        state.edit_sched_end_enabled = false;
+        state.edit_end_time = "garbage".to_string();
+        assert!(state.validate_edits(s).is_empty());
+        state.edit_sched_start_enabled = false;
+        state.edit_days = [false; 7];
+        assert!(state.validate_edits(s).is_empty());
+    }
+}

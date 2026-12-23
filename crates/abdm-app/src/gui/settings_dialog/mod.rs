@@ -1,4 +1,5 @@
 mod tabs;
+mod transaction;
 mod validation;
 
 use std::sync::atomic::Ordering;
@@ -6,6 +7,7 @@ use std::sync::atomic::Ordering;
 use abdm_bridge::native_messaging::manifest::ManifestStatus;
 use abdm_core::{AppSettings, AppSettingsStorage, ProxyData, ProxyStorage};
 use egui::{RichText, Vec2};
+use transaction::{ApplyBackend, ApplyFailure, ApplyStage};
 
 use super::widgets::{
     build_http_config, dialog_screen_limit, inline_banner, modal_scrim, primary_button,
@@ -15,6 +17,48 @@ use super::{AbdmApp, ToastKind};
 use crate::i18n::LanguagePref;
 use crate::native_host::query_all_manifest_statuses;
 use crate::theme::ThemePreference;
+
+struct AppApplyBackend<'a> {
+    app: &'a mut AbdmApp,
+}
+
+impl ApplyBackend for AppApplyBackend<'_> {
+    fn sync_autostart(&mut self, enabled: bool) -> Result<(), String> {
+        crate::autostart::sync(enabled)
+    }
+
+    fn save_settings(&mut self, settings: &AppSettings) -> Result<(), String> {
+        self.app
+            .rt
+            .block_on(self.app.settings_storage.save(settings))
+            .map_err(|e| e.to_string())
+    }
+
+    fn save_proxy(&mut self, proxy: &ProxyData) -> Result<(), String> {
+        self.app
+            .rt
+            .block_on(self.app.proxy_storage.save(proxy))
+            .map_err(|e| e.to_string())
+    }
+
+    fn update_http_config(&mut self, config: &abdm_engine::HttpClientConfig) -> Result<(), String> {
+        self.app
+            .manager
+            .http_client()
+            .update_config(config.clone())
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn apply_failure_message(s: &crate::i18n::Strings, failure: ApplyFailure) -> String {
+    match failure.stage {
+        ApplyStage::Autostart => s.fmt_autostart_failed(&failure.detail),
+        ApplyStage::SettingsSave | ApplyStage::ProxySave => {
+            s.fmt_settings_save_failed(&failure.detail)
+        }
+        ApplyStage::HttpConfig => s.fmt_invalid_proxy_config(&failure.detail),
+    }
+}
 
 pub(super) const DEEPLINK_SCHEME: &str = "abdm";
 
@@ -44,8 +88,8 @@ impl SettingsDraft {
     pub fn is_dirty(&self, live_settings: &AppSettings, live_proxy: &ProxyData) -> bool {
         let mut s_cmp = self.settings.clone();
         s_cmp.speed_limit = self.speed_limit_kbps.saturating_mul(1024);
-        let port_dirty = self.proxy_port_str.trim()
-            != live_proxy.proxy_with_rules.proxy.port.to_string();
+        let port_dirty =
+            self.proxy_port_str.trim() != live_proxy.proxy_with_rules.proxy.port.to_string();
         s_cmp != *live_settings || self.proxy != *live_proxy || port_dirty
     }
 }
@@ -56,7 +100,7 @@ impl AbdmApp {
         let deeplink_registered =
             abdm_win::deeplink::is_registered(DEEPLINK_SCHEME).unwrap_or(false);
         // Sub-KB persisted limits round up to 1 KB/s in the UI so opening the dialog
-// never blocks saving on a value the original app accepted.
+        // never blocks saving on a value the original app accepted.
         let speed_limit_kbps = if self.settings.speed_limit == 0 {
             0
         } else {
@@ -170,18 +214,17 @@ impl AbdmApp {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if let Some((ok, msg)) = &draft.feedback {
-                        ui.label(
-                            RichText::new(msg)
-                                .small()
-                                .color(if *ok { p.success } else { p.error }),
-                        );
+                        ui.label(RichText::new(msg).small().color(if *ok {
+                            p.success
+                        } else {
+                            p.error
+                        }));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if primary_button(ui, s.settings.save, form_valid, p).clicked() {
                             save_clicked = true;
                         }
-                        if secondary_button_enabled(ui, s.settings.apply, form_valid, p).clicked()
-                        {
+                        if secondary_button_enabled(ui, s.settings.apply, form_valid, p).clicked() {
                             apply_clicked = true;
                         }
                         if secondary_button(ui, s.settings.cancel, p).clicked() {
@@ -241,28 +284,18 @@ impl AbdmApp {
         //    state (registry entry, settings.json, proxy.json, live client).
         let old_settings = self.settings.clone();
         let old_proxy = self.proxy_data.clone();
-        let old_autostart = old_settings.auto_start_on_boot;
 
-        if let Err(e) = crate::autostart::sync(draft.settings.auto_start_on_boot) {
-            draft.feedback = Some((false, s.fmt_autostart_failed(&e)));
-            return false;
-        }
-        if let Err(e) = self.rt.block_on(self.settings_storage.save(&draft.settings)) {
-            let _ = crate::autostart::sync(old_autostart);
-            draft.feedback = Some((false, s.fmt_settings_save_failed(&e.to_string())));
-            return false;
-        }
-        if let Err(e) = self.rt.block_on(self.proxy_storage.save(&draft.proxy)) {
-            let _ = self.rt.block_on(self.settings_storage.save(&old_settings));
-            let _ = crate::autostart::sync(old_autostart);
-            draft.feedback = Some((false, s.fmt_settings_save_failed(&e.to_string())));
-            return false;
-        }
-        if let Err(e) = self.manager.http_client().update_config(http_cfg) {
-            let _ = self.rt.block_on(self.settings_storage.save(&old_settings));
-            let _ = self.rt.block_on(self.proxy_storage.save(&old_proxy));
-            let _ = crate::autostart::sync(old_autostart);
-            draft.feedback = Some((false, s.fmt_invalid_proxy_config(&e.to_string())));
+        let mut backend = AppApplyBackend { app: self };
+        if let Err(failure) = transaction::apply_transaction(
+            &mut backend,
+            &old_settings,
+            &old_proxy,
+            &draft.settings,
+            &draft.proxy,
+            &http_cfg,
+        ) {
+            let msg = apply_failure_message(self.strings, failure);
+            draft.feedback = Some((false, msg));
             return false;
         }
 
@@ -314,5 +347,77 @@ impl AbdmApp {
         draft.feedback = Some((true, msg.to_string()));
         self.set_toast(ToastKind::Success, msg);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft_for(
+        settings: &AppSettings,
+        proxy: &ProxyData,
+        speed_limit_kbps: u64,
+    ) -> SettingsDraft {
+        SettingsDraft {
+            tab: SettingsTab::General,
+            settings: settings.clone(),
+            proxy: proxy.clone(),
+            proxy_port_str: proxy.proxy_with_rules.proxy.port.to_string(),
+            speed_limit_kbps,
+            custom_extension_id: String::new(),
+            manifest_statuses: Vec::new(),
+            deeplink_registered: false,
+            feedback: None,
+            check_update_requested: false,
+        }
+    }
+
+    #[test]
+    fn draft_is_clean_for_matching_settings_and_kbps_representation() {
+        let settings = AppSettings {
+            speed_limit: 2048,
+            api_port: 15152,
+            ..Default::default()
+        };
+        let proxy = ProxyData::default();
+        let draft = draft_for(&settings, &proxy, 2);
+        assert!(!draft.is_dirty(&settings, &proxy));
+
+        // The persisted byte value can differ from the draft's rounding to KB/s
+        // as long as the UI value matches after conversion.
+        let mut draft = draft_for(&settings, &proxy, 2);
+        draft.settings.speed_limit = 1;
+        assert!(!draft.is_dirty(&settings, &proxy));
+
+        // Whitespace around the port string is ignored.
+        let mut draft = draft_for(&settings, &proxy, 2);
+        draft.proxy_port_str = format!("  {}  ", proxy.proxy_with_rules.proxy.port);
+        assert!(!draft.is_dirty(&settings, &proxy));
+    }
+
+    #[test]
+    fn draft_detects_speed_port_settings_and_proxy_changes() {
+        let settings = AppSettings {
+            speed_limit: 2048,
+            ..Default::default()
+        };
+        let proxy = ProxyData::default();
+
+        let draft = draft_for(&settings, &proxy, 3);
+        assert!(draft.is_dirty(&settings, &proxy));
+
+        let mut draft = draft_for(&settings, &proxy, 2);
+        draft.proxy_port_str = "15153".into();
+        assert!(draft.is_dirty(&settings, &proxy));
+
+        let mut draft = draft_for(&settings, &proxy, 2);
+        draft.settings.max_concurrent_downloads =
+            draft.settings.max_concurrent_downloads.max(2) + 1;
+        assert!(draft.is_dirty(&settings, &proxy));
+
+        let mut draft = draft_for(&settings, &proxy, 2);
+        draft.proxy.proxy_mode = abdm_core::ProxyMode::UseSystem;
+        assert!(draft.is_dirty(&settings, &proxy));
     }
 }

@@ -1,9 +1,9 @@
 //! Embedded axum mock HTTP server integration tests for `abdm-engine`.
 
 use abdm_core::{
-    DownloadItem, DownloadSettings, DownloadStatus, HlsDownloadCredentials, HlsDownloadItem,
-    HttpDownloadCredentials, HttpDownloadItem, NewDownloadItemProps, OnDuplicateStrategy, Parts,
-    StoragePaths,
+    DownloadCredentials, DownloadItem, DownloadJobStatus, DownloadSettings, DownloadStatus,
+    HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
+    NewDownloadItemProps, OnDuplicateStrategy, Parts, StoragePaths,
 };
 use abdm_engine::{
     DownloadManager, DownloadManagerConfig, DownloadManagerEvent, DownloadMonitor, EngineError,
@@ -81,14 +81,22 @@ async fn start_mock_server(state: MockState) -> SocketAddr {
         .route("/flaky.bin", get(serve_flaky).head(head_flaky))
         .route("/redirect", get(serve_redirect))
         .route("/redirect-github", get(serve_redirect_github))
-        .route("/final-github", get(serve_github_asset).head(head_github_asset))
-        .route("/final-utf8", get(serve_utf8_disposition).head(head_utf8_disposition))
+        .route(
+            "/final-github",
+            get(serve_github_asset).head(head_github_asset),
+        )
+        .route(
+            "/final-utf8",
+            get(serve_utf8_disposition).head(head_utf8_disposition),
+        )
         .route("/hls/master.m3u8", get(serve_hls_master))
         .route("/hls/high/index.m3u8", get(serve_hls_high))
         .route("/hls/low/index.m3u8", get(serve_hls_low))
         .route("/hls/high/init.mp4", get(serve_hls_init))
         .route("/hls/high/{seg}", get(serve_hls_segment))
         .route("/hls/encrypted.m3u8", get(serve_hls_encrypted))
+        .route("/hls/slow.m3u8", get(serve_hls_slow_playlist))
+        .route("/hls/slow/{seg}", get(serve_hls_slow_segment))
         .with_state(state);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -162,11 +170,15 @@ async fn serve_big(State(st): State<MockState>, headers: HeaderMap) -> Response 
 
         if slow {
             // Stream slowly in 64 KiB chunks so another worker finishes early and splits this range.
-            let stream = async_stream::stream_slow(data, start, end, 64 * 1024, Duration::from_millis(35));
+            let stream =
+                async_stream::stream_slow(data, start, end, 64 * 1024, Duration::from_millis(35));
             return Response::builder()
                 .status(StatusCode::PARTIAL_CONTENT)
                 .header(header::CONTENT_LENGTH, chunk_len.to_string())
-                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{total}"),
+                )
                 .header(header::ACCEPT_RANGES, "bytes")
                 .header(header::ETAG, "\"big-v1\"")
                 .body(Body::from_stream(stream))
@@ -177,7 +189,10 @@ async fn serve_big(State(st): State<MockState>, headers: HeaderMap) -> Response 
         return Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_LENGTH, chunk_len.to_string())
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+            .header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{total}"),
+            )
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::ETAG, "\"big-v1\"")
             .body(Body::from(slice))
@@ -206,15 +221,18 @@ mod async_stream {
         chunk_size: usize,
         delay: Duration,
     ) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send {
-        stream::unfold((data, start, end, chunk_size, delay), |(data, pos, end, chunk_size, delay)| async move {
-            if pos > end {
-                return None;
-            }
-            tokio::time::sleep(delay).await;
-            let next_end = (pos + chunk_size - 1).min(end);
-            let bytes = Bytes::copy_from_slice(&data[pos..=next_end]);
-            Some((Ok(bytes), (data, next_end + 1, end, chunk_size, delay)))
-        })
+        stream::unfold(
+            (data, start, end, chunk_size, delay),
+            |(data, pos, end, chunk_size, delay)| async move {
+                if pos > end {
+                    return None;
+                }
+                tokio::time::sleep(delay).await;
+                let next_end = (pos + chunk_size - 1).min(end);
+                let bytes = Bytes::copy_from_slice(&data[pos..=next_end]);
+                Some((Ok(bytes), (data, next_end + 1, end, chunk_size, delay)))
+            },
+        )
     }
 }
 
@@ -239,14 +257,24 @@ async fn serve_no_range(State(st): State<MockState>) -> Response {
 }
 
 async fn serve_slow_stream(State(st): State<MockState>, headers: HeaderMap) -> Response {
-    let (start, end) = parse_range_header(&headers, st.data.len()).unwrap_or((0, st.data.len() - 1));
+    let (start, end) =
+        parse_range_header(&headers, st.data.len()).unwrap_or((0, st.data.len() - 1));
     let total = st.data.len();
     let len = end - start + 1;
-    let stream = async_stream::stream_slow(Arc::clone(&st.data), start, end, 16 * 1024, Duration::from_millis(60));
+    let stream = async_stream::stream_slow(
+        Arc::clone(&st.data),
+        start,
+        end,
+        16 * 1024,
+        Duration::from_millis(60),
+    );
     Response::builder()
         .status(StatusCode::PARTIAL_CONTENT)
         .header(header::CONTENT_LENGTH, len.to_string())
-        .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+        .header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        )
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ETAG, st.etag.lock().unwrap().clone())
         .body(Body::from_stream(stream))
@@ -426,6 +454,45 @@ enc0.ts
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
         .body(Body::from(body))
+        .unwrap()
+}
+
+const HLS_SLOW_SEGMENTS: usize = 3;
+const HLS_SLOW_SEGMENT_SIZE: usize = 48 * 1024;
+
+fn hls_slow_segment_bytes(idx: usize) -> Vec<u8> {
+    deterministic_bytes(HLS_SLOW_SEGMENT_SIZE, 500 + idx as u64)
+}
+
+async fn serve_hls_slow_playlist() -> Response {
+    let mut body = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n");
+    for i in 0..HLS_SLOW_SEGMENTS {
+        body.push_str(&format!("#EXTINF:4.0,\nslow/slow-seg{i}.ts\n"));
+    }
+    body.push_str("#EXT-X-ENDLIST\n");
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn serve_hls_slow_segment(AxumPath(seg): AxumPath<String>) -> Response {
+    let idx = seg
+        .strip_prefix("slow-seg")
+        .and_then(|s| s.strip_suffix(".ts"))
+        .and_then(|s| s.parse::<usize>().ok());
+    let Some(idx) = idx.filter(|&i| i < HLS_SLOW_SEGMENTS) else {
+        return (StatusCode::NOT_FOUND, "segment not found").into_response();
+    };
+    let data = Arc::new(hls_slow_segment_bytes(idx));
+    let len = data.len();
+    let stream = async_stream::stream_slow(data, 0, len - 1, 4096, Duration::from_millis(25));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(header::CONTENT_TYPE, "video/mp2t")
+        .body(Body::from_stream(stream))
         .unwrap()
 }
 
@@ -918,11 +985,19 @@ async fn hls_master_playlist_downloads_best_variant_and_concatenates() {
     );
     assert!(!st.hls_low_hit.load(Ordering::Relaxed));
     assert_eq!(
-        st.seen_headers.lock().unwrap().get("x-custom-token").map(String::as_str),
+        st.seen_headers
+            .lock()
+            .unwrap()
+            .get("x-custom-token")
+            .map(String::as_str),
         Some("secret-123")
     );
     assert_eq!(
-        st.seen_headers.lock().unwrap().get("seg-token").map(String::as_str),
+        st.seen_headers
+            .lock()
+            .unwrap()
+            .get("seg-token")
+            .map(String::as_str),
         Some("secret-123")
     );
 
@@ -962,7 +1037,10 @@ async fn hls_encrypted_playlist_returns_clear_error() {
         .unwrap();
     match ev {
         DownloadManagerEvent::JobError { reason, .. } => {
-            assert!(reason.contains("AES-128"), "expected AES-128 error, got: {reason}");
+            assert!(
+                reason.contains("AES-128"),
+                "expected AES-128 error, got: {reason}"
+            );
         }
         other => panic!("expected JobError for encrypted HLS, got {other:?}"),
     }
@@ -978,31 +1056,53 @@ async fn duplicate_filename_strategies() {
     mgr.boot().await.unwrap();
 
     let make_props = |strategy: OnDuplicateStrategy| {
-        let mut p = NewDownloadItemProps::new(DownloadItem::Http(HttpDownloadItem::from_credentials(
-            HttpDownloadCredentials::new("http://127.0.0.1:9/dup.bin"),
-            0,
-            out_dir.to_string_lossy().into_owned(),
-            "dup.bin",
-        )));
+        let mut p =
+            NewDownloadItemProps::new(DownloadItem::Http(HttpDownloadItem::from_credentials(
+                HttpDownloadCredentials::new("http://127.0.0.1:9/dup.bin"),
+                0,
+                out_dir.to_string_lossy().into_owned(),
+                "dup.bin",
+            )));
         p.on_duplicate_strategy = strategy;
         p
     };
 
-    let id1 = mgr.add_download(make_props(OnDuplicateStrategy::AddNumber)).await.unwrap();
-    assert_eq!(mgr.get_download(id1).await.unwrap().unwrap().name(), "dup.bin");
+    let id1 = mgr
+        .add_download(make_props(OnDuplicateStrategy::AddNumber))
+        .await
+        .unwrap();
+    assert_eq!(
+        mgr.get_download(id1).await.unwrap().unwrap().name(),
+        "dup.bin"
+    );
 
     // AddNumber should auto-rename to dup_1.bin
-    let id2 = mgr.add_download(make_props(OnDuplicateStrategy::AddNumber)).await.unwrap();
-    assert_eq!(mgr.get_download(id2).await.unwrap().unwrap().name(), "dup_1.bin");
+    let id2 = mgr
+        .add_download(make_props(OnDuplicateStrategy::AddNumber))
+        .await
+        .unwrap();
+    assert_eq!(
+        mgr.get_download(id2).await.unwrap().unwrap().name(),
+        "dup_1.bin"
+    );
 
     // Abort should fail cleanly
-    let err = mgr.add_download(make_props(OnDuplicateStrategy::Abort)).await.unwrap_err();
+    let err = mgr
+        .add_download(make_props(OnDuplicateStrategy::Abort))
+        .await
+        .unwrap_err();
     assert!(matches!(err, EngineError::DuplicateAbort(_)));
 
     // Override should replace id1 and keep name dup.bin
-    let id3 = mgr.add_download(make_props(OnDuplicateStrategy::Override)).await.unwrap();
+    let id3 = mgr
+        .add_download(make_props(OnDuplicateStrategy::Override))
+        .await
+        .unwrap();
     assert!(mgr.get_download(id1).await.unwrap().is_none());
-    assert_eq!(mgr.get_download(id3).await.unwrap().unwrap().name(), "dup.bin");
+    assert_eq!(
+        mgr.get_download(id3).await.unwrap().unwrap().name(),
+        "dup.bin"
+    );
 
     mgr.shutdown().await.unwrap();
 }
@@ -1042,7 +1142,10 @@ async fn monitor_reports_active_and_completed_states() {
         .unwrap();
 
     let snap_after = monitor.refresh_now().await;
-    assert!(snap_after.completed.iter().any(|c| c.id == id && c.name == "mon.bin"));
+    assert!(snap_after
+        .completed
+        .iter()
+        .any(|c| c.id == id && c.name == "mon.bin"));
 
     // Calling wait_for_download on an already-completed item must return immediately without hanging.
     let again = tokio::time::timeout(Duration::from_secs(2), mgr.wait_for_download(id))
@@ -1150,7 +1253,9 @@ async fn monitor_drops_removed_completed_items_automatically() {
   "preferredConnectionCount": 1,
   "speedLimit": 0
 }"#;
-    let raw_1 = raw_0.replace("\"id\": 0", "\"id\": 1").replace("a.exe", "b.exe");
+    let raw_1 = raw_0
+        .replace("\"id\": 0", "\"id\": 1")
+        .replace("a.exe", "b.exe");
     std::fs::write(paths.downloads_dir().join("0.json"), raw_0).unwrap();
     std::fs::write(paths.downloads_dir().join("1.json"), raw_1).unwrap();
 
@@ -1190,5 +1295,317 @@ async fn monitor_drops_removed_completed_items_automatically() {
     }
 
     monitor.stop();
+    mgr.shutdown().await.unwrap();
+}
+
+async fn wait_until_job_active(mgr: &Arc<DownloadManager>, id: i64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = mgr.get_job_status(id) {
+            if status.is_active() {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "job {id} never became active");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manager_runtime_controls_pause_all_reset_credentials_config_and_remove() {
+    let st = default_mock_state();
+    let expected = st.data.clone();
+    let addr = start_mock_server(st).await;
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    mgr.boot().await.unwrap();
+
+    // Missing-id behavior for control APIs.
+    assert!(mgr.pause(999).await.is_ok());
+    assert!(matches!(
+        mgr.reset(999).await,
+        Err(EngineError::NotFound(999))
+    ));
+    assert!(matches!(
+        mgr.wait_for_download(999).await,
+        Err(EngineError::NotFound(999))
+    ));
+    assert!(mgr.remove(999, true).await.is_ok());
+    assert!(mgr.get_download(999).await.unwrap().is_none());
+    assert!(mgr.get_job_status(999).is_none());
+    assert!(mgr.active_job_snapshots().is_empty());
+    assert_eq!(mgr.get_active_count(), 0);
+
+    // Two slow downloads so pause_all has multiple active jobs.
+    let slow1 = {
+        let item = HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new(format!("http://{addr}/slow-stream.bin")),
+            0,
+            out_dir.to_string_lossy().into_owned(),
+            "slow1.bin",
+        );
+        mgr.add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+            .await
+            .unwrap()
+    };
+    let slow2 = {
+        let item = HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new(format!("http://{addr}/slow-stream.bin")),
+            0,
+            out_dir.to_string_lossy().into_owned(),
+            "slow2.bin",
+        );
+        mgr.add_download(NewDownloadItemProps::new(DownloadItem::Http(item)))
+            .await
+            .unwrap()
+    };
+    mgr.start(slow1).await.unwrap();
+    mgr.start(slow2).await.unwrap();
+    wait_until_job_active(&mgr, slow1).await;
+    wait_until_job_active(&mgr, slow2).await;
+    assert!(mgr.get_active_count() >= 1);
+    assert!(!mgr.active_job_snapshots().is_empty());
+
+    // Runtime settings updates propagate without touching the active jobs' state.
+    mgr.limit_global_speed(64 * 1024);
+    mgr.update_settings(DownloadSettings {
+        default_thread_count: 2,
+        global_speed_limit: 0,
+        ..Default::default()
+    });
+    mgr.reload_settings();
+
+    mgr.pause_all().await.unwrap();
+    for id in [slow1, slow2] {
+        assert!(matches!(
+            mgr.get_job_status(id),
+            Some(DownloadJobStatus::Canceled {
+                is_normal: true,
+                ..
+            })
+        ));
+        let stored = mgr.get_download(id).await.unwrap().unwrap();
+        assert_eq!(stored.status(), DownloadStatus::Paused);
+        assert!(matches!(
+            mgr.wait_for_download(id).await.unwrap(),
+            DownloadManagerEvent::JobPaused { .. }
+        ));
+    }
+    assert_eq!(mgr.get_active_count(), 0);
+
+    // Remove a paused (non-completed) item: partial/temp output is cleaned up.
+    mgr.remove(slow2, false).await.unwrap();
+    assert!(mgr.get_download(slow2).await.unwrap().is_none());
+    assert!(mgr.get_job_status(slow2).is_none());
+    assert!(!out_dir.join("slow2.bin").exists());
+
+    // Reset a paused item back to Added, rename via change_config, then update credentials.
+    mgr.reset(slow1).await.unwrap();
+    let reset_item = mgr.get_download(slow1).await.unwrap().unwrap();
+    assert_eq!(reset_item.status(), DownloadStatus::Added);
+    let renamed = mgr
+        .change_config(slow1, None, Box::new(|item| item.set_name("renamed.bin")))
+        .await
+        .unwrap();
+    assert_eq!(renamed.name(), "renamed.bin");
+    assert_eq!(
+        mgr.get_download(slow1).await.unwrap().unwrap().name(),
+        "renamed.bin"
+    );
+
+    // Invalid credentials are rejected before touching the stored item.
+    let err = mgr
+        .update_credentials(
+            slow1,
+            DownloadCredentials::Http(HttpDownloadCredentials::new("not a valid url")),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().to_ascii_lowercase().contains("url"),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        mgr.get_download(slow1).await.unwrap().unwrap().link(),
+        format!("http://{addr}/slow-stream.bin")
+    );
+
+    // Valid credentials update the link; download completes to the renamed file.
+    let updated = mgr
+        .update_credentials(
+            slow1,
+            DownloadCredentials::Http(HttpDownloadCredentials::new(format!(
+                "http://{addr}/file.bin"
+            ))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.link(), format!("http://{addr}/file.bin"));
+    mgr.start(slow1).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(slow1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    let output_path = out_dir.join("renamed.bin");
+    assert_eq!(std::fs::read(&output_path).unwrap(), *expected);
+    assert_eq!(
+        mgr.get_download(slow1).await.unwrap().unwrap().status(),
+        DownloadStatus::Completed
+    );
+
+    // Removing a completed item honors also_remove_file=true.
+    mgr.remove(slow1, true).await.unwrap();
+    assert!(!output_path.exists());
+    assert!(mgr.wait_for_download(slow1).await.is_err());
+
+    // Shutdown is idempotent.
+    mgr.shutdown().await.unwrap();
+    mgr.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hls_pause_resume_rename_remove_and_reset_lifecycle() {
+    let st = default_mock_state();
+    let expected_quick = {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&st.hls_init);
+        for seg in st.hls_segments.iter() {
+            buf.extend_from_slice(seg);
+        }
+        buf
+    };
+    let expected_slow = {
+        let mut buf = Vec::new();
+        for i in 0..HLS_SLOW_SEGMENTS {
+            buf.extend_from_slice(&hls_slow_segment_bytes(i));
+        }
+        buf
+    };
+    let addr = start_mock_server(st).await;
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mgr = make_manager(&tmp, DownloadSettings::default());
+    mgr.boot().await.unwrap();
+
+    // Slow HLS: pause mid-flight, rename while paused, resume and verify output.
+    let slow_hls = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Hls(
+            HlsDownloadItem::from_credentials(
+                HlsDownloadCredentials::new(format!("http://{addr}/hls/slow.m3u8")),
+                0,
+                out_dir.to_string_lossy().into_owned(),
+                "slow.ts",
+            ),
+        )))
+        .await
+        .unwrap();
+    mgr.start(slow_hls).await.unwrap();
+    wait_until_job_active(&mgr, slow_hls).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    mgr.pause(slow_hls).await.unwrap();
+    let paused_status = mgr.get_job_status(slow_hls);
+    assert!(
+        matches!(
+            paused_status,
+            Some(DownloadJobStatus::Canceled {
+                is_normal: true,
+                ..
+            })
+        ),
+        "status after pause: {paused_status:?}, item: {:?}",
+        mgr.get_download(slow_hls)
+            .await
+            .unwrap()
+            .map(|i| i.status())
+    );
+    assert_eq!(
+        mgr.get_download(slow_hls).await.unwrap().unwrap().status(),
+        DownloadStatus::Paused
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), mgr.wait_for_download(slow_hls))
+            .await
+            .unwrap()
+            .unwrap(),
+        DownloadManagerEvent::JobPaused { .. }
+    ));
+
+    let renamed = mgr
+        .change_config(
+            slow_hls,
+            None,
+            Box::new(|item| item.set_name("slow-renamed.ts")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name(), "slow-renamed.ts");
+    mgr.start(slow_hls).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(slow_hls))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    let slow_path = out_dir.join("slow-renamed.ts");
+    assert_eq!(
+        sha256_hex(&std::fs::read(&slow_path).unwrap()),
+        sha256_hex(&expected_slow)
+    );
+    assert_eq!(
+        std::fs::read(&slow_path).unwrap().len(),
+        expected_slow.len()
+    );
+
+    // Completed HLS remove with also_remove_file=true deletes concatenated output.
+    mgr.remove(slow_hls, true).await.unwrap();
+    assert!(!slow_path.exists());
+    assert!(mgr.get_download(slow_hls).await.unwrap().is_none());
+
+    // Quick HLS: complete, reset to Added, restart, complete again, then remove.
+    let quick_hls = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Hls(
+            HlsDownloadItem::from_credentials(
+                HlsDownloadCredentials::new(format!("http://{addr}/hls/master.m3u8")),
+                0,
+                out_dir.to_string_lossy().into_owned(),
+                "quick.ts",
+            ),
+        )))
+        .await
+        .unwrap();
+    mgr.start(quick_hls).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(quick_hls))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert_eq!(
+        sha256_hex(&std::fs::read(out_dir.join("quick.ts")).unwrap()),
+        sha256_hex(&expected_quick)
+    );
+
+    mgr.reset(quick_hls).await.unwrap();
+    let reset_item = mgr.get_download(quick_hls).await.unwrap().unwrap();
+    assert_eq!(reset_item.status(), DownloadStatus::Added);
+    assert_eq!(mgr.get_job_status(quick_hls), Some(DownloadJobStatus::Idle));
+    assert_eq!(mgr.get_active_count(), 0);
+
+    mgr.start(quick_hls).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(quick_hls))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert_eq!(
+        sha256_hex(&std::fs::read(out_dir.join("quick.ts")).unwrap()),
+        sha256_hex(&expected_quick)
+    );
+    mgr.remove(quick_hls, true).await.unwrap();
+    assert!(!out_dir.join("quick.ts").exists());
+
     mgr.shutdown().await.unwrap();
 }
