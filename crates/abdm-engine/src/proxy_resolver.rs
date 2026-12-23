@@ -173,10 +173,16 @@ fn evaluate_pac_proxy(
     pac_url: &str,
     target_url: &str,
 ) -> abdm_win::WinResult<Option<ResolvedProxyRoute>> {
-    Ok(
-        abdm_win::proxy::resolve_pac_proxy_for_url(target_url, pac_url)?
-            .and_then(|raw| resolved_proxy_from_url(&raw)),
-    )
+    Ok(match abdm_win::proxy::resolve_pac_proxy_for_url(target_url, pac_url)? {
+        Some(raw) => {
+            let route = resolved_proxy_from_url(&raw);
+            if route.is_none() {
+                tracing::warn!("PAC script returned an invalid proxy URL; connecting directly");
+            }
+            route
+        }
+        None => None,
+    })
 }
 
 fn resolve_system_proxy_with_pac<F>(
@@ -188,7 +194,15 @@ where
 {
     // Always re-read the live Windows registry settings; never cache the
     // system proxy result itself. Only PAC evaluation results may be cached.
-    let sys = abdm_win::proxy::read_system_proxy().ok()?;
+    let sys = match abdm_win::proxy::read_system_proxy() {
+        Ok(sys) => sys,
+        Err(err) => {
+            tracing::warn!(
+                "Failed to read Windows system proxy settings ({err}); connecting directly"
+            );
+            return None;
+        }
+    };
     if let Some(auto_config) = sys.auto_config_url.as_deref() {
         match resolve_pac(auto_config, target_url) {
             Ok(route) => return route,

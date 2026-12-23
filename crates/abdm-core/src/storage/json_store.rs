@@ -39,14 +39,15 @@ pub(super) fn list_numeric_json_ids(folder: &Path) -> Result<Vec<i64>> {
         if !path.is_file() {
             continue;
         }
-        if let Some(id) = path
+        let Some(id) = path
             .file_name()
             .and_then(|n| n.to_str())
             .and_then(|s| s.strip_suffix(".json"))
             .and_then(|s| s.parse::<i64>().ok())
-        {
-            ids.push(id);
-        }
+        else {
+            continue;
+        };
+        ids.push(id);
     }
     ids.sort_unstable();
     Ok(ids)

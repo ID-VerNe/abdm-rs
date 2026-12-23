@@ -178,8 +178,17 @@ impl PersistedUpdateState {
 ///
 /// `keep` protects an installer that was just staged. Returns the number of removed files.
 pub fn cleanup_old_installers(dir: &Path, current_version: &str, keep: Option<&Path>) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    dir = %dir.display(),
+                    "Failed to read updates directory during cleanup: {e}"
+                );
+            }
+            return 0;
+        }
     };
     let current = parse_version(current_version);
     let mut removed = 0;
@@ -202,11 +211,26 @@ pub fn cleanup_old_installers(dir: &Path, current_version: &str, keep: Option<&P
                 .zip(current)
                 .is_some_and(|(candidate, current)| candidate <= current)
         };
-        if stale_installer && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
+        if stale_installer {
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => tracing::warn!(
+                    path = %path.display(),
+                    "Failed to remove stale updater file: {e}"
+                ),
+            }
         }
     }
-    let _ = std::fs::remove_dir_all(dir.join(".engine"));
+    let engine_dir = dir.join(".engine");
+    if let Err(e) = std::fs::remove_dir_all(&engine_dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(
+                path = %engine_dir.display(),
+                "Failed to remove updater engine cache: {e}"
+            );
+        }
+    }
     removed
 }
 

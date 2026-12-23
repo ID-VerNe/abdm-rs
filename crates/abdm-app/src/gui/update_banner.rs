@@ -65,6 +65,10 @@ impl AbdmApp {
                 self.begin_quit(ctx);
             }
             Err(e) => {
+                tracing::warn!(
+                    installer = %installer.display(),
+                    "Failed to launch update installer: {e}"
+                );
                 self.updater.set_failed(e.to_string());
                 let msg = self.strings.fmt_update_failed(&e.to_string());
                 self.set_toast(ToastKind::Error, msg);

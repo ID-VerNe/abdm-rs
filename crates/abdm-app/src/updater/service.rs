@@ -179,6 +179,7 @@ impl UpdateService {
             }
             *state = UpdateState::Checking;
         }
+        tracing::info!(trigger = ?trigger, auto_download, "Checking for updates");
         ctx.request_repaint();
 
         let user_agent = format!("abdm-rs/{}", self.current_version);
@@ -193,6 +194,11 @@ impl UpdateService {
         let now = state::unix_now();
         match result {
             Ok(Some(info)) => {
+                tracing::info!(
+                    version = %info.version,
+                    auto_download = auto_download,
+                    "Update available"
+                );
                 self.persisted.lock().record_check(now);
                 self.persist_snapshot();
                 let can_auto = auto_download
@@ -206,6 +212,7 @@ impl UpdateService {
                 }
             }
             Ok(None) => {
+                tracing::info!("No update available");
                 {
                     let mut persisted = self.persisted.lock();
                     persisted.record_check(now);
@@ -278,6 +285,7 @@ impl UpdateService {
         if !self.begin_download(&info) {
             return;
         }
+        tracing::info!(version = %info.version, "Starting update installer download");
         ctx.request_repaint();
         self.persisted
             .lock()
@@ -309,6 +317,11 @@ impl UpdateService {
         .await
         {
             Ok(installer) => {
+                tracing::info!(
+                    version = %info.version,
+                    installer = %installer.display(),
+                    "Update installer staged and verified"
+                );
                 self.persisted.lock().clear_retry();
                 self.persist_snapshot();
                 self.cleanup_old_installers(&info.version, Some(&installer));

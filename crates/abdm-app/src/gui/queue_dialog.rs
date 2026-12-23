@@ -112,9 +112,17 @@ impl AbdmApp {
                         let name = state.new_queue_name.trim().to_string();
                         if name.is_empty() {
                             state.feedback = Some((false, s.queue.err_name_empty.to_string()));
-                        } else if let Ok(q) = self.rt.block_on(qm.add_queue(name)) {
-                            state = QueueDialogState::from_model(&q);
-                            state.feedback = Some((true, s.queue.created.to_string()));
+                        } else {
+                            match self.rt.block_on(qm.add_queue(name)) {
+                                Ok(q) => {
+                                    state = QueueDialogState::from_model(&q);
+                                    state.feedback = Some((true, s.queue.created.to_string()));
+                                }
+                                Err(e) => {
+                                    tracing::warn!("Failed to create queue: {e}");
+                                    state.feedback = Some((false, e.to_string()));
+                                }
+                            }
                         }
                     }
                 });
@@ -152,11 +160,22 @@ impl AbdmApp {
 
                     if qm.can_delete(state.selected_id) {
                         if danger_outline_button(ui, s.queue.delete, p).clicked() {
-                            let _ = self.rt.block_on(qm.delete_queue(state.selected_id));
-                            self.running_queues.remove(&state.selected_id);
-                            if let Ok(main) = qm.get_main_queue() {
-                                state = QueueDialogState::from_model(&main);
-                                state.feedback = Some((true, s.queue.deleted.to_string()));
+                            match self.rt.block_on(qm.delete_queue(state.selected_id)) {
+                                Ok(_) => {
+                                    self.running_queues.remove(&state.selected_id);
+                                    if let Ok(main) = qm.get_main_queue() {
+                                        state = QueueDialogState::from_model(&main);
+                                        state.feedback =
+                                            Some((true, s.queue.deleted.to_string()));
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        queue_id = state.selected_id,
+                                        "Failed to delete queue: {e}"
+                                    );
+                                    state.feedback = Some((false, e.to_string()));
+                                }
                             }
                         }
                     } else {
@@ -251,7 +270,7 @@ impl AbdmApp {
         let st = NaiveTime::parse_from_str(state.edit_start_time.trim(), "%H:%M").ok();
         let en = NaiveTime::parse_from_str(state.edit_end_time.trim(), "%H:%M").ok();
         let days = state.edit_days;
-        let _ = self.rt.block_on(qm.update_queue(qid, |q| {
+        match self.rt.block_on(qm.update_queue(qid, |q| {
             q.name = name;
             q.max_concurrent = max_c;
             q.stop_queue_on_empty = stop_empty;
@@ -269,8 +288,13 @@ impl AbdmApp {
                     q.scheduled_times.days_of_week.insert(*d);
                 }
             }
-        }));
-        state.feedback = Some((true, s.queue.updated.to_string()));
+        })) {
+            Ok(_) => state.feedback = Some((true, s.queue.updated.to_string())),
+            Err(e) => {
+                tracing::warn!(queue_id = qid, "Failed to update queue: {e}");
+                state.feedback = Some((false, e.to_string()));
+            }
+        }
     }
 }
 

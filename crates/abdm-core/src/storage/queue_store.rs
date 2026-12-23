@@ -55,7 +55,11 @@ fn delete_all_json_files(folder: &PathBuf) -> Result<()> {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-            let _ = fs::remove_file(path);
+            if let Err(e) = fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("Failed to remove queue file {}: {e}", path.display());
+                }
+            }
         }
     }
     Ok(())

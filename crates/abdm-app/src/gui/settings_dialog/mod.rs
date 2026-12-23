@@ -106,12 +106,27 @@ impl SettingsDraft {
 
 impl AbdmApp {
     pub(super) fn open_settings_dialog(&mut self) {
-        let manifest_statuses = query_all_manifest_statuses().unwrap_or_default();
-        let deeplink_registered =
-            abdm_win::deeplink::is_registered(DEEPLINK_SCHEME).unwrap_or(false);
-        let system_auto_config_url = abdm_win::proxy::read_system_proxy()
-            .ok()
-            .and_then(|s| s.auto_config_url);
+        let manifest_statuses = match query_all_manifest_statuses() {
+            Ok(statuses) => statuses,
+            Err(e) => {
+                tracing::warn!("Failed to query browser native-messaging manifest status: {e}");
+                Vec::new()
+            }
+        };
+        let deeplink_registered = match abdm_win::deeplink::is_registered(DEEPLINK_SCHEME) {
+            Ok(registered) => registered,
+            Err(e) => {
+                tracing::warn!("Failed to query deeplink registration status: {e}");
+                false
+            }
+        };
+        let system_auto_config_url = match abdm_win::proxy::read_system_proxy() {
+            Ok(sys) => sys.auto_config_url,
+            Err(e) => {
+                tracing::warn!("Failed to read Windows system proxy settings: {e}");
+                None
+            }
+        };
         // Sub-KB persisted limits round up to 1 KB/s in the UI so opening the dialog
         // never blocks saving on a value the original app accepted.
         let speed_limit_kbps = if self.settings.speed_limit == 0 {
@@ -375,10 +390,12 @@ impl AbdmApp {
             &draft.proxy,
             &http_cfg,
         ) {
+            tracing::warn!(?failure, "Failed to apply settings changes");
             let msg = apply_failure_message(self.strings, failure);
             draft.feedback = Some((false, msg));
             return false;
         }
+        tracing::info!(save = save, "Applied settings changes");
 
         let port_changed = draft.settings.api_port != old_settings.api_port;
         let enabled_changed = draft.settings.api_enabled != old_settings.api_enabled;

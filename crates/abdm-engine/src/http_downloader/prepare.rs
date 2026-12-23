@@ -161,6 +161,7 @@ pub(super) async fn prepare_destination_file(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_retry_or_fail(
     err: &EngineError,
+    download_id: abdm_core::DownloadId,
     failed_tries: &mut u32,
     downloaded_before_retry: &mut i64,
     max_retries: u32,
@@ -187,10 +188,25 @@ pub(super) async fn handle_retry_or_fail(
     *downloaded_before_retry = downloaded_now;
 
     if *failed_tries > max_retries {
+        tracing::warn!(
+            download_id = download_id,
+            failed_tries = *failed_tries,
+            max_retries = max_retries,
+            error = %err,
+            "HTTP download retry limit exhausted"
+        );
         return false;
     }
 
     let delay = compute_retry_backoff(retry_base_delay, *failed_tries);
+    tracing::warn!(
+        download_id = download_id,
+        attempt = *failed_tries,
+        max_retries = max_retries,
+        delay_ms = delay.as_millis() as u64,
+        error = %err,
+        "Retrying HTTP download after transient error"
+    );
     *status.write() = DownloadJobStatus::Retrying {
         time_until_retry_ms: delay.as_millis() as i64,
     };

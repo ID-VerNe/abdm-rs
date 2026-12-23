@@ -140,7 +140,9 @@ impl HttpDownloadJob {
         dest: &RwLock<SimpleDownloadDestination>,
         id: DownloadId,
     ) -> EngineResult<()> {
-        let _ = dest.read().flush();
+        if let Err(e) = dest.read().flush() {
+            tracing::warn!(download_id = id, "Failed to flush download file before saving state: {e}");
+        }
         let item_snap = DownloadItem::Http(item.read().clone());
         let parts_snap = Parts::Ranged {
             list: clone_parts_snapshot(parts),
@@ -207,7 +209,7 @@ impl HttpDownloadJob {
                     return;
                 }
                 Err(e) => {
-                    if handle_retry_or_fail(&e, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await {
+                    if handle_retry_or_fail(&e, id, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await {
                         continue;
                     }
                     Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
@@ -217,7 +219,7 @@ impl HttpDownloadJob {
 
             if let Err(e) = validate_probe_response(&item, &supports_concurrent, &strict_download, &probe_info) {
                 if e.is_critical_validation()
-                    || !handle_retry_or_fail(&e, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await
+                    || !handle_retry_or_fail(&e, id, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await
                 {
                     Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
                     return;
@@ -304,7 +306,13 @@ impl HttpDownloadJob {
                     if ctx.settings().use_server_last_modified_time {
                         if let Some(ts_ms) = server_last_modified {
                             let target = destination.read().write_file();
-                            let _ = set_file_mtime(&target, ts_ms);
+                            if let Err(e) = set_file_mtime(&target, ts_ms) {
+                                tracing::warn!(
+                                    download_id = id,
+                                    path = %target.display(),
+                                    "Failed to apply server Last-Modified time: {e}"
+                                );
+                            }
                         }
                     }
                     Self::finish_completed(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
@@ -316,7 +324,7 @@ impl HttpDownloadJob {
                 }
                 Err(e) => {
                     if e.is_critical_validation()
-                        || !handle_retry_or_fail(&e, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await
+                        || !handle_retry_or_fail(&e, id, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await
                     {
                         Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
                         return;

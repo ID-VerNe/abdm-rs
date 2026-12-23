@@ -6,7 +6,7 @@ use crate::http_client::{HttpDownloaderClient, RequestCredentials};
 use crate::job_common::{
     classify_worker_error, compute_retry_backoff, consume_speed_limiters, sleep_with_cancel,
 };
-use abdm_core::{MediaSegment, PartDownloadStatus, SpeedLimiter};
+use abdm_core::{DownloadId, MediaSegment, PartDownloadStatus, SpeedLimiter};
 use parking_lot::{Mutex, RwLock};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +57,7 @@ impl SegmentRuntime {
 /// Download a single HLS segment to its temp file with retry and speed limiting.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn download_single_segment(
+    download_id: DownloadId,
     seg_rt: Arc<SegmentRuntime>,
     creds: RequestCredentials,
     client: HttpDownloaderClient,
@@ -95,6 +96,15 @@ pub(super) async fn download_single_segment(
             Err(e) => {
                 tries += 1;
                 let (retry, out_err) = classify_worker_error(e, tries, SEGMENT_MAX_TRIES);
+                tracing::warn!(
+                    download_id = download_id,
+                    segment = seg_id,
+                    attempt = tries,
+                    max_tries = SEGMENT_MAX_TRIES,
+                    retry = retry,
+                    error = %out_err,
+                    "HLS segment connection failed"
+                );
                 if retry {
                     continue;
                 }
@@ -105,6 +115,15 @@ pub(super) async fn download_single_segment(
         if let Err(e) = info.expect_success() {
             tries += 1;
             let (retry, out_err) = classify_worker_error(e, tries, SEGMENT_MAX_TRIES);
+            tracing::warn!(
+                download_id = download_id,
+                segment = seg_id,
+                attempt = tries,
+                max_tries = SEGMENT_MAX_TRIES,
+                retry = retry,
+                error = %out_err,
+                "HLS segment response was unsuccessful"
+            );
             if retry {
                 continue;
             }
@@ -150,8 +169,20 @@ pub(super) async fn download_single_segment(
 
         match stream_res {
             Ok(()) => {
-                let _ = file.flush();
-                let _ = file.sync_data();
+                if let Err(e) = file.flush() {
+                    tracing::warn!(
+                        download_id = download_id,
+                        segment = seg_id,
+                        "Failed to flush HLS segment file: {e}"
+                    );
+                }
+                if let Err(e) = file.sync_data() {
+                    tracing::warn!(
+                        download_id = download_id,
+                        segment = seg_id,
+                        "Failed to sync HLS segment file: {e}"
+                    );
+                }
                 {
                     let mut seg = seg_rt.segment.lock();
                     seg.current = written;
@@ -169,6 +200,15 @@ pub(super) async fn download_single_segment(
                 destination.read().remove_segment(seg_id);
                 tries += 1;
                 let (retry, out_err) = classify_worker_error(e, tries, SEGMENT_MAX_TRIES);
+                tracing::warn!(
+                    download_id = download_id,
+                    segment = seg_id,
+                    attempt = tries,
+                    max_tries = SEGMENT_MAX_TRIES,
+                    retry = retry,
+                    error = %out_err,
+                    "HLS segment stream failed"
+                );
                 if retry {
                     continue;
                 }

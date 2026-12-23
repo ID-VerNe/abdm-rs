@@ -841,7 +841,9 @@ impl AbdmApp {
         };
         let file_name = sanitize_windows_filename(&raw_name);
         let folder = state.folder.trim().to_string();
-        let _ = std::fs::create_dir_all(&folder);
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            tracing::warn!(folder = %folder, "Failed to create download destination folder: {e}");
+        }
 
         let headers = state.parsed_headers();
         let user_agent = headers
@@ -928,7 +930,10 @@ impl AbdmApp {
                 }
                 self.refresh_snapshot_now();
             }
-            Err(e) => self.set_toast(ToastKind::Error, s.fmt_add_failed(&e.to_string())),
+            Err(e) => {
+                tracing::warn!("Failed to add download from dialog: {e}");
+                self.set_toast(ToastKind::Error, s.fmt_add_failed(&e.to_string()));
+            }
         }
     }
 }

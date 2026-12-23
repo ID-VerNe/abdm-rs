@@ -178,6 +178,7 @@ impl HlsDownloadJob {
         cancel: &CancellationToken,
     ) -> EngineResult<()> {
         let base_creds = RequestCredentials::from_hls_creds(&item.read().credentials());
+        let download_id = item.read().id;
         let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(i64, EngineResult<()>)>();
         let mut active_tasks: Vec<JoinHandle<()>> = Vec::new();
         let mut active_count: usize = 0;
@@ -219,7 +220,8 @@ impl HlsDownloadJob {
                 active_count += 1;
                 active_tasks.push(tokio::spawn(async move {
                     let res = download_single_segment(
-                        seg_rt, seg_creds, client, dest, global_limiter, job_limiter, token, retry_delay,
+                        download_id, seg_rt, seg_creds, client, dest, global_limiter, job_limiter,
+                        token, retry_delay,
                     )
                     .await;
                     let _ = tx.send((seg_id, res));

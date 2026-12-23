@@ -174,20 +174,45 @@ impl DownloadManager {
                 };
                 let context = pump_contexts.read().get(&id).cloned().unwrap_or_default();
                 let out = match ev {
-                    JobEvent::Starting(item) => DownloadManagerEvent::JobStarting { item, context },
-                    JobEvent::Started(item) => DownloadManagerEvent::JobStarted { item, context },
-                    JobEvent::Paused(item) => DownloadManagerEvent::JobPaused { item, context },
-                    JobEvent::Failed { item, reason } => DownloadManagerEvent::JobError {
-                        item,
-                        context,
-                        reason,
-                    },
+                    JobEvent::Starting(item) => {
+                        tracing::info!(download_id = id, name = %item.name(), "Download starting");
+                        DownloadManagerEvent::JobStarting { item, context }
+                    }
+                    JobEvent::Started(item) => {
+                        tracing::info!(download_id = id, name = %item.name(), "Download started");
+                        DownloadManagerEvent::JobStarted { item, context }
+                    }
+                    JobEvent::Paused(item) => {
+                        tracing::info!(download_id = id, name = %item.name(), "Download paused");
+                        DownloadManagerEvent::JobPaused { item, context }
+                    }
+                    JobEvent::Failed { item, reason } => {
+                        tracing::warn!(
+                            download_id = id,
+                            name = %item.name(),
+                            reason = %reason,
+                            "Download failed"
+                        );
+                        DownloadManagerEvent::JobError {
+                            item,
+                            context,
+                            reason,
+                        }
+                    }
                     JobEvent::Completed(item) => {
+                        tracing::info!(
+                            download_id = id,
+                            name = %item.name(),
+                            "Download completed"
+                        );
                         // Drop finished job handle from active map (item remains in storage).
                         pump_jobs.write().remove(&id);
                         DownloadManagerEvent::JobCompleted { item, context }
                     }
-                    JobEvent::Changed(item) => DownloadManagerEvent::JobChanged { item, context },
+                    JobEvent::Changed(item) => {
+                        tracing::debug!(download_id = id, status = ?item.status(), "Download state changed");
+                        DownloadManagerEvent::JobChanged { item, context }
+                    }
                 };
                 let _ = pump_tx.send(out);
             }
@@ -249,19 +274,26 @@ impl DownloadManager {
     pub async fn boot(&self) -> EngineResult<()> {
         self.queue_manager.boot().await?;
         let items = self.download_storage.get_all().await?;
+        let mut restored = 0usize;
         for item in items {
             if item.status() != DownloadStatus::Completed {
                 let job = self.registry.create_job(item, self.job_context());
                 job.boot().await?;
                 self.jobs.write().insert(job.id(), job);
+                restored += 1;
             }
         }
+        tracing::info!(restored_jobs = restored, "Download manager booted");
         Ok(())
     }
 
     /// Probe a URL using the manager's configured HTTP client.
     pub async fn probe_url(&self, creds: &RequestCredentials) -> EngineResult<HttpResponseInfo> {
-        self.registry.client().probe(creds).await
+        let result = self.registry.client().probe(creds).await;
+        if let Err(e) = &result {
+            tracing::warn!("URL probe failed: {e}");
+        }
+        result
     }
 
     /// Add a new download item, honoring `OnDuplicateStrategy` (`AddNumber`, `Override`, `Abort`).
@@ -310,7 +342,14 @@ impl DownloadManager {
                         removed_ids.insert(dup_id);
                     }
                     if file_exists_on_disk {
-                        let _ = std::fs::remove_file(&target_path);
+                        if let Err(e) = std::fs::remove_file(&target_path) {
+                            if e.kind() != std::io::ErrorKind::NotFound {
+                                tracing::warn!(
+                                    path = %target_path.display(),
+                                    "Failed to remove existing file during override: {e}"
+                                );
+                            }
+                        }
                     }
                 }
                 OnDuplicateStrategy::Abort => {
@@ -343,8 +382,20 @@ impl DownloadManager {
         }
 
         if let Some(qid) = props.context.queue_id {
-            let _ = self.queue_manager.add_to_queue(qid, id).await;
+            if let Err(e) = self.queue_manager.add_to_queue(qid, id).await {
+                tracing::warn!(
+                    queue_id = qid,
+                    download_id = id,
+                    "Failed to add download to queue: {e}"
+                );
+            }
         }
+        tracing::info!(
+            download_id = id,
+            name = %item.name(),
+            folder = %item.folder(),
+            "Download added"
+        );
 
         let _ = self.event_tx.send(DownloadManagerEvent::JobAdded {
             item,
@@ -361,15 +412,24 @@ impl DownloadManager {
 
     /// Resume a download by ID (lazily recreating its job if needed).
     pub async fn resume(&self, id: DownloadId) -> EngineResult<()> {
-        let job = self.get_or_create_job(id).await?;
-        job.resume().await
+        let result = match self.get_or_create_job(id).await {
+            Ok(job) => job.resume().await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = &result {
+            tracing::warn!(download_id = id, "Failed to start/resume download: {e}");
+        }
+        result
     }
 
     /// Pause a download by ID and persist its state.
     pub async fn pause(&self, id: DownloadId) -> EngineResult<()> {
         let job = self.jobs.read().get(&id).cloned();
         if let Some(j) = job {
-            j.pause().await?;
+            if let Err(e) = j.pause().await {
+                tracing::warn!(download_id = id, "Failed to pause download: {e}");
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -384,7 +444,9 @@ impl DownloadManager {
             .cloned()
             .collect();
         for job in active_jobs {
-            let _ = job.pause().await;
+            if let Err(e) = job.pause().await {
+                tracing::warn!(download_id = job.id(), "Failed to pause download: {e}");
+            }
         }
         Ok(())
     }
@@ -418,10 +480,18 @@ impl DownloadManager {
 
         job.on_removed(remove_output).await;
         self.jobs.write().remove(&id);
-        let _ = self.queue_manager.remove_item_from_all_queues(id).await;
+        if let Err(e) = self.queue_manager.remove_item_from_all_queues(id).await {
+            tracing::warn!(download_id = id, "Failed to remove download from queues: {e}");
+        }
         self.download_storage.remove_by_id(id).await?;
         self.part_storage.remove_parts(id).await?;
         let context = self.contexts.write().remove(&id).unwrap_or_default();
+        tracing::info!(
+            download_id = id,
+            name = %item.name(),
+            remove_output = remove_output,
+            "Download removed"
+        );
 
         let _ = self
             .event_tx
@@ -431,8 +501,14 @@ impl DownloadManager {
 
     /// Reset a download back to `Added` with cleared parts.
     pub async fn reset(&self, id: DownloadId) -> EngineResult<()> {
-        let job = self.get_or_create_job(id).await?;
-        job.reset().await
+        let result = match self.get_or_create_job(id).await {
+            Ok(job) => job.reset().await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = &result {
+            tracing::warn!(download_id = id, "Failed to reset download: {e}");
+        }
+        result
     }
 
     /// Update credentials (URL, headers, user-agent, auth) for an existing download.
@@ -568,9 +644,14 @@ impl DownloadManager {
     /// Gracefully pause and persist all active jobs.
     pub async fn shutdown(&self) -> EngineResult<()> {
         let jobs: Vec<Arc<dyn DownloadJob>> = self.jobs.read().values().cloned().collect();
+        tracing::info!(jobs = jobs.len(), "Shutting down download manager");
         for job in jobs {
-            let _ = job.pause().await;
-            let _ = job.save_state().await;
+            if let Err(e) = job.pause().await {
+                tracing::warn!(download_id = job.id(), "Failed to pause download during shutdown: {e}");
+            }
+            if let Err(e) = job.save_state().await {
+                tracing::warn!(download_id = job.id(), "Failed to save download state during shutdown: {e}");
+            }
         }
         Ok(())
     }

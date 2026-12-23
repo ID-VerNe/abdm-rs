@@ -54,10 +54,11 @@
 3. **`download <URL>`**：多线程 runtime 中执行 `headless::run_headless_download`。
 4. **无子命令**：`gui::run_gui(GuiLaunchOptions { minimized, background, initial_add_url, port_override, data_dir })`。
 
-日志：`logging.rs` 按 `--debug` 选择级别，默认 filter 为 `abdm_app/abdm_engine/abdm_bridge/abdm_win=<level>,warn`。
+日志：`logging.rs` 按 `--debug` 选择级别，默认 filter 为 `abdm_rs=abdm_engine=abdm_bridge=abdm_win=<level>,warn`（即 `info` 或 `debug`）。
 
 - **控制台窗口**：`main.rs` 顶部对非测试的 release Windows 构建声明 `#![cfg_attr(all(not(debug_assertions), not(test), target_os = "windows"), windows_subsystem = "windows")]`，使 `abdm-rs.exe` 的 PE 子系统为 GUI（2）而不是 console（3），从资源管理器 / 安装器 / 开机启动拉起时不再创建命令行窗口。
-- **GUI 日志**：release GUI 无控制台，`init_gui_logging` 写入 `<data_dir>\logs\abdm-rs.log`（无 ANSI 转义、追加写；每次追加超过 1000 行时原地裁剪为最新 1000 行，启动时同样裁剪历史超限文件并清理旧版 `.old`，打开失败则静默丢弃）；debug 构建仍写控制台。
+- **GUI 日志**：release GUI 无控制台，`init_gui_logging` 写入 `<data_dir>\logs\abdm-rs.log`（无 ANSI 转义、追加写；每次追加超过 1000 行时原地裁剪为最新 1000 行，启动时同样裁剪历史超限文件并清理旧版 `.old`）；主日志文件无法打开时回退到 `<TEMP>\abdm-rs-last-resort.log` 并写入一条 warn 记录失败原因，两者都失败才退化为丢弃输出；debug 构建仍写控制台。
+- **日志覆盖范围**：启动/关闭里程碑（版本、数据目录、日志路径、关闭清理）；下载生命周期（添加、starting/started/paused/completed 记 info，failed/重试耗尽/HTTP 与 HLS worker 重试与落盘失败记 warn）；持久化与清理失败（下载项/分片/队列/分类/更新状态、原子重命名重试、旧安装包与 `.engine` 清理）；GUI 交互失败（添加下载、目录创建、队列增删改、移入/移出队列、打开文件/文件夹、设置事务应用及失败回滚、打开设置时的系统查询、更新检查/下载/启动安装器）；存储损坏（下载项/设置/队列/分类/代理配置读取失败或回退默认值）与 Windows 系统代理/PAC 解析失败。正常状态变更（`JobChanged`）与原子重命名瞬时重试记 debug，可能反复触发的探测/空操作仅在 debug 下记录以避免刷屏。
 - **CLI 日志**：`init_cli_logging` 写 stdout；`native-messaging run` 强制只写 stderr，保证 stdout 专用于 Native Messaging 的二进制 stdio 帧协议。
 - **CLI 附着控制台**：release GUI 子系统进程启动时，若 `cli::is_gui_only_invocation`（内部用 `Cli::try_parse_from` 完整校验参数，而非手写扫描）判定不是纯 GUI 启动（含子命令、`--help`/`--version`、未知参数或 `--port=abc` 这类非法值/缺值），先调用 `abdm_win::console::attach_parent_console()` 附着父终端，再交给 clap 解析；纯 GUI 启动不附着，避免窗口生命周期受终端影响，同时保证命令行报错不会被 GUI 子系统吞掉。使用 `args_os()` 避免非 UTF-8 参数触发 panic。
 

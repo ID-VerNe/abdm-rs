@@ -82,7 +82,14 @@ pub fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
             Err(e) => {
                 // If target exists on older Windows semantics, remove and retry rename.
                 if to.exists() {
-                    let _ = fs::remove_file(to);
+                    if let Err(remove_err) = fs::remove_file(to) {
+                        if remove_err.kind() != std::io::ErrorKind::NotFound {
+                            tracing::warn!(
+                                path = %to.display(),
+                                "Failed to remove existing target during atomic replace: {remove_err}"
+                            );
+                        }
+                    }
                     if fs::rename(from, to).is_ok() {
                         return Ok(());
                     }

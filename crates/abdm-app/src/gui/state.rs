@@ -237,7 +237,9 @@ impl AbdmApp {
     pub(super) fn update_keep_awake(&mut self) {
         let active = self.snapshot.active_count > 0;
         if active && self.keep_awake.is_none() {
-            self.keep_awake = KeepAwakeGuard::new().ok();
+            self.keep_awake = KeepAwakeGuard::new()
+                .map_err(|e| tracing::debug!("Failed to acquire keep-awake guard: {e}"))
+                .ok();
         } else if !active {
             if let Some(g) = self.keep_awake.take() {
                 g.release();
@@ -392,6 +394,7 @@ impl AbdmApp {
             RowAction::Pause(id) => self.spawn_pause(id),
             RowAction::OpenFile(path) => {
                 if let Err(e) = abdm_win::shell::open_path(&path) {
+                    tracing::warn!(path = %path.display(), "Failed to open downloaded file: {e}");
                     self.set_toast(ToastKind::Error, format!("{e}"));
                 }
             }
@@ -404,6 +407,7 @@ impl AbdmApp {
                     abdm_win::shell::open_folder(&path)
                 };
                 if let Err(e) = res {
+                    tracing::warn!(path = %path.display(), "Failed to open download folder: {e}");
                     self.set_toast(ToastKind::Error, format!("{e}"));
                 }
             }
@@ -416,6 +420,7 @@ impl AbdmApp {
                 let ui_events = self.ui_events.clone();
                 self.rt.spawn(async move {
                     if let Err(e) = mgr.reset(id).await {
+                        tracing::warn!(download_id = id, "Failed to reset download: {e}");
                         ui_events.push(UiIncomingEvent::StatusMessage(format!("{e}")));
                     }
                 });
@@ -449,6 +454,7 @@ impl AbdmApp {
             match self.rt.block_on(self.manager.remove(target.id, delete_local_file)) {
                 Ok(()) => removed += 1,
                 Err(e) => {
+                    tracing::warn!(download_id = target.id, "Failed to remove download: {e}");
                     if first_error.is_none() {
                         first_error = Some(format!("{e}"));
                     }

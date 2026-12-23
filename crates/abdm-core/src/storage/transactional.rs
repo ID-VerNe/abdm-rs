@@ -44,10 +44,17 @@ impl TransactionalFileSaver {
             rename_atomic_with_retry(&tmp_path, file)
         })();
 
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
+        if let Err(err) = write_result {
+            if let Err(cleanup_err) = fs::remove_file(&tmp_path) {
+                if cleanup_err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "Failed to remove temporary file {} after write error: {cleanup_err}",
+                        tmp_path.display()
+                    );
+                }
+            }
+            return Err(CoreError::Io(err));
         }
-        write_result?;
         Ok(())
     }
 
@@ -89,10 +96,16 @@ fn rename_atomic_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
             Ok(()) => return Ok(()),
             Err(e) => {
                 // On Windows, brief sharing violations can occur when AV/indexers inspect the file.
-                last_err = Some(e);
                 if attempt < 3 {
+                    tracing::debug!(
+                        "Atomic rename {} -> {} failed (attempt {}): {e}; retrying",
+                        from.display(),
+                        to.display(),
+                        attempt + 1
+                    );
                     std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
                 }
+                last_err = Some(e);
             }
         }
     }

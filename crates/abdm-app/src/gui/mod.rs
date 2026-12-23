@@ -205,6 +205,12 @@ impl AbdmApp {
         };
         storage_paths.ensure_dirs()?;
         let logs_dir = storage_paths.logs_dir();
+        tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            data_dir = %storage_paths.base_dir.display(),
+            log_file = %storage_paths.log_file().display(),
+            "Starting abdm-rs"
+        );
 
         let saver = TransactionalFileSaver::new();
         let settings_storage = Arc::new(FileAppSettingsStorage::new(
@@ -233,10 +239,18 @@ impl AbdmApp {
         });
         let categories_vec = rt.block_on(async {
             if category_storage.is_categories_set().await {
-                category_storage.get_categories().await.unwrap_or_default()
+                match category_storage.get_categories().await {
+                    Ok(categories) => categories,
+                    Err(e) => {
+                        tracing::warn!("Failed to load categories, using defaults: {e}");
+                        default_categories(Path::new(&settings.default_download_folder))
+                    }
+                }
             } else {
                 let defaults = default_categories(Path::new(&settings.default_download_folder));
-                let _ = category_storage.set_categories(&defaults).await;
+                if let Err(e) = category_storage.set_categories(&defaults).await {
+                    tracing::warn!("Failed to write default categories: {e}");
+                }
                 defaults
             }
         });
@@ -408,7 +422,9 @@ impl AbdmApp {
         let storage = Arc::clone(&self.category_storage);
         let cats = self.categories.read().clone();
         self.rt.spawn(async move {
-            let _ = storage.set_categories(&cats).await;
+            if let Err(e) = storage.set_categories(&cats).await {
+                tracing::warn!("Failed to save categories: {e}");
+            }
         });
     }
 
@@ -513,12 +529,15 @@ impl AbdmApp {
             return;
         }
         self.shutdown_done = true;
+        tracing::info!("Shutting down abdm-rs");
         drop(self.tray_icon.take());
         self.stop_bridge_server();
         if let Some(monitor) = self.monitor.take() {
             monitor.stop();
         }
-        let _ = self.rt.block_on(self.manager.shutdown());
+        if let Err(e) = self.rt.block_on(self.manager.shutdown()) {
+            tracing::warn!("Failed to shut down download manager cleanly: {e}");
+        }
         if let Some(guard) = self.keep_awake.take() {
             guard.release();
         }
@@ -623,6 +642,10 @@ fn init_engine(
         anyhow::Ok((manager, monitor))
     })?;
     monitor.set_use_average_speed(settings.use_average_speed);
+    tracing::info!(
+        download_folder = %settings.default_download_folder,
+        "Download engine initialized"
+    );
     Ok((manager, monitor))
 }
 

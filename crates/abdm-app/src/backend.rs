@@ -236,7 +236,9 @@ impl AppIntegrationBackend {
             prefill.category_id,
         );
 
-        let _ = std::fs::create_dir_all(&folder);
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            tracing::warn!(folder = %folder, "Failed to create download destination folder: {e}");
+        }
 
         let download_item = match prefill.to_credentials() {
             DownloadCredentials::Http(c) => {
@@ -289,7 +291,13 @@ impl AppIntegrationBackend {
         if start_queue {
             if let Some(qid) = prefill.queue_id {
                 if let Some(tx) = &self.queue_start_tx {
-                    let _ = tx.send(qid);
+                    if tx.send(qid).is_err() {
+                        tracing::warn!(
+                            queue_id = qid,
+                            download_id = id,
+                            "Failed to request queue start: UI queue listener is unavailable"
+                        );
+                    }
                 }
             }
         } else if start_download {

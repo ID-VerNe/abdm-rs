@@ -95,7 +95,13 @@ impl AbdmApp {
                                         let qm = self.manager.queue_manager();
                                         self.rt.spawn(async move {
                                             for id in ids {
-                                                let _ = qm.add_to_queue(qid, id).await;
+                                                if let Err(e) = qm.add_to_queue(qid, id).await {
+                                                    tracing::warn!(
+                                                        queue_id = qid,
+                                                        download_id = id,
+                                                        "Failed to move download to queue: {e}"
+                                                    );
+                                                }
                                             }
                                         });
                                         let msg = if count == 1 {
@@ -115,7 +121,12 @@ impl AbdmApp {
                                     let qm = self.manager.queue_manager();
                                     self.rt.spawn(async move {
                                         for id in ids {
-                                            let _ = qm.remove_item_from_all_queues(id).await;
+                                            if let Err(e) = qm.remove_item_from_all_queues(id).await {
+                                                tracing::warn!(
+                                                    download_id = id,
+                                                    "Failed to remove download from queues: {e}"
+                                                );
+                                            }
                                         }
                                     });
                                 }

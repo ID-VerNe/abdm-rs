@@ -69,11 +69,35 @@ pub fn init_gui_logging(debug: bool, log_file: &Path) {
                 .with_writer(writer)
                 .try_init();
         }
-        Err(_) => {
-            let _ = tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_writer(NullWriter)
-                .try_init();
+        Err(primary_err) => {
+            // Release GUI has no console, so a failed primary log open must still
+            // leave diagnostics somewhere and record why the fallback was used.
+            let fallback = std::env::temp_dir().join("abdm-rs-last-resort.log");
+            match open_rolling_file(&fallback, MAX_LOG_LINES) {
+                Ok(state) => {
+                    let writer = LogFileWriter(Arc::new(Mutex::new(state)));
+                    if tracing_subscriber::fmt()
+                        .with_env_filter(filter)
+                        .with_ansi(false)
+                        .with_writer(writer)
+                        .try_init()
+                        .is_ok()
+                    {
+                        tracing::warn!(
+                            configured_log = %log_file.display(),
+                            fallback_log = %fallback.display(),
+                            error = %primary_err,
+                            "Failed to open configured GUI log; using fallback log file"
+                        );
+                    }
+                }
+                Err(_) => {
+                    let _ = tracing_subscriber::fmt()
+                        .with_env_filter(filter)
+                        .with_writer(NullWriter)
+                        .try_init();
+                }
+            }
         }
     }
 }

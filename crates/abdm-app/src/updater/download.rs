@@ -13,6 +13,19 @@ use super::engine_job::{
 use super::feed::sanitize_asset_name;
 use super::types::UpdateInfo;
 
+/// Best-effort removal for stale staging files; failures are recorded so a
+/// persistent lock or permission error is visible in the log.
+async fn remove_stale_file(path: &Path) {
+    if let Err(e) = tokio::fs::remove_file(path).await {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(
+                path = %path.display(),
+                "Failed to remove stale update file: {e}"
+            );
+        }
+    }
+}
+
 pub(crate) async fn sha256_file(path: &Path) -> anyhow::Result<String> {
     let mut file = tokio::fs::File::open(path).await?;
     let mut hasher = Sha256::new();
@@ -74,7 +87,7 @@ where
         {
             return Ok(dest);
         }
-        let _ = tokio::fs::remove_file(&dest).await;
+        remove_stale_file(&dest).await;
     }
 
     let job_id = stable_job_id(&info.version, url, &name);
@@ -85,7 +98,7 @@ where
         let too_large = info.asset_size.is_some_and(|size| meta.len() > size);
         let complete = info.asset_size.is_some_and(|size| meta.len() == size);
         if too_large {
-            let _ = tokio::fs::remove_file(&part).await;
+            remove_stale_file(&part).await;
             clear_job_state(dir, job_id);
         } else if complete && !saved_parts {
             // A complete-sized file without engine part state may be a leftover old downloader
@@ -98,7 +111,7 @@ where
                 clear_job_state(dir, job_id);
                 return Ok(dest);
             }
-            let _ = tokio::fs::remove_file(&part).await;
+            remove_stale_file(&part).await;
         }
     }
 
@@ -118,7 +131,7 @@ where
     if let Some(expected_size) = info.asset_size {
         let actual_size = tokio::fs::metadata(&engine_output).await?.len();
         if actual_size != expected_size {
-            let _ = tokio::fs::remove_file(&engine_output).await;
+            remove_stale_file(&engine_output).await;
             clear_job_state(dir, job_id);
             anyhow::bail!(
                 "downloaded installer size mismatch: expected {expected_size}, got {actual_size}"
@@ -127,14 +140,14 @@ where
     }
     let actual_sha = sha256_file(&engine_output).await?;
     if actual_sha != expected_sha {
-        let _ = tokio::fs::remove_file(&engine_output).await;
+        remove_stale_file(&engine_output).await;
         clear_job_state(dir, job_id);
         anyhow::bail!(
             "downloaded installer checksum mismatch: expected {expected_sha}, got {actual_sha}"
         );
     }
     if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
-        let _ = tokio::fs::remove_file(&dest).await;
+        remove_stale_file(&dest).await;
     }
     tokio::fs::rename(&engine_output, &dest).await?;
     clear_job_state(dir, job_id);

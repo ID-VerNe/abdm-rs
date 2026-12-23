@@ -137,12 +137,18 @@ fn main() -> Result<()> {
                 .build()?;
             rt.block_on(headless::run_headless_download(args))
         }
-        None => gui::run_gui(gui::GuiLaunchOptions {
-            minimized: cli.minimized,
-            background: cli.background,
-            initial_add_url: cli.add,
-            port_override: cli.port,
-            data_dir: cli.data_dir,
-        }),
+        None => {
+            let result = gui::run_gui(gui::GuiLaunchOptions {
+                minimized: cli.minimized,
+                background: cli.background,
+                initial_add_url: cli.add,
+                port_override: cli.port,
+                data_dir: cli.data_dir,
+            });
+            if let Err(err) = &result {
+                tracing::error!("GUI exited with error: {err:#}");
+            }
+            result
+        }
     }
 }

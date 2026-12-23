@@ -7,7 +7,7 @@ use crate::http_downloader::pool::RangedPartState;
 use crate::job_common::{
     classify_worker_error, compute_retry_backoff, consume_speed_limiters, sleep_with_cancel,
 };
-use abdm_core::{PartDownloadStatus, SpeedLimiter};
+use abdm_core::{DownloadId, PartDownloadStatus, SpeedLimiter};
 use parking_lot::RwLock;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -19,6 +19,7 @@ const PART_MAX_TRIES: u32 = 8;
 /// Fetch and write a single byte-range part with automatic retry on transient errors.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_single_part_worker(
+    download_id: DownloadId,
     worker: Arc<RangedPartState>,
     creds: RequestCredentials,
     client: HttpDownloaderClient,
@@ -31,6 +32,7 @@ pub(super) async fn run_single_part_worker(
     retry_base_delay: Duration,
 ) -> EngineResult<()> {
     let mut tries: u32 = 0;
+    let part_id = worker.snapshot_part().get_id();
 
     let result = loop {
         if cancel.is_cancelled() {
@@ -69,6 +71,15 @@ pub(super) async fn run_single_part_worker(
             Err(e) => {
                 tries += 1;
                 let (retry, out_err) = classify_worker_error(e, tries, PART_MAX_TRIES);
+                tracing::warn!(
+                    download_id = download_id,
+                    part_id = part_id,
+                    attempt = tries,
+                    max_tries = PART_MAX_TRIES,
+                    retry = retry,
+                    error = %out_err,
+                    "HTTP part connection failed"
+                );
                 if retry {
                     continue;
                 }
@@ -79,6 +90,15 @@ pub(super) async fn run_single_part_worker(
         if let Err(e) = info.expect_success() {
             tries += 1;
             let (retry, out_err) = classify_worker_error(e, tries, PART_MAX_TRIES);
+            tracing::warn!(
+                download_id = download_id,
+                part_id = part_id,
+                attempt = tries,
+                max_tries = PART_MAX_TRIES,
+                retry = retry,
+                error = %out_err,
+                "HTTP part response was unsuccessful"
+            );
             if retry {
                 continue;
             }
@@ -122,6 +142,15 @@ pub(super) async fn run_single_part_worker(
             Err(e) => {
                 tries += 1;
                 let (retry, out_err) = classify_worker_error(e, tries, PART_MAX_TRIES);
+                tracing::warn!(
+                    download_id = download_id,
+                    part_id = part_id,
+                    attempt = tries,
+                    max_tries = PART_MAX_TRIES,
+                    retry = retry,
+                    error = %out_err,
+                    "HTTP part stream failed"
+                );
                 if retry {
                     continue;
                 }

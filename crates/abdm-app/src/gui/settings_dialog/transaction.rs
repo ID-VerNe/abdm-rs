@@ -46,24 +46,36 @@ pub(super) fn apply_transaction<B: ApplyBackend + ?Sized>(
         });
     }
     if let Err(detail) = backend.save_settings(new_settings) {
-        let _ = backend.sync_autostart(old_settings.auto_start_on_boot);
+        if let Err(e) = backend.sync_autostart(old_settings.auto_start_on_boot) {
+            tracing::warn!("Failed to roll back auto-start after settings save failure: {e}");
+        }
         return Err(ApplyFailure {
             stage: ApplyStage::SettingsSave,
             detail,
         });
     }
     if let Err(detail) = backend.save_proxy(new_proxy) {
-        let _ = backend.save_settings(old_settings);
-        let _ = backend.sync_autostart(old_settings.auto_start_on_boot);
+        if let Err(e) = backend.save_settings(old_settings) {
+            tracing::warn!("Failed to roll back settings after proxy save failure: {e}");
+        }
+        if let Err(e) = backend.sync_autostart(old_settings.auto_start_on_boot) {
+            tracing::warn!("Failed to roll back auto-start after proxy save failure: {e}");
+        }
         return Err(ApplyFailure {
             stage: ApplyStage::ProxySave,
             detail,
         });
     }
     if let Err(detail) = backend.update_http_config(http_config) {
-        let _ = backend.save_settings(old_settings);
-        let _ = backend.save_proxy(old_proxy);
-        let _ = backend.sync_autostart(old_settings.auto_start_on_boot);
+        if let Err(e) = backend.save_settings(old_settings) {
+            tracing::warn!("Failed to roll back settings after HTTP config failure: {e}");
+        }
+        if let Err(e) = backend.save_proxy(old_proxy) {
+            tracing::warn!("Failed to roll back proxy after HTTP config failure: {e}");
+        }
+        if let Err(e) = backend.sync_autostart(old_settings.auto_start_on_boot) {
+            tracing::warn!("Failed to roll back auto-start after HTTP config failure: {e}");
+        }
         return Err(ApplyFailure {
             stage: ApplyStage::HttpConfig,
             detail,

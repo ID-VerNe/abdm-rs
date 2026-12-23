@@ -70,8 +70,14 @@ pub(crate) async fn persist_item_and_parts(
     parts: Parts,
 ) -> EngineResult<()> {
     let _guard = save_lock.lock().await;
-    ctx.download_storage.update(&item).await?;
-    ctx.part_storage.set_parts(id, &parts).await?;
+    if let Err(e) = ctx.download_storage.update(&item).await {
+        tracing::warn!(download_id = id, "Failed to persist download item state: {e}");
+        return Err(e.into());
+    }
+    if let Err(e) = ctx.part_storage.set_parts(id, &parts).await {
+        tracing::warn!(download_id = id, "Failed to persist download parts state: {e}");
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -92,7 +98,9 @@ pub(crate) async fn mark_job_paused<F, P>(
         is_normal: true,
     };
     is_active.store(false, Ordering::Release);
-    let _ = persist.await;
+    if let Err(e) = persist.await {
+        tracing::warn!(download_id = item_snap.id(), "Failed to persist paused download state: {e}");
+    }
     let _ = ctx.event_tx.send(JobEvent::Paused(item_snap));
 }
 
@@ -115,7 +123,9 @@ pub(crate) async fn mark_job_failed<F, P>(
         is_normal: false,
     };
     is_active.store(false, Ordering::Release);
-    let _ = persist.await;
+    if let Err(e) = persist.await {
+        tracing::warn!(download_id = item_snap.id(), "Failed to persist failed download state: {e}");
+    }
     let _ = ctx.event_tx.send(JobEvent::Failed {
         item: item_snap,
         reason,

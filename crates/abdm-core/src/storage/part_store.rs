@@ -69,8 +69,16 @@ impl PartListStorage for FilePartListStorage {
                 Err(e) => return Err(CoreError::Io(e)),
             };
             for entry in entries.flatten() {
-                if entry.path().is_file() {
-                    let _ = fs::remove_file(entry.path());
+                let path = entry.path();
+                if path.is_file() {
+                    if let Err(e) = fs::remove_file(&path) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            tracing::warn!(
+                                "Failed to remove part state file {}: {e}",
+                                path.display()
+                            );
+                        }
+                    }
                 }
             }
             Ok(())

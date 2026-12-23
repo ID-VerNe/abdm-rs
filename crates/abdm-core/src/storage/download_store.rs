@@ -61,8 +61,15 @@ impl FileDownloadListStorage {
 
     fn read_last_id_in(folder: &PathBuf, saver: &TransactionalFileSaver) -> Result<DownloadId> {
         let last_id_file = folder.join("last_id.txt");
-        if let Ok(Some(id)) = saver.read_object::<DownloadId>(&last_id_file) {
-            return Ok(id);
+        match saver.read_object::<DownloadId>(&last_id_file) {
+            Ok(Some(id)) => return Ok(id),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to read {} ({e}); recomputing last download id",
+                    last_id_file.display()
+                );
+            }
         }
         let max = list_numeric_json_ids(folder)?.into_iter().max().unwrap_or(-1);
         fs::create_dir_all(folder)?;
@@ -115,11 +122,17 @@ impl DownloadListStorage for FileDownloadListStorage {
         spawn_storage_io(move || {
             fs::create_dir_all(&folder)?;
             saver.write_object(&path, &item_clone)?;
-            let current_last = saver
-                .read_object::<DownloadId>(&last_id_file)
-                .ok()
-                .flatten()
-                .unwrap_or(-1);
+            let current_last = match saver.read_object::<DownloadId>(&last_id_file) {
+                Ok(Some(id)) => id,
+                Ok(None) => -1,
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to read {} while updating last download id ({e}); treating as unset",
+                        last_id_file.display()
+                    );
+                    -1
+                }
+            };
             if current_last < item_clone.id() {
                 saver.write_object(&last_id_file, &item_clone.id())?;
             }

@@ -149,6 +149,7 @@ pub(super) async fn run_part_pool(
             };
 
             let part_id = worker.snapshot_part().get_id();
+            let download_id = item.read().id;
             let creds = RequestCredentials::from_http_creds(&item.read().credentials());
             let client = client.clone();
             let dest = Arc::clone(destination);
@@ -160,6 +161,7 @@ pub(super) async fn run_part_pool(
             active_count += 1;
             active_tasks.push(tokio::spawn(async move {
                 let res = run_single_part_worker(
+                    download_id,
                     worker,
                     creds,
                     client,
