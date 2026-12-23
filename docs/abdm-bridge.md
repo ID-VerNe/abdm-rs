@@ -89,35 +89,28 @@ JSON 字段一律 camelCase（`#[serde(rename_all = "camelCase")]`）。
 
 ### 3.1 服务器配置与生命周期
 
-`IntegrationSettings`：`host`（默认 `127.0.0.1`）、`port`、`api_key_enforced`（默认 `false`）、`api_key`（默认 `None`）。
+`IntegrationSettings`：`host`（固定默认 `127.0.0.1`，仅回环）与 `port`，不做鉴权（内部不再保存 API key 配置）。
 
-- `IntegrationSettings::with_api_key(port, key, enforced)`：若 key 去空白后为空串则归一为 `None`（即无效 key）。
+- `IntegrationSettings::new(port)`：绑定 `127.0.0.1:<port>`。
 - `IntegrationServer::start()`：绑定 TCP 监听后 spawn `axum::serve`，返回 `IntegrationServerHandle`（可取 `local_addr()`/`port()`，port 传 0 时拿实际端口；`trigger_shutdown()` 或 `await shutdown()` 优雅退出）。
 - `serve_until(cancel)`：不 spawn，直接在当前任务运行到取消信号。
 
 ### 3.2 CORS
 
-`tower_http::cors`：`allow_origin(Any)`，允许方法 `GET`/`POST`/`OPTIONS`，允许请求头 `Content-Type` 与 `x-api-key`。
+`tower_http::cors`：`allow_origin(Any)`，允许方法 `GET`/`POST`/`OPTIONS`，允许请求头 `Content-Type` 与 `x-api-key`（保留 `x-api-key` 以兼容仍会携带旧请求头的浏览器扩展，服务端忽略它）。
 
 ### 3.3 鉴权
 
-API key 放在请求头 `X-Api-Key`（对齐 Ktor `apiKey()` 插件）。比较采用恒定时间算法（`constant_time_eq`），长度不同直接判否。
-
-两级校验：
-
-- **可选鉴权**（`verify_auth_optional`，用于 `/add`、`/queues`、`/ping`）：`api_key_enforced == false` 时直接放行；为 `true` 时必须提供与配置值完全匹配的 key。
-- **强制鉴权**（`verify_auth_required`，用于 `/start-headless-download`）：必须配置了非空 `api_key`，且请求头携带完全匹配的 key；未配置 key 时该端点恒返回 401（对齐 Kotlin `AuthRequired`）。
-
-失败响应：`401 Unauthorized`，`text/plain; charset=utf-8`，body `"Unauthorized"`。
+**不做鉴权**：服务仅监听 `127.0.0.1`，所有端点无需任何 API key。旧扩展携带的 `X-Api-Key: <任意值>` 会被接受并忽略；`API_KEY_HEADER` 常量仅用于 CORS 允许列表。
 
 ### 3.4 端点全量清单
 
 | 方法 | 路径 | 鉴权 | 请求体 | 成功响应 | 失败响应 |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/add` | 可选（`api_key_enforced` 时强制） | `AddDownloadsFromIntegration` JSON | `200 OK`，`text/plain; charset=utf-8`，body `"OK"` | JSON 非法 `400`（body `Invalid JSON: <err>`）；鉴权失败 `401`；后端失败 `500`（body 为错误文本） |
-| `GET` | `/queues` | 可选 | — | `200 OK`，`application/json; charset=utf-8`，JSON 数组 `[{"id":…,"name":…}]` | 鉴权失败 `401`；后端/序列化失败 `500` |
-| `POST` | `/ping` | 可选 | — | `200 OK`，`text/plain`，body `"pong"` | 鉴权失败 `401`；后端失败 `500` |
-| `POST` | `/start-headless-download` | 强制（须配置非空 `api_key` 且请求头匹配） | `NewDownloadTask` JSON | `200 OK`，`text/plain`，body `"OK"`（不返回任务 ID） | JSON 非法 `400`；鉴权失败 `401`；后端失败 `500` |
+| `POST` | `/add` | 无 | `AddDownloadsFromIntegration` JSON | `200 OK`，`text/plain; charset=utf-8`，body `"OK"` | JSON 非法 `400`（body `Invalid JSON: <err>`）；后端失败 `500`（body 为错误文本） |
+| `GET` | `/queues` | 无 | — | `200 OK`，`application/json; charset=utf-8`，JSON 数组 `[{"id":…,"name":…}]` | 后端/序列化失败 `500` |
+| `POST` | `/ping` | 无 | — | `200 OK`，`text/plain`，body `"pong"` | 后端失败 `500` |
+| `POST` | `/start-headless-download` | 无 | `NewDownloadTask` JSON | `200 OK`，`text/plain`，body `"OK"`（不返回任务 ID） | JSON 非法 `400`；后端失败 `500` |
 
 ### 3.5 请求去重（`/add`）
 
@@ -148,10 +141,9 @@ API key 放在请求头 `X-Api-Key`（对齐 Ktor `apiKey()` 插件）。比较�
 面向运行中的本地 HTTP 桥的轻量客户端（供 Native Messaging 主机进程和 CLI 使用）：
 
 - `Client::builder().no_proxy().timeout(10s)` —— 显式禁用系统代理，避免本机回环请求走代理。
-- 构造：`new(port)`（默认 host）、`default_local()`（15151）、`with_host_and_key(host, port, api_key)`；空白 key 归一为 `None`。
-- 配置了 key 时所有请求自动附带 `X-Api-Key` 头。
+- 构造：`new(port)`（默认 host）、`default_local()`（15151）、`with_host(host, port)`；不发送鉴权头，所有请求直接访问仅回环桥接。
 - 方法：`check_server()`（`POST /ping`，静默返回 bool，响应体 == `"pong"`）、`ping()`（`POST /ping`，传播错误）、`send_add()`、`list_queues()`、`start_headless_download()`。
-- 状态处理：2xx 返回 body；401 映射为 `BridgeError::Unauthorized`；其他非 2xx 映射为 `BridgeError::HttpStatus{status, body}`。
+- 状态处理：2xx 返回 body；其他非 2xx 映射为 `BridgeError::HttpStatus{status, body}`（服务端不再有 401 分支）。
 
 ### 4.3 `HttpBackendAdapter`
 
@@ -250,7 +242,6 @@ API key 放在请求头 `X-Api-Key`（对齐 Ktor `apiKey()` 插件）。比较�
 | `UnexpectedEof` | `EOFException` |
 | `InvalidUtf8` | `CharacterCodingException` |
 | `HandlerNotFound` | `NativeMessagingRouterNotFound` |
-| `Unauthorized` | `UnauthorizedException` |
 | `Backend` | `BackendException` |
 | `Config` | `ConfigurationException` |
 | `Registry`（仅 Windows） | `RegistryException` |
@@ -297,7 +288,7 @@ API key 放在请求头 `X-Api-Key`（对齐 Ktor `apiKey()` 插件）。比较�
 
 ## 7. 错误类型（`error.rs`）
 
-`BridgeError`（thiserror）变体：`Io`、`Json`、`Http`、`HttpStatus{status,body}`、`InvalidMessageSize{size,max}`、`MessageTooLarge{size,max}`、`UnexpectedEof{context,expected,got}`、`InvalidUtf8`、`HandlerNotFound(action)`、`Unauthorized`、`BadRequest(String)`、`Backend(String)`、`Config(String)`、`Registry{path,source}`（仅 Windows）、`UnsupportedPlatform`（非 Windows）。`Result<T> = std::result::Result<T, BridgeError>`。
+`BridgeError`（thiserror）变体：`Io`、`Json`、`Http`、`HttpStatus{status,body}`、`InvalidMessageSize{size,max}`、`MessageTooLarge{size,max}`、`UnexpectedEof{context,expected,got}`、`InvalidUtf8`、`HandlerNotFound(action)`、`BadRequest(String)`、`Backend(String)`、`Config(String)`、`Registry{path,source}`（仅 Windows）、`UnsupportedPlatform`（非 Windows）。`Result<T> = std::result::Result<T, BridgeError>`。
 
 ## 8. 与 Kotlin 实现的 parity 对照
 
@@ -315,8 +306,8 @@ API key 放在请求头 `X-Api-Key`（对齐 Ktor `apiKey()` 插件）。比较�
 
 | 行为 | Kotlin | abdm-bridge 实现 |
 | --- | --- | --- |
-| API key 头 | Ktor `apiKey()` 插件，`X-Api-Key` | `API_KEY_HEADER` + 恒定时间比较 |
-| `/start-headless-download` 鉴权 | `AuthRequired` | 未配置 key 时恒 401 |
+| API key 头 | Ktor `apiKey()` 插件，`X-Api-Key` | **不做鉴权**；请求头被忽略，仅保留在 CORS allow-list 兼容旧扩展 |
+| `/start-headless-download` | `AuthRequired` | **无鉴权**，无 key 直接 200 |
 | 请求去重 | `IntegrationHandlerImp.kt`，5 分钟 TTL | `RequestDeduplicator`（`Mutex<HashMap>` + retain 过期） |
 | 帧尺寸上限 | `StdioProtocol.kt`：入 4 MiB；Chrome 出 1 MiB | 同值常量 |
 | 干净 EOF | `NativeMessagingFinished` | `Ok(None)` |
@@ -325,7 +316,7 @@ API key 放在请求头 `X-Api-Key`（对齐 Ktor `apiKey()` 插件）。比较�
 
 ## 9. README.md 核实结果
 
-README 与源码总体一致（端点、鉴权、TTL、尺寸限制、manifest 布局、注册表键均与源码相符）。两点需要修正/补充：
+README 与源码总体一致（端点、无鉴权本地桥、TTL、尺寸限制、manifest 布局、注册表键均与源码相符）；差异说明见下。
 
 1. **未知 action 的错误信封产生位置**：README 写在「Defined handlers」小节、表述为路由器直接「replies error envelope」。源码中 `NativeMessagingRouter::handle` 对未匹配 action 返回 `Err(BridgeError::HandlerNotFound)`，实际信封由 `host.rs::dispatch_request` 构造（沿用请求 `id`，`errorType: "NativeMessagingRouterNotFound"`）。最终线上行为与 README 描述一致，但机制归属不同。
 2. **接收错误的恢复语义 README 未提及**：`host.rs` 区分可恢复错误（JSON 非法/尺寸非法/UTF-8 非法 → 回 `N_` 错误信封后继续循环）与不可恢复错误（截断帧、I/O 错误 → 回信封后终止）。README 只写了截断报 `UnexpectedEof`，未说明循环是否继续。

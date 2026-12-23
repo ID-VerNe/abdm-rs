@@ -12,16 +12,15 @@ Browser extension integration bridge for `abdm-rs`, targeting wire-protocol pari
 
 ## HTTP REST API
 
-Default bind address: `127.0.0.1:15151` (`DEFAULT_HOST`, `DEFAULT_PORT`).
-API key header: `X-Api-Key` (case-insensitive, matching Ktor's `apiKey()` plugin).
+Default bind address: `127.0.0.1:15151` (`DEFAULT_HOST`, `DEFAULT_PORT`). The bridge is loopback-only and does not enforce authentication; a legacy `X-Api-Key` header is accepted and ignored for compatibility with older extensions.
 CORS: enabled for `GET`, `POST`, `OPTIONS`, headers `Content-Type` and `X-Api-Key`.
 
 | Method | Path | Auth | Request Body | Response |
 | --- | --- | --- | --- | --- |
-| `POST` | `/add` | Optional (enforced only when `api_key_enforced = true`) | `AddDownloadsFromIntegration` (`camelCase`, polymorphic `items[].type`: `"http"` / `"hls"`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
-| `GET` | `/queues` | Optional | — | `200 OK`, `application/json; charset=utf-8`, JSON array of `{ "id": i64, "name": string }` |
-| `POST` | `/ping` | Optional | — | `200 OK`, `text/plain; charset=utf-8`, body `"pong"` |
-| `POST` | `/start-headless-download` | Required (`X-Api-Key` must match non-blank `api_key`) | `NewDownloadTask` (`camelCase`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
+| `POST` | `/add` | None | `AddDownloadsFromIntegration` (`camelCase`, polymorphic `items[].type`: `"http"` / `"hls"`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
+| `GET` | `/queues` | None | — | `200 OK`, `application/json; charset=utf-8`, JSON array of `{ "id": i64, "name": string }` |
+| `POST` | `/ping` | None | — | `200 OK`, `text/plain; charset=utf-8`, body `"pong"` |
+| `POST` | `/start-headless-download` | None | `NewDownloadTask` (`camelCase`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
 
 ### Payload Details
 
@@ -44,7 +43,7 @@ CORS: enabled for `GET`, `POST`, `OPTIONS`, headers `Content-Type` and `X-Api-Ke
 - Duplicate `requestId` values received within 5 minutes (`REQUEST_ID_TTL`) return `200 OK` (`"OK"`) without invoking `IntegrationBackend::add_download_ui` again.
 - `REST-API.yml` in the upstream Kotlin repo documents an older `/add` array format; the actual Kotlin `Endpoints.kt` parses `AddDownloadsFromIntegration`, which `abdm-bridge` matches.
 - `GET /queues` sets `Content-Type: application/json; charset=utf-8` (matching `REST-API.yml` while remaining compatible with JS `response.json()` and `reqwest`). Kotlin's `call.respondText(json)` used `text/plain; charset=UTF-8`.
-- Invalid JSON bodies return `400 Bad Request` (`text/plain`). Missing/invalid API key returns `401 Unauthorized` (`text/plain`).
+- Invalid JSON bodies return `400 Bad Request` (`text/plain`).
 
 ## Native Messaging Host
 

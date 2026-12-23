@@ -127,7 +127,6 @@ pub(crate) fn error_type_name(err: &BridgeError) -> &'static str {
         BridgeError::UnexpectedEof { .. } => "EOFException",
         BridgeError::InvalidUtf8(_) => "CharacterCodingException",
         BridgeError::HandlerNotFound(_) => "NativeMessagingRouterNotFound",
-        BridgeError::Unauthorized => "UnauthorizedException",
         BridgeError::BadRequest(_) => "IllegalArgumentException",
         BridgeError::Backend(_) => "BackendException",
         BridgeError::Config(_) => "ConfigurationException",

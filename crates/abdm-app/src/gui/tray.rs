@@ -143,6 +143,11 @@ impl AbdmApp {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if let Some(hwnd) = self.root_hwnd {
+            if let Err(e) = taskbar::focus_window(hwnd) {
+                tracing::debug!("Failed to bring main window to foreground: {e}");
+            }
+        }
         ctx.request_repaint();
     }
 

@@ -322,8 +322,6 @@ async fn settings_storage_recovers_per_field_and_tolerates_broken_json() {
             "api_port": 70000,
             "speed_limit": 0,
             "min_part_size": 1,
-            "api_auth_enabled": true,
-            "api_auth_key": "   ",
             "default_download_folder": "D:/custom"
         }"#,
     )
@@ -334,10 +332,9 @@ async fn settings_storage_recovers_per_field_and_tolerates_broken_json() {
     assert_eq!(loaded.default_download_folder, "D:/custom");
     assert_eq!(loaded.thread_count, defaults.thread_count);
     assert_eq!(loaded.api_port, defaults.api_port);
+    assert!(loaded.auto_start_on_boot);
     assert_eq!(loaded.speed_limit, defaults.speed_limit);
     assert_eq!(loaded.min_part_size, defaults.min_part_size);
-    assert!(!loaded.api_auth_enabled);
-    assert_eq!(loaded.api_auth_key, "   ");
 
     fs::write(paths.app_settings_file(), "{ broken json").unwrap();
     let recovered = store.load().await.unwrap();

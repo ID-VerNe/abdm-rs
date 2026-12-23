@@ -51,10 +51,10 @@ See [`crates/abdm-bridge/README.md`](crates/abdm-bridge/README.md) for full prot
 
 - **HTTP server**: binds to loopback `127.0.0.1:15151` (not LAN broadcast).
 - **Endpoints**:
-  - `POST /add` — optional `X-Api-Key`, deduplicates `requestId` (5-min TTL), returns `text/plain` `"OK"`.
-  - `GET /queues` — optional `X-Api-Key`, returns `application/json` array of `{ "id", "name" }`.
-  - `POST /ping` — optional `X-Api-Key`, returns `text/plain` `"pong"`.
-  - `POST /start-headless-download` — requires matching `X-Api-Key`, returns `text/plain` `"OK"`.
+  - `POST /add` — no API key, deduplicates `requestId` (5-min TTL), returns `text/plain` `"OK"`.
+  - `GET /queues` — returns `application/json` array of `{ "id", "name" }`.
+  - `POST /ping` — returns `text/plain` `"pong"`.
+  - `POST /start-headless-download` — no API key (loopback-only bridge), returns `text/plain` `"OK"`.
 - **Native Messaging host**:
   - Host name: `com.abdownloadmanager` (4-byte little-endian `u32` length prefix + UTF-8 JSON; 4 MiB read limit, 1 MiB write limit).
   - Manifests live under `%USERPROFILE%\.abdm\native_messaging\{chrome,firefox}\com.abdownloadmanager.json`.

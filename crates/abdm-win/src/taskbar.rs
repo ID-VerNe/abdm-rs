@@ -48,6 +48,51 @@ pub fn restore_taskbar_button(hwnd: isize) -> WinResult<()> {
     }
 }
 
+/// Restores (if minimized) and brings the window to the foreground. Used when
+/// a second launch asks the already-running instance to wake up.
+pub fn focus_window(hwnd: isize) -> WinResult<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        };
+        if hwnd == 0 {
+            return Err(crate::error::WinError::InvalidArgument(
+                "window handle must not be null".into(),
+            ));
+        }
+        let h = hwnd as _;
+        unsafe {
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            } else {
+                ShowWindow(h, SW_SHOW);
+            }
+            if SetForegroundWindow(h) == 0 {
+                return Err(crate::error::WinError::from_last_error("SetForegroundWindow"));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err(crate::error::WinError::UnsupportedPlatform)
+    }
+}
+
+/// Best-effort: lets the process that handled the user's second launch hand
+/// foreground permission to the running primary instance before waking it.
+pub fn allow_foreground() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, ASFW_ANY,
+        };
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;

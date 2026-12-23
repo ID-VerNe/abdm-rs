@@ -1,8 +1,8 @@
 //! Pure validation and normalization for the settings draft.
 //!
 //! Mirrors the Kotlin original's validators (`CommonSettings.kt`,
-//! `FileUtils.canWriteInThisFolder`, `ApiKeyUtil.isValidKey`) while keeping
-//! every check independent from egui so it can be unit-tested.
+//! `FileUtils.canWriteInThisFolder`) while keeping every check independent
+//! from egui so it can be unit-tested.
 
 use std::path::Path;
 
@@ -15,7 +15,6 @@ pub(super) struct DraftValidation {
     pub folder_error: Option<&'static str>,
     pub proxy_errors: Vec<&'static str>,
     pub speed_error: Option<&'static str>,
-    pub browser_auth_error: Option<&'static str>,
 }
 
 impl DraftValidation {
@@ -23,14 +22,12 @@ impl DraftValidation {
         self.folder_error.is_none()
             && self.proxy_errors.is_empty()
             && self.speed_error.is_none()
-            && self.browser_auth_error.is_none()
     }
 
     pub(super) fn first_error(&self) -> Option<&'static str> {
         self.folder_error
             .or_else(|| self.proxy_errors.first().copied())
             .or(self.speed_error)
-            .or(self.browser_auth_error)
     }
 }
 
@@ -100,15 +97,10 @@ impl SettingsDraft {
             && self.speed_limit_kbps == 0)
             .then_some(s.settings.speed_limit_invalid);
 
-        let browser_auth_error = (self.settings.api_auth_enabled
-            && self.settings.api_auth_key.trim().is_empty())
-        .then_some(s.settings.browser_auth_key_required);
-
         DraftValidation {
             folder_error,
             proxy_errors,
             speed_error,
-            browser_auth_error,
         }
     }
 
@@ -183,14 +175,6 @@ mod tests {
         draft.settings.use_speed_limit = SpeedLimitMode::Enabled;
         assert!(draft.validate(s).speed_error.is_some());
         draft.speed_limit_kbps = 1;
-        assert!(draft.validate(s).is_valid());
-
-        // Auth enabled with blank key is rejected.
-        draft.settings.api_auth_enabled = true;
-        assert!(draft.validate(s).browser_auth_error.is_some());
-        draft.settings.api_auth_key = "  ".to_string();
-        assert!(draft.validate(s).browser_auth_error.is_some());
-        draft.settings.api_auth_key = "secret".to_string();
         assert!(draft.validate(s).is_valid());
 
         // Proxy host is trimmed and leading-zero port canonicalizes.

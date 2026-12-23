@@ -20,8 +20,10 @@ const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 fn base_filter(debug: bool) -> EnvFilter {
     let level = if debug { "debug" } else { "info" };
     EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        // The binary target is named `abdm-rs`, so its crate/module log target
+        // is `abdm_rs`, not the package name `abdm_app`.
         EnvFilter::new(format!(
-            "abdm_app={level},abdm_engine={level},abdm_bridge={level},abdm_win={level},warn"
+            "abdm_rs={level},abdm_engine={level},abdm_bridge={level},abdm_win={level},warn"
         ))
     })
 }

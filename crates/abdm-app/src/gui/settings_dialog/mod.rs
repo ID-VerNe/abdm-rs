@@ -161,14 +161,7 @@ impl AbdmApp {
                             );
                         }
                         SettingsTab::Browser => {
-                            tabs::render_browser_tab(
-                                ui,
-                                &mut draft,
-                                live_port,
-                                validation.browser_auth_error,
-                                s,
-                                p,
-                            );
+                            tabs::render_browser_tab(ui, &mut draft, live_port, s, p);
                         }
                         SettingsTab::Windows => tabs::render_windows_tab(ui, &mut draft, s, p),
                     });
@@ -273,9 +266,7 @@ impl AbdmApp {
             return false;
         }
 
-        let port_changed = draft.settings.api_port != old_settings.api_port
-            || draft.settings.api_auth_enabled != old_settings.api_auth_enabled
-            || draft.settings.api_auth_key != old_settings.api_auth_key;
+        let port_changed = draft.settings.api_port != old_settings.api_port;
         let enabled_changed = draft.settings.api_enabled != old_settings.api_enabled;
 
         self.settings = draft.settings.clone();

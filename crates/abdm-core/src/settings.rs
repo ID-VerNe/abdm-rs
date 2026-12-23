@@ -69,8 +69,6 @@ pub struct AppSettings {
     pub default_download_folder: String,
     pub api_enabled: bool,
     pub api_port: u16,
-    pub api_auth_enabled: bool,
-    pub api_auth_key: String,
     pub track_deleted_files_on_disk: bool,
     pub delete_partial_file_on_download_cancellation: bool,
     /// Pre-check "also delete local file" in the delete confirmation dialog.
@@ -116,7 +114,7 @@ impl Default for AppSettings {
             use_speed_limit: SpeedLimitMode::Disabled,
             speed_limit: 256 * 1024,
             min_part_size: DownloadSettings::DEFAULT_MIN_PART_SIZE,
-            auto_start_on_boot: false,
+            auto_start_on_boot: true,
             notification_sound: true,
             general_notification_sound: String::new(),
             success_notification_sound: String::new(),
@@ -124,8 +122,6 @@ impl Default for AppSettings {
             default_download_folder,
             api_enabled: true,
             api_port: DEFAULT_API_PORT,
-            api_auth_enabled: false,
-            api_auth_key: String::new(),
             track_deleted_files_on_disk: false,
             delete_partial_file_on_download_cancellation: false,
             delete_local_file_by_default: false,
@@ -199,8 +195,6 @@ impl AppSettings {
             default_download_folder: field!(default_download_folder),
             api_enabled: field!(api_enabled),
             api_port: field!(api_port),
-            api_auth_enabled: field!(api_auth_enabled),
-            api_auth_key: field!(api_auth_key),
             track_deleted_files_on_disk: field!(track_deleted_files_on_disk),
             delete_partial_file_on_download_cancellation: field!(
                 delete_partial_file_on_download_cancellation
@@ -221,7 +215,7 @@ impl AppSettings {
 
     /// Range checks matching the Kotlin schema limits and defensive fallbacks
     /// for values that could break the engine (0 threads, 0-byte limiter,
-    /// out-of-range port/part size, blank API key with auth enabled).
+    /// out-of-range port/part size).
     pub fn sanitized(mut self) -> Self {
         let defaults = Self::default();
         if self.thread_count == 0 || self.thread_count > 256 {
@@ -244,12 +238,6 @@ impl AppSettings {
         // Kotlin schema allows 0..65000 for the integration port.
         if self.api_port > 65000 {
             self.api_port = defaults.api_port;
-        }
-        if self.api_auth_enabled && self.api_auth_key.trim().is_empty() {
-            tracing::warn!(
-                "settings enable API key auth with a blank key; disabling auth requirement"
-            );
-            self.api_auth_enabled = false;
         }
         if self.ui_scale.is_some_and(|s| !s.is_finite() || s <= 0.0) {
             self.ui_scale = None;

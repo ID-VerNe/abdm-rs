@@ -13,8 +13,9 @@ mod update_banner;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ use abdm_core::{
 use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, MonitorSnapshot};
 use abdm_win::appearance::{is_system_dark_mode, system_locale};
 use abdm_win::keep_awake::KeepAwakeGuard;
-use abdm_win::single_instance::SingleInstanceGuard;
+use abdm_win::single_instance::{SingleInstanceGuard, WakeEvent, WakeListener};
 use abdm_win::tray::{TrayCommand, TrayIcon};
 use eframe::egui;
 use parking_lot::{Mutex, RwLock};
@@ -50,8 +51,41 @@ use settings_dialog::{SettingsDraft, SettingsTab};
 use widgets::build_http_config;
 
 const MUTEX_NAME: &str = "ABDM-rs-SingleInstance";
+const WAKE_EVENT_NAME: &str = "ABDM-rs-Wake";
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1160.0, 700.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [820.0, 500.0];
+
+fn normalized_instance_path(path: &Path) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    abs.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// Data directories isolate independent app profiles (e.g. portable builds or
+/// tests using `--data-dir`); the default data directory keeps the historical
+/// un-suffixed names so an older running build still blocks a duplicate launch.
+fn instance_scope_suffix(data_dir: Option<&Path>) -> String {
+    let base = data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(abdm_core::default_app_data_dir);
+    let default_dir = abdm_core::default_app_data_dir();
+    if normalized_instance_path(&base) == normalized_instance_path(&default_dir) {
+        return String::new();
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    normalized_instance_path(&base).hash(&mut hasher);
+    format!("-{:016x}", hasher.finish())
+}
+
+fn instance_mutex_name(data_dir: Option<&Path>) -> String {
+    format!("{MUTEX_NAME}{}", instance_scope_suffix(data_dir))
+}
+
+fn instance_wake_name(data_dir: Option<&Path>) -> String {
+    format!("{WAKE_EVENT_NAME}{}", instance_scope_suffix(data_dir))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToastKind {
@@ -86,6 +120,10 @@ pub struct AbdmApp {
     backend: Arc<AppIntegrationBackend>,
     running_queues: HashSet<i64>,
     queue_start_rx: mpsc::UnboundedReceiver<i64>,
+    // Drop order matters: close the wake channel before releasing the mutex
+    // so a new primary can never inherit an event still watched by this app.
+    _wake_listener: Option<WakeListener>,
+    wake_pending: Arc<AtomicBool>,
     _single_instance: Option<SingleInstanceGuard>,
     keep_awake: Option<KeepAwakeGuard>,
 
@@ -134,20 +172,26 @@ impl AbdmApp {
         cc: &eframe::CreationContext<'_>,
         opts: GuiLaunchOptions,
         rt: Arc<Runtime>,
+        single_instance: Option<SingleInstanceGuard>,
+        wake_event: Option<WakeEvent>,
     ) -> anyhow::Result<Self> {
         configure_windows_fonts(&cc.egui_ctx);
 
-        let single_instance = match SingleInstanceGuard::try_acquire(MUTEX_NAME) {
-            Ok(Some(guard)) => Some(guard),
-            Ok(None) => {
-                tracing::warn!("Another abdm-rs instance appears to be running");
-                None
+        let wake_pending = Arc::new(AtomicBool::new(false));
+        let wake_listener = wake_event.and_then(|event| {
+            let pending = Arc::clone(&wake_pending);
+            let egui_ctx = cc.egui_ctx.clone();
+            match event.start_listener(move || {
+                pending.store(true, Ordering::Release);
+                egui_ctx.request_repaint();
+            }) {
+                Ok(listener) => Some(listener),
+                Err(e) => {
+                    tracing::warn!("Failed to start single-instance wake listener: {e}");
+                    None
+                }
             }
-            Err(e) => {
-                tracing::warn!("Failed to acquire single-instance mutex: {e}");
-                None
-            }
-        };
+        });
 
         let storage_paths = match &opts.data_dir {
             Some(d) => StoragePaths::new(d),
@@ -253,6 +297,8 @@ impl AbdmApp {
             backend,
             running_queues: HashSet::new(),
             queue_start_rx,
+            _wake_listener: wake_listener,
+            wake_pending,
             _single_instance: single_instance,
             keep_awake: None,
             palette,
@@ -404,15 +450,7 @@ impl AbdmApp {
     pub(super) fn start_bridge_server(&mut self) -> Option<String> {
         self.stop_bridge_server();
         let port = self.port_override.unwrap_or(self.settings.api_port);
-        let api_settings =
-            if self.settings.api_auth_enabled && !self.settings.api_auth_key.trim().is_empty() {
-                IntegrationSettings::with_api_key(port, self.settings.api_auth_key.clone(), true)
-            } else {
-                if self.settings.api_auth_enabled {
-                    tracing::warn!("API key auth requested but key is blank; starting bridge without auth");
-                }
-                IntegrationSettings::new(port)
-            };
+        let api_settings = IntegrationSettings::new(port);
         let backend = Arc::clone(&self.backend);
         let res = self
             .rt
@@ -467,6 +505,10 @@ impl eframe::App for AbdmApp {
             self.root_hwnd = Some(hwnd);
         }
         self.ensure_tray_icon(ctx);
+        if self.wake_pending.swap(false, Ordering::AcqRel) {
+            tracing::info!("Second launch woke existing instance");
+            self.restore_main_window(ctx);
+        }
         if let Some(hwnd) = self.root_hwnd {
             // eframe only decorates the root window with the app icon; copy it
             // onto standalone dialog windows so every title bar matches.
@@ -562,6 +604,51 @@ fn app_icon() -> Arc<egui::IconData> {
 }
 
 pub fn run_gui(opts: GuiLaunchOptions) -> anyhow::Result<()> {
+    let mutex_name = instance_mutex_name(opts.data_dir.as_deref());
+    let wake_name = instance_wake_name(opts.data_dir.as_deref());
+
+    // Single-instance check happens before creating the Tokio runtime or the
+    // eframe window so a second launch exits immediately without flashing a
+    // window or starting another engine/bridge server.
+    let single_instance = match SingleInstanceGuard::try_acquire(&mutex_name) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => {
+            if opts.background || opts.minimized {
+                tracing::info!(
+                    "Another instance is already running; ignoring background/minimized launch"
+                );
+                return Ok(());
+            }
+            // Normal launch while already running: wake the existing window
+            // instead of creating a duplicate process.
+            abdm_win::taskbar::allow_foreground();
+            match abdm_win::single_instance::signal_wake(
+                &wake_name,
+                Duration::from_millis(1500),
+            ) {
+                Ok(true) => tracing::info!("Another instance is already running; woke it"),
+                Ok(false) => tracing::warn!(
+                    "Another instance is already running but did not answer the wake signal"
+                ),
+                Err(e) => tracing::warn!(
+                    "Another instance is already running; failed to signal wake: {e}"
+                ),
+            }
+            return Ok(());
+        }
+        Err(e) => {
+            tracing::warn!("Failed to acquire single-instance mutex: {e}");
+            None
+        }
+    };
+    let wake_event = match WakeEvent::create(&wake_name) {
+        Ok(event) => Some(event),
+        Err(e) => {
+            tracing::warn!("Failed to create single-instance wake event: {e}");
+            None
+        }
+    };
+
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -600,7 +687,7 @@ pub fn run_gui(opts: GuiLaunchOptions) -> anyhow::Result<()> {
         "abdm-rs",
         native_options,
         Box::new(move |cc| {
-            let app = AbdmApp::new(cc, opts, rt)
+            let app = AbdmApp::new(cc, opts, rt, single_instance, wake_event)
                 .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             Ok(Box::new(app))
         }),
@@ -658,6 +745,31 @@ mod tests {
         assert_eq!(
             LanguagePref::from_option(Some("en")).resolve(Some("zh-CN")),
             Locale::En
+        );
+    }
+
+    #[test]
+    fn single_instance_names_scope_per_data_dir() {
+        let default_dir = abdm_core::default_app_data_dir();
+        assert_eq!(instance_mutex_name(None), MUTEX_NAME);
+        assert_eq!(instance_wake_name(None), WAKE_EVENT_NAME);
+        assert_eq!(
+            instance_mutex_name(Some(&default_dir)),
+            MUTEX_NAME,
+            "explicit default data dir must share the default instance lock"
+        );
+        assert_eq!(instance_wake_name(Some(&default_dir)), WAKE_EVENT_NAME);
+
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let mutex_a = instance_mutex_name(Some(a.path()));
+        let mutex_b = instance_mutex_name(Some(b.path()));
+        assert_ne!(mutex_a, MUTEX_NAME);
+        assert_ne!(mutex_a, mutex_b);
+        assert_eq!(mutex_a, instance_mutex_name(Some(a.path())));
+        assert_ne!(
+            instance_wake_name(Some(a.path())),
+            instance_wake_name(Some(b.path()))
         );
     }
 }

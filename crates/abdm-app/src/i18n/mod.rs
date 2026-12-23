@@ -248,9 +248,7 @@ mod tests {
         assert_non_empty("settings.browser_enable_bridge", s.settings.browser_enable_bridge);
         assert_non_empty("settings.browser_status_stopped", s.settings.browser_status_stopped);
         assert_non_empty("settings.browser_http_port", s.settings.browser_http_port);
-        assert_non_empty("settings.browser_api_auth", s.settings.browser_api_auth);
-        assert_non_empty("settings.browser_require_key", s.settings.browser_require_key);
-        assert_non_empty("settings.browser_auth_key_required", s.settings.browser_auth_key_required);
+        assert_non_empty("settings.browser_local_only_hint", s.settings.browser_local_only_hint);
         assert_non_empty("settings.browser_extra_ext_id", s.settings.browser_extra_ext_id);
         assert_non_empty("settings.browser_native_heading", s.settings.browser_native_heading);
         assert_non_empty("settings.browser_native_hint", s.settings.browser_native_hint);

@@ -1,6 +1,6 @@
 //! Integration tests for `abdm-bridge`:
 //! - Every HTTP endpoint (`/add`, `/queues`, `/ping`, `/start-headless-download`)
-//! - API key authentication (`AuthOptional` vs `AuthRequired`)
+//! - No API-key authentication on the local loopback bridge
 //! - Request-ID deduplication across retries
 //! - CORS headers and `OPTIONS` preflight
 //! - Invalid JSON handling, concurrent requests, graceful shutdown
@@ -73,7 +73,7 @@ async fn http_endpoints_and_status_codes_and_content_types() {
             name: "Night".into(),
         },
     ]));
-    let settings = IntegrationSettings::with_api_key(0, "secret-key-123", false);
+    let settings = IntegrationSettings::new(0);
     let handle = IntegrationServer::new(backend.clone(), settings)
         .start()
         .await
@@ -162,7 +162,7 @@ async fn http_endpoints_and_status_codes_and_content_types() {
         .unwrap();
     assert_eq!(resp.status(), 400);
 
-    // POST /start-headless-download WITHOUT key -> 401
+    // POST /start-headless-download works without any API key.
     let task = NewDownloadTask {
         download_source: DownloadCredentialsFromIntegration::http("https://example.com/h.bin"),
         folder: Some(r"C:\Downloads".into()),
@@ -178,29 +178,19 @@ async fn http_endpoints_and_status_codes_and_content_types() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 401);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), "OK");
+    assert_eq!(backend.headless_adds.lock().unwrap().len(), 1);
 
-    // POST /start-headless-download WITH wrong key -> 401
+    // A legacy X-Api-Key header from older extensions is accepted and ignored.
     let resp = http
-        .post(format!("{base}/start-headless-download"))
-        .header(API_KEY_HEADER, "wrong-key")
-        .json(&task)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 401);
-
-    // POST /start-headless-download WITH valid key -> 200
-    let resp = http
-        .post(format!("{base}/start-headless-download"))
-        .header(API_KEY_HEADER, "secret-key-123")
-        .json(&task)
+        .post(format!("{base}/ping"))
+        .header(API_KEY_HEADER, "legacy-key")
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
-    assert_eq!(resp.text().await.unwrap(), "OK");
-    assert_eq!(backend.headless_adds.lock().unwrap().len(), 1);
+    assert_eq!(resp.text().await.unwrap(), "pong");
 
     // CORS preflight OPTIONS /add
     let resp = http
@@ -221,26 +211,45 @@ async fn http_endpoints_and_status_codes_and_content_types() {
 }
 
 #[tokio::test]
-async fn enforced_api_key_guards_all_endpoints() {
+async fn local_bridge_never_requires_authentication() {
     let backend = Arc::new(RecordingBackend::default());
-    let settings = IntegrationSettings::with_api_key(0, "top-secret", true);
-    let handle = IntegrationServer::new(backend, settings)
+    let handle = IntegrationServer::new(backend, IntegrationSettings::new(0))
         .start()
         .await
         .unwrap();
     let port = handle.port();
+    let client = BridgeClient::new(port).unwrap();
 
-    let no_key = BridgeClient::new(port).unwrap();
-    assert!(!no_key.check_server().await);
-    assert!(matches!(
-        no_key.list_queues().await,
-        Err(abdm_bridge::BridgeError::Unauthorized)
-    ));
+    assert!(client.check_server().await);
+    client.ping().await.unwrap();
+    assert!(client.list_queues().await.unwrap().is_empty());
 
-    let with_key =
-        BridgeClient::with_host_and_key("127.0.0.1", port, Some("top-secret".into())).unwrap();
-    assert!(with_key.check_server().await);
-    assert!(with_key.list_queues().await.unwrap().is_empty());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let add = AddDownloadsFromIntegration {
+        items: vec![DownloadCredentialsFromIntegration::http(
+            "https://example.com/no-key.bin",
+        )],
+        options: AddDownloadOptionsFromIntegration::default(),
+        request_id: None,
+    };
+    let resp = http
+        .post(format!("http://127.0.0.1:{port}/add"))
+        .json(&add)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    let task = NewDownloadTask {
+        download_source: DownloadCredentialsFromIntegration::http("https://example.com/h2.bin"),
+        folder: None,
+        name: None,
+        queue_id: None,
+        category_id: None,
+        start_download: true,
+        start_queue: false,
+    };
+    client.start_headless_download(&task).await.unwrap();
 
     handle.shutdown().await.unwrap();
 }

@@ -101,12 +101,17 @@
 
 ### 启动与初始化
 
-`run_gui` 建多线程 tokio runtime，`eframe::run_native` 起主窗口（标题 `ABDM-rs`，默认 1160×700，最小 820×500，内嵌 `resources/icon.png` 作为窗口图标；`persist_window: false` 防止托盘最小化时保存 0 尺寸窗口几何）。
+`run_gui` 在创建 Tokio runtime 和窗口**之前**先做单实例检查（按数据目录区分：默认数据目录使用历史名 `ABDM-rs-SingleInstance` / 唤醒事件 `ABDM-rs-Wake`，`--data-dir` 指向自定义目录时追加路径哈希后缀，允许多套数据目录并行）：
+
+- 获取互斥量成功：立即创建命名唤醒事件并启动唤醒监听线程（`abdm-win::single_instance::WakeEvent/WakeListener`），随后建多线程 tokio runtime，`eframe::run_native` 起主窗口（标题 `ABDM-rs`，默认 1160×700，最小 820×500，内嵌 `resources/icon.png` 作为窗口图标；`persist_window: false` 防止托盘最小化时保存 0 尺寸窗口几何）。
+- 互斥量已被占用：**不再启动第二个进程、runtime、引擎或 bridge**，直接返回退出码 0：
+  - 普通启动：`AllowSetForegroundWindow(ASFW_ANY)` 后通过 `SetEvent` 唤醒已有实例；已有实例监听线程置 `wake_pending` + `request_repaint`，在 `update` 中调用 `restore_main_window`（恢复任务栏按钮、取消最小化、`focus_window` 前台显示），实现「再次双击只唤醒已有窗口」；
+  - `--minimized` / `--background` 启动：静默退出，不弹出已有窗口（适合开机自启/安装器重复触发场景）。
 
 `AbdmApp::new` 依次完成：
 
-1. Windows 字体配置、`SingleInstanceGuard`（Mutex 名 `ABDM-rs-SingleInstance`，单实例）；
-2. 存储：`StoragePaths`（`--data-dir` 覆盖），加载 `FileAppSettingsStorage`/`FileCategoryStorage`/`FileProxyStorage`（均基于 `TransactionalFileSaver` 原子写）；分类不存在时落盘 `default_categories`；加载设置后调用 `autostart::reconcile(settings.auto_start_on_boot)` 对齐 HKCU `Run` 项（修复便携版移动后的路径、清除旧构建遗留项）；
+1. Windows 字体配置、启动唤醒事件监听回调；
+2. 存储：`StoragePaths`（`--data-dir` 覆盖），加载 `FileAppSettingsStorage`/`FileCategoryStorage`/`FileProxyStorage`（均基于 `TransactionalFileSaver` 原子写）；分类不存在时落盘 `default_categories`；加载设置后调用 `autostart::reconcile(settings.auto_start_on_boot)` 对齐 HKCU `Run` 项（默认 `auto_start_on_boot=true`，修复便携版移动后的路径、清除旧构建遗留项）；
 3. `init_engine`：由 `AppSettings`/`ProxyData` 构建 `HttpClientConfig` 与 `DownloadSettings`，创建并 `boot` `DownloadManager`，启动 `DownloadMonitor`（350ms 刷新周期）；
 4. 构建 `UiEventQueue`（repaint 回调接到 egui ctx）、队列启动通道 `mpsc`、`active_bridge_port: AtomicU16`、`AppIntegrationBackend`（注入分类映射、分类存储、队列启动发送端）；
 5. 主题/语言解析（见 §6）；
@@ -114,7 +119,7 @@
 
 ### 每帧流程（eframe::App::update）
 
-取主窗口 HWND → 确保托盘图标 → 给所有原生对话框窗口同步应用图标（`abdm_win::window_icon`）→ 处理托盘命令 → 拦截关闭请求 → 同步托盘隐藏状态 → 取 monitor 快照 → 处理 bridge 入站事件 → 队列调度 tick → 防休眠守卫更新 → 构建 `RowSummary` 行 → 快捷键 → 依次渲染工具栏、状态栏、侧栏、下载表格、各对话框。有活动下载或添加对话框需要快速刷新时以 120ms 间隔重绘，否则 750ms。
+取主窗口 HWND → 确保托盘图标 → 给所有原生对话框窗口同步应用图标（`abdm_win::window_icon`）→ 处理托盘命令 → 拦截关闭请求 → 同步托盘隐藏状态 → 处理 `wake_pending`（二次启动唤醒，恢复并前台显示主窗口）→ 取 monitor 快照 → 处理 bridge 入站事件 → 队列调度 tick → 防休眠守卫更新 → 构建 `RowSummary` 行 → 快捷键 → 依次渲染工具栏、状态栏、侧栏、下载表格、各对话框。有活动下载或添加对话框需要快速刷新时以 120ms 间隔重绘，否则 750ms。
 
 ### 主界面区块
 
@@ -131,9 +136,9 @@
   - **常规（General）**：外观与语言（界面语言、外观主题）→ 保存位置（默认保存目录）→ 启动（开机自动启动，仅 Windows；勾选后随保存/应用同步 HKCU Run，取消不会残留注册表项）→ 下载显示（开始下载时打开进度窗口、用平均速度计算剩余时间）→ 软件更新（当前版本 + 检查更新、启动时检查更新、自动下载更新）；
   - **下载（Download）**：并发与分片（最大同时下载数、单任务默认线程数、动态拆分分片）→ 文件处理（NTFS 稀疏文件、`.incomplete` 后缀）→ 删除（删除任务默认同时删本地文件）；
   - **网络（Network）**：代理（直连/系统/手动/PAC，手动时展开 HTTP/SOCKS5 主机端口，校验错误就近显示在代理区下方）→ 速度与容错（全局限速、最大重试次数、超时时间）→ 高级（User-Agent、忽略 SSL 证书错误）；
-  - **浏览器（Browser）**：本地 HTTP 桥接（启用 + 监听状态、HTTP 端口、API 密钥）→ 原生消息宿主（额外扩展 ID、Chrome/Edge/全部注册、全部注销、结果横幅、manifest 状态查询）；额外扩展 ID 仅被原生宿主注册使用，因此与注册按钮放在同一分组；
+  - **浏览器（Browser）**：本地 HTTP 桥接（启用 + 监听状态、HTTP 端口，仅监听 `127.0.0.1` 且不做鉴权，附一行说明）→ 原生消息宿主（额外扩展 ID、Chrome/Edge/全部注册、全部注销、结果横幅、manifest 状态查询）；额外扩展 ID 仅被原生宿主注册使用，因此与注册按钮放在同一分组；
   - **系统（System，原 Windows tab）**：Windows 系统集成——`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）。
-  草稿式编辑（`SettingsDraft`，校验逻辑在 `settings_dialog/validation.rs`），有脏检查与就近显示的表单校验：默认目录（最近已存在祖先必须是目录，对齐 Kotlin `FileUtils.canWriteInThisFolder`）、手动代理（非空/裸主机格式/端口 1..65535，拒绝 `http://` 前缀与裸 IPv6）、全局限速（启用时至少 1 KB/s）、Browser API Key（开启 `X-Api-Key` 校验时密钥不能为空）；任一错误会禁用保存/应用并在对应控件下方显示。`apply_settings_draft` 分步执行：先纯校验 + `HttpDownloaderClient::validate_config`（含手动代理 URL 预解析），再同步开机自启动、原子保存 `settings.json`/`proxy.json`、更新活客户端；任一步失败会回滚已做副作用并在页脚提示，不再把保存失败误报为成功。开机自启动走同一草稿语义。若新端口无法绑定，已保存的设置保留，但对话框保持打开并提示换端口重试。
+  草稿式编辑（`SettingsDraft`，校验逻辑在 `settings_dialog/validation.rs`），有脏检查与就近显示的表单校验：默认目录（最近已存在祖先必须是目录，对齐 Kotlin `FileUtils.canWriteInThisFolder`）、手动代理（非空/裸主机格式/端口 1..65535，拒绝 `http://` 前缀与裸 IPv6）、全局限速（启用时至少 1 KB/s）；任一错误会禁用保存/应用并在对应控件下方显示。`apply_settings_draft` 分步执行：先纯校验 + `HttpDownloaderClient::validate_config`（含手动代理 URL 预解析），再同步开机自启动、原子保存 `settings.json`/`proxy.json`、更新活客户端；任一步失败会回滚已做副作用并在页脚提示，不再把保存失败误报为成功。开机自启动走同一草稿语义。若新端口无法绑定，已保存的设置保留，但对话框保持打开并提示换端口重试。
 - **队列对话框（queue_dialog.rs）**：队列列表、新建队列、编辑名称/最大并发/队列空时自动停止、定时启停（起止时间 + 星期勾选）；主队列（Main）不可删除。
 - **分类对话框（category_dialog.rs）**：新建/编辑分类：名称、扩展名 CSV、URL 模式 CSV、是否使用独立路径及路径选择。
 - **删除确认**：表格内联模态，含「同时删除本地文件」勾选。
@@ -141,7 +146,7 @@
 
 ### 系统托盘（tray.rs）
 
-关闭主窗口默认**不退出**：拦截 close 请求 → 最小化窗口 → 移除任务栏按钮 → 首次弹一次气泡提示（本地化文案）；托盘菜单提供「显示主窗口」「退出」。仅托盘 Exit 或更新器重启时 `allow_close = true` 放行真正退出。退出时 `perform_shutdown`：丢弃托盘图标、停 bridge、停 monitor、`manager.shutdown()`、释放防休眠。
+关闭主窗口默认**不退出**：拦截 close 请求 → 最小化窗口 → 移除任务栏按钮 → 首次弹一次气泡提示（本地化文案）；托盘菜单提供「显示主窗口」「退出」；再次从外部启动程序会通过命名唤醒事件触发现有实例恢复主窗口并调用 `focus_window` 唤起前台。仅托盘 Exit 或更新器重启时 `allow_close = true` 放行真正退出。退出时 `perform_shutdown`：丢弃托盘图标、停 bridge、停 monitor、`manager.shutdown()`、释放防休眠；字段析构顺序保证先关闭唤醒事件监听线程、再释放单实例互斥量。
 
 ### 快捷键（state.rs）
 
@@ -174,7 +179,7 @@
 
 ## 7. 与 abdm-bridge 的接线（backend.rs + gui/mod.rs）
 
-**HTTP 集成服务**：GUI 启动时若 `api_enabled`，以 `settings.api_port`（`--port` 可覆盖）构建 `IntegrationSettings`（`api_auth_enabled` 且有 key 时启用 X-Api-Key 鉴权），`IntegrationServer::new(backend, settings).start()` 起服务；实际绑定端口写入 `active_bridge_port`（状态栏胶囊与 `get_integration_port` 都读它），失败置 0 并 toast 报错。设置里改端口/鉴权会 stop+start 重建。
+**HTTP 集成服务**：GUI 启动时若 `api_enabled`，以 `settings.api_port`（`--port` 可覆盖）构建 `IntegrationSettings::new(port)`（仅监听 `127.0.0.1`，不做鉴权，无 API key / `X-Api-Key` 配置或用例），`IntegrationServer::new(backend, settings).start()` 起服务；实际绑定端口写入 `active_bridge_port`（状态栏胶囊与 `get_integration_port` 都读它），失败置 0 并 toast 报错。设置里改端口会 stop+start 重建。
 
 **`AppIntegrationBackend`** 实现 bridge 的 `IntegrationBackend` trait：
 

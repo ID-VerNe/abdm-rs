@@ -6,7 +6,7 @@ use crate::error::{BridgeError, Result};
 use crate::models::{AddDownloadsFromIntegration, NewDownloadTask};
 use crate::{API_KEY_HEADER, DEFAULT_HOST, DEFAULT_PORT, REQUEST_ID_TTL};
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderName, Method, StatusCode};
+use axum::http::{header, HeaderName, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -18,12 +18,13 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
 /// Configuration for the browser integration HTTP server.
+///
+/// The server binds to loopback only and deliberately performs no API-key
+/// authentication.
 #[derive(Debug, Clone)]
 pub struct IntegrationSettings {
     pub host: String,
     pub port: u16,
-    pub api_key_enforced: bool,
-    pub api_key: Option<String>,
 }
 
 impl Default for IntegrationSettings {
@@ -31,61 +32,33 @@ impl Default for IntegrationSettings {
         Self {
             host: DEFAULT_HOST.to_owned(),
             port: DEFAULT_PORT,
-            api_key_enforced: false,
-            api_key: None,
         }
     }
 }
 
 impl IntegrationSettings {
-    /// Creates settings bound to `127.0.0.1:<port>` with optional API auth disabled.
+    /// Creates settings bound to `127.0.0.1:<port>`.
     pub fn new(port: u16) -> Self {
         Self {
             port,
             ..Self::default()
         }
     }
-
-    /// Creates settings with an API key configured (enforced optionally on `/add`, `/queues`, `/ping`,
-    /// always enforced on `/start-headless-download` matching Ktor `AuthRequired`).
-    pub fn with_api_key(port: u16, api_key: impl Into<String>, api_key_enforced: bool) -> Self {
-        let key = api_key.into();
-        let valid_key = if key.trim().is_empty() {
-            None
-        } else {
-            Some(key)
-        };
-        Self {
-            host: DEFAULT_HOST.to_owned(),
-            port,
-            api_key_enforced,
-            api_key: valid_key,
-        }
-    }
-
-    /// Returns the normalized non-blank API key if configured.
-    fn normalized_api_key(&self) -> Option<&str> {
-        self.api_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty())
-    }
 }
 
 #[derive(Clone)]
 struct AppState {
     backend: Arc<dyn IntegrationBackend>,
-    settings: Arc<IntegrationSettings>,
     dedup: Arc<RequestDeduplicator>,
 }
 
 /// Build the `axum::Router` implementing all AB Download Manager HTTP endpoints.
 pub fn build_router(
     backend: Arc<dyn IntegrationBackend>,
-    settings: IntegrationSettings,
+    _settings: IntegrationSettings,
 ) -> Router {
     let state = AppState {
         backend,
-        settings: Arc::new(settings),
         dedup: Arc::new(RequestDeduplicator::new(REQUEST_ID_TTL)),
     };
 
@@ -201,38 +174,6 @@ impl IntegrationServer {
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
-    headers.get(API_KEY_HEADER).and_then(|v| v.to_str().ok())
-}
-
-fn verify_auth_required(settings: &IntegrationSettings, headers: &HeaderMap) -> bool {
-    let Some(expected) = settings.normalized_api_key() else {
-        return false;
-    };
-    let Some(received) = extract_api_key(headers) else {
-        return false;
-    };
-    constant_time_eq(expected.as_bytes(), received.as_bytes())
-}
-
-fn verify_auth_optional(settings: &IntegrationSettings, headers: &HeaderMap) -> bool {
-    if !settings.api_key_enforced {
-        return true;
-    }
-    verify_auth_required(settings, headers)
-}
-
 fn plain_text(status: StatusCode, body: impl Into<String>) -> Response {
     (
         status,
@@ -242,19 +183,7 @@ fn plain_text(status: StatusCode, body: impl Into<String>) -> Response {
         .into_response()
 }
 
-fn unauthorized_response() -> Response {
-    plain_text(StatusCode::UNAUTHORIZED, "Unauthorized")
-}
-
-async fn handle_add(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: String,
-) -> Response {
-    if !verify_auth_optional(&state.settings, &headers) {
-        return unauthorized_response();
-    }
-
+        async fn handle_add(State(state): State<AppState>, body: String) -> Response {
     let request = match AddDownloadsFromIntegration::from_json_str(&body) {
         Ok(req) => req,
         Err(err) => {
@@ -277,11 +206,7 @@ async fn handle_add(
     }
 }
 
-async fn handle_queues(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if !verify_auth_optional(&state.settings, &headers) {
-        return unauthorized_response();
-    }
-
+async fn handle_queues(State(state): State<AppState>) -> Response {
     match state.backend.list_queues().await {
         Ok(queues) => match serde_json::to_string(&queues) {
             Ok(json) => (
@@ -302,11 +227,7 @@ async fn handle_queues(State(state): State<AppState>, headers: HeaderMap) -> Res
     }
 }
 
-async fn handle_ping(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if !verify_auth_optional(&state.settings, &headers) {
-        return unauthorized_response();
-    }
-
+async fn handle_ping(State(state): State<AppState>) -> Response {
     match state.backend.ping().await {
         Ok(()) => plain_text(StatusCode::OK, "pong"),
         Err(err) => {
@@ -318,13 +239,8 @@ async fn handle_ping(State(state): State<AppState>, headers: HeaderMap) -> Respo
 
 async fn handle_start_headless_download(
     State(state): State<AppState>,
-    headers: HeaderMap,
     body: String,
 ) -> Response {
-    if !verify_auth_required(&state.settings, &headers) {
-        return unauthorized_response();
-    }
-
     let task: NewDownloadTask = match serde_json::from_str(&body) {
         Ok(t) => t,
         Err(err) => {

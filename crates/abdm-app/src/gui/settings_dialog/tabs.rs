@@ -368,11 +368,10 @@ pub(super) fn render_browser_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
     live_port: u16,
-    browser_auth_error: Option<&str>,
     s: &Strings,
     p: ThemePalette,
 ) {
-    // 1. Bridge switch and what it depends on (port, auth).
+    // 1. Bridge switch and the port it listens on.
     section_heading(ui, s.settings.section_bridge, p);
     ui.horizontal(|ui| {
         ui.checkbox(&mut draft.settings.api_enabled, s.settings.browser_enable_bridge);
@@ -401,22 +400,8 @@ pub(super) fn render_browser_tab(
                 egui::DragValue::new(&mut draft.settings.api_port).range(1024..=65000),
             );
             ui.end_row();
-
-            ui.label(s.settings.browser_api_auth);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut draft.settings.api_auth_enabled, s.settings.browser_require_key);
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.settings.api_auth_key)
-                        .password(true)
-                        .desired_width(180.0),
-                );
-            });
-            ui.end_row();
         });
-    if let Some(err) = browser_auth_error {
-        ui.add_space(4.0);
-        form_error_label(ui, err, p);
-    }
+    hint_label(ui, s.settings.browser_local_only_hint, p);
 
     // 2. Native Messaging host registration. The custom extension ID is an
     //    input to these registration buttons, so it sits right beside them.

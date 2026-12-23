@@ -39,9 +39,6 @@ pub enum BridgeError {
     #[error("handler for native messaging action '{0}' not found")]
     HandlerNotFound(String),
 
-    #[error("unauthorized: missing or invalid API key")]
-    Unauthorized,
-
     #[error("invalid request: {0}")]
     BadRequest(String),
 

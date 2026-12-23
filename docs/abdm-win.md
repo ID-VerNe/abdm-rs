@@ -229,24 +229,30 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`explorer_select_arg_formatting_and_prefix_stripping`（跨平台纯逻辑）；`normalize_explorer_path_canonicalizes_and_strips_verbatim`、`disk_space_query_works_for_existing_and_nonexistent_child`（仅 Windows，tempdir 实测，含不存在子路径场景）。
 
-## 14. single_instance.rs — 命名 Mutex 单实例锁
+## 14. single_instance.rs — 命名 Mutex 单实例锁与唤醒事件
 
-**职责**：防止应用多开。
+**职责**：防止应用多开并唤醒已有实例；通过命名事件把次启动请求送达主实例 UI 线程。
 
-**机制**：`CreateMutexW` 创建/打开命名 Mutex，`GetLastError == ERROR_ALREADY_EXISTS` 判定已有实例并返回 `AlreadyRunning`。
+**单实例 Mutex**：`CreateMutexW` 创建/打开命名 Mutex，`GetLastError == ERROR_ALREADY_EXISTS` 判定已有实例并返回 `AlreadyRunning`。
 
 - `normalize_mutex_name`：裸名补 `Local\` 前缀（会话命名空间）；显式 `Local\`/`Global\` 前缀保留但校验合法性；含反斜杠的裸名拒绝。
 - `SingleInstanceGuard`：RAII，`Drop` 中 `CloseHandle`。因未持有 ownership 的 Mutex 句柄可从任意线程关闭，声明了 `unsafe impl Send`。
 - `acquire(name)`：冲突时返回 `Err(AlreadyRunning)`；`try_acquire(name)`：冲突时返回 `Ok(None)`。
 - `is_another_instance_running(name)`：`OpenMutexW(SYNCHRONIZE)` 探测，`ERROR_FILE_NOT_FOUND` → `false`。
 
+**唤醒事件（`WakeEvent` / `WakeListener` / `signal_wake`）**：
+
+- 主实例持有 Mutex 后立刻 `WakeEvent::create(name)` 创建命名自动重置事件（`CreateEventW`，默认权限当前用户；名称同样补 `Local\`）；再通过 `start_listener(on_wake)` 起 `abdm-wake-listener` 后台线程，`WaitForMultipleObjects([wake, stop])` 循环，每次信号回调 `on_wake`；`WakeListener::drop` 置 `stop`、join 线程并 `CloseHandle` 两个句柄。
+- 次实例 `signal_wake(name, timeout)` 以 `OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE)` 打开事件并 `SetEvent`；主实例尚未就绪时按 25ms 重试直到超时，返回 `Ok(false)` 表示未等到监听者（上层仍退出，不开第二实例）。
+- `WakeEvent::open` 遇 `ERROR_FILE_NOT_FOUND` 返回 `Ok(None)`；`notify`/`wait_timeout` 在失败时返回 `WinError`。测试覆盖 create/open/自动重置/signal 重试及监听线程回调。
+
 **跨平台回退**：非 Windows 返回 `Err(UnsupportedPlatform)`。
 
-**测试**：`mutex_name_normalization`（跨平台纯逻辑）；`single_instance_mutex_lifecycle`（仅 Windows，UUID 命名 Mutex 的 acquire/探测/drop/重获完整生命周期）。
+**测试**：`mutex_name_normalization`（跨平台纯逻辑）；`single_instance_mutex_lifecycle`、`wake_event_roundtrip_and_auto_reset`、`wake_listener_invokes_callback_and_stops_cleanly`（仅 Windows，UUID 命名对象完整生命周期）。
 
-## 15. taskbar.rs — 任务栏按钮显隐
+## 15. taskbar.rs — 任务栏按钮显隐与窗口前台唤起
 
-**职责**：「关闭到托盘」流程——主窗口关闭时保持最小化（iconic）而非隐藏，因为 iconic 窗口仍收 `WM_PAINT`，egui 事件循环得以继续运行，浏览器唤醒仍能弹出新建下载窗口；任务栏按钮通过 COM 单独移除，使窗口只存在于通知区。
+**职责**：「关闭到托盘」流程——主窗口关闭时保持最小化（iconic）而非隐藏，因为 iconic 窗口仍收 `WM_PAINT`，egui 事件循环得以继续运行，浏览器唤醒仍能弹出新建下载窗口；任务栏按钮通过 COM 单独移除，使窗口只存在于通知区。另提供二次启动唤醒时恢复并聚焦已有窗口的辅助函数。
 
 **机制**（`#[cfg(windows)] mod imp`）：
 - `is_minimized(hwnd)`：`IsIconic`。
@@ -254,8 +260,10 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
   1. `WS_EX_TOOLWINDOW` 扩展样式切换（`GetWindowLongPtrW`/`SetWindowLongPtrW` + `SetWindowPos(SWP_FRAMECHANGED|...)`），使窗口同时从 Alt+Tab 消失；
   2. 手写 `ITaskbarList` COM 封装：`CoInitializeEx(COINIT_APARTMENTTHREADED)` + `CoCreateInstance`（CLSID/IID 硬编码），经 vtable 调 `HrInit`/`AddTab`/`DeleteTab`。`ComGuard` 处理 `RPC_E_CHANGED_MODE`（其他库已用不同套间模型初始化过线程，COM 仍可用，此时不做 `CoUninitialize`）；`TaskbarList` 在 `Drop` 中 `Release`。
 - 失败以 `WinError::from_hresult` 报告（区分 `CoInitializeEx` / `CoCreateInstance(ITaskbarList)` / `ITaskbarList::DeleteTab/AddTab`）。
+- `focus_window(hwnd)`：`IsIconic` 为真则 `ShowWindow(SW_RESTORE)`，否则 `ShowWindow(SW_SHOW)`，再 `SetForegroundWindow`；失败返回 `WinError`。
+- `allow_foreground()`：次实例在发唤醒信号前调用 `AllowSetForegroundWindow(ASFW_ANY)`，把前台权限交给已有实例。
 
-**跨平台回退**：`is_minimized` 返回 `false`；两个任务栏函数返回 `Err(UnsupportedPlatform)`。
+**跨平台回退**：`is_minimized` 返回 `false`；其余函数返回 `Err(UnsupportedPlatform)`，`allow_foreground` 为 no-op。
 
 **测试**：`null_window_is_not_minimized`（双平台）；`taskbar_helpers_report_unsupported_platform`（仅非 Windows 跑，验证回退）。
 
@@ -334,8 +342,8 @@ crate 保证在非 Windows 平台可编译，回退策略分三类：
 | idle_time | `GetLastInputInfo`、`GetTickCount`（u32 回绕减法） |
 | keep_awake | `SetThreadExecutionState`（专用线程持有） |
 | shell | `explorer.exe /select,`（`raw_arg`）、`ShellExecuteW`、`GetDiskFreeSpaceExW`、`GetDriveTypeW` |
-| single_instance | `CreateMutexW` / `OpenMutexW` / `CloseHandle`（`ERROR_ALREADY_EXISTS` / `ERROR_FILE_NOT_FOUND`） |
-| taskbar | `IsIconic`、`GetWindowLongPtrW`/`SetWindowLongPtrW`（`WS_EX_TOOLWINDOW`）、`SetWindowPos`、手写 `ITaskbarList` COM（`CoInitializeEx`/`CoCreateInstance`/`AddTab`/`DeleteTab`） |
+| single_instance | `CreateMutexW` / `OpenMutexW` / `CreateEventW` / `OpenEventW` / `SetEvent` / `WaitForSingleObject` / `WaitForMultipleObjects` / `CloseHandle` |
+| taskbar | `IsIconic`、`ShowWindow`、`SetForegroundWindow`、`AllowSetForegroundWindow`、`GetWindowLongPtrW`/`SetWindowLongPtrW`（`WS_EX_TOOLWINDOW`）、`SetWindowPos`、手写 `ITaskbarList` COM（`CoInitializeEx`/`CoCreateInstance`/`AddTab`/`DeleteTab`） |
 | tray | `Shell_NotifyIconW`（NIM_ADD/MODIFY/DELETE）、`RegisterClassW`/`CreateWindowExW`/窗口过程、`TrackPopupMenu`、`RegisterWindowMessageW("TaskbarCreated")` |
 | window_icon | `EnumWindows`、`WM_GETICON`/`WM_SETICON`、`GetClassLongPtrW`、`GetWindowThreadProcessId` |
 | error | `GetLastError`、UTF-16 NUL 结尾转换工具 |

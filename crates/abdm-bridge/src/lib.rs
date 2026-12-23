@@ -23,7 +23,9 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 /// Default bind port for the local browser integration HTTP server.
 pub const DEFAULT_PORT: u16 = 15151;
 
-/// HTTP header name used by Ktor's `apiKey` authentication plugin.
+/// Legacy header name once used by the Ktor `apiKey` plugin. Kept in CORS
+/// allow-lists so older browser extensions that still send it are not blocked;
+/// the local bridge itself does not enforce authentication.
 pub const API_KEY_HEADER: &str = "x-api-key";
 
 /// TTL for deduplicating repeated `/add` requests with the same `requestId` (5 minutes).
