@@ -437,6 +437,10 @@ pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
     let mut style = (*ctx.style_of(active_theme)).clone();
     style.visuals = visuals_for_palette(p);
 
+    // Static UI text (labels, headings, captions, table cells) must never enter
+    // text-selection mode; editable TextEdit fields keep their own selection.
+    style.interaction.selectable_labels = false;
+
     style
         .text_styles
         .insert(TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional));
@@ -741,6 +745,7 @@ mod tests {
             assert_eq!(style.visuals.window_corner_radius, container);
             assert_eq!(style.visuals.menu_corner_radius, container);
             assert!(style.spacing.interact_size.y >= 28.0);
+            assert!(!style.interaction.selectable_labels);
             assert!(style.spacing.scroll.floating);
             assert_eq!(style.text_styles[&TextStyle::Heading].size, 18.0);
             assert_eq!(style.text_styles[&TextStyle::Body].size, 13.5);
