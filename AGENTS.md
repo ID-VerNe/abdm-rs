@@ -29,6 +29,7 @@ The upstream Kotlin repository at `D:\projects\download_manager\ab-download-mana
 5. **Native Messaging stdout hygiene**: In `abdm-rs native-messaging run`, `stdout` carries strict 4-byte little-endian length-prefixed JSON frames. Direct all `tracing`/diagnostic logs to `stderr` only.
 6. **i18n and theme contrast**: Route all user-facing GUI text through `crates/abdm-app/src/i18n/` (keep both `en.rs` and `zh_cn.rs` in sync). Keep `crates/abdm-app/src/theme.rs` palette tokens passing the built-in WCAG 2.1 contrast tests (`>= 4.5:1`).
 7. **Default proxy mode**: `abdm_core::ProxyData::default()` stays `ProxyMode::Direct` to match upstream Kotlin defaults.
+8. **Proxy resolution boundary**: all engine proxy decisions go through `abdm-engine/src/proxy_resolver.rs` (`ProxyResolver`), while Windows registry reading and WinHTTP PAC evaluation live in `abdm-win/src/proxy.rs`. Keep `Direct` on `.no_proxy()`, honor manual `exclude_url_patterns`, and clear the resolver cache from `HttpDownloaderClient::update_config`. Windows WinHTTP PAC evaluation supports `DIRECT`/`PROXY` results only (`SOCKS` is treated as direct), and system/PAC resolutions are cached per URL until settings change.
 
 ## Verification Commands
 

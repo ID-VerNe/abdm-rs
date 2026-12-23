@@ -10,6 +10,7 @@ pub mod job;
 mod job_common;
 pub mod manager;
 pub mod monitor;
+mod proxy_resolver;
 
 pub use destination::{
     atomic_replace, check_disk_space, incomplete_file_path, SegmentedDownloadDestination,
