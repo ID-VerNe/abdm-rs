@@ -142,7 +142,7 @@ impl AbdmApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Clear button when search is non-empty
                         if !self.search.is_empty()
-                            && icon_button(ui, "×", s.toolbar.clear_search, p).clicked()
+                            && icon_button(ui, s.toolbar.clear, s.toolbar.clear_search, p).clicked()
                         {
                             self.search.clear();
                         }

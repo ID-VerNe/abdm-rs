@@ -125,10 +125,10 @@ fn table_builder_emits_row_text_shapes_for_completed_items() {
                                 let _ = progress_bar(ui, 1.0, p.success, 16.0, Some("100%"), p);
                             });
                             r.col(|ui| {
-                                ui.label("—");
+                                ui.label("-");
                             });
                             r.col(|ui| {
-                                ui.label("—");
+                                ui.label("-");
                             });
                             r.col(|ui| {
                                 status_pill(ui, s.table.status_finished, row.status, p);

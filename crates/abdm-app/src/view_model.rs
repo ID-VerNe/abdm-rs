@@ -131,7 +131,7 @@ pub fn format_optional_bytes_localized(bytes: Option<u64>, s: &Strings) -> Strin
 /// Format transfer rate in bytes per second (e.g. `2.45 MB/s`).
 pub fn format_speed(bytes_per_sec: u64) -> String {
     if bytes_per_sec == 0 {
-        "—".to_string()
+        "-".to_string()
     } else {
         format!("{}/s", format_bytes(bytes_per_sec))
     }
@@ -154,7 +154,7 @@ pub fn format_duration_secs(total_secs: u64) -> String {
 pub fn format_eta(seconds: Option<u64>) -> String {
     match seconds {
         Some(secs) => format_duration_secs(secs),
-        None => "—".to_string(),
+        None => "-".to_string(),
     }
 }
 
@@ -166,13 +166,13 @@ pub fn format_elapsed_ms(ms: u64) -> String {
 /// Format Unix epoch milliseconds into local `"YYYY-MM-DD HH:MM"`.
 pub fn format_timestamp_ms(ts_ms: i64) -> String {
     if ts_ms <= 0 {
-        return "—".to_string();
+        return "-".to_string();
     }
     match Local.timestamp_millis_opt(ts_ms).single() {
         Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
         None => DateTime::from_timestamp_millis(ts_ms)
             .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
-            .unwrap_or_else(|| "—".to_string()),
+            .unwrap_or_else(|| "-".to_string()),
     }
 }
 
@@ -343,10 +343,10 @@ mod tests {
         assert_eq!(format_optional_bytes_localized(None, zh), "未知");
         assert_eq!(format_optional_bytes_localized(Some(0), en), "0 B");
 
-        assert_eq!(format_speed(0), "—");
+        assert_eq!(format_speed(0), "-");
         assert_eq!(format_speed(1024 * 1024), "1.00 MB/s");
 
-        assert_eq!(format_eta(None), "—");
+        assert_eq!(format_eta(None), "-");
         assert_eq!(format_eta(Some(0)), "00:00");
         assert_eq!(format_eta(Some(45)), "00:45");
         assert_eq!(format_eta(Some(135)), "02:15");
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(format_elapsed_ms(0), "00:00");
         assert_eq!(format_elapsed_ms(65_000), "01:05");
         assert_eq!(format_elapsed_ms(3_661_000), "01:01:01");
-        assert_eq!(format_timestamp_ms(0), "—");
+        assert_eq!(format_timestamp_ms(0), "-");
     }
 
     #[test]

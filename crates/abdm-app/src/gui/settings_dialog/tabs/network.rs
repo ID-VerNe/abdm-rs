@@ -203,7 +203,7 @@ pub(in crate::gui::settings_dialog) fn render_network_tab(
     );
     ui.add(
         egui::Label::new(
-            RichText::new(format!("⚠ {}", s.settings.ignore_ssl_hint))
+            RichText::new(s.settings.ignore_ssl_hint)
                 .small()
                 .color(p.warning),
         )

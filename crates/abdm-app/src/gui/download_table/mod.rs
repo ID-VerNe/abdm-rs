@@ -104,7 +104,6 @@ impl AbdmApp {
                 if rows.is_empty() {
                     if super::widgets::empty_state(
                         ui,
-                        "↓",
                         s.empty.no_downloads_title,
                         s.empty.no_downloads_desc,
                         Some(s.empty.no_downloads_cta),
@@ -118,7 +117,6 @@ impl AbdmApp {
                 if filtered.is_empty() {
                     if super::widgets::empty_state(
                         ui,
-                        "∅",
                         s.empty.no_matches_title,
                         s.empty.no_matches_desc,
                         Some(s.empty.no_matches_cta),
@@ -192,15 +190,21 @@ impl AbdmApp {
                                     header.col(|ui| {
                                         let indicator = if self.sort_col == col {
                                             match self.sort_order {
-                                                SortOrder::Asc => " ▲",
-                                                SortOrder::Desc => " ▼",
+                                                SortOrder::Asc => Some(s.table.sort_asc),
+                                                SortOrder::Desc => Some(s.table.sort_desc),
                                             }
                                         } else {
-                                            ""
+                                            None
+                                        };
+                                        let header_label = match indicator {
+                                            Some(order) => {
+                                                s.fmt_table_sort_header(title, order)
+                                            }
+                                            None => title.to_string(),
                                         };
                                         if sort_header_button(
                                             ui,
-                                            &format!("{title}{indicator}"),
+                                            &header_label,
                                             self.sort_col == col,
                                             align_right,
                                             p,

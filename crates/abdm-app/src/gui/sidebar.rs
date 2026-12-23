@@ -96,16 +96,12 @@ impl AbdmApp {
                     for q in queues {
                         let count = q.queue_items.len();
                         let running = self.running_queues.contains(&q.id);
-                        let base_lbl = if running {
-                            format!("▶ {}", q.name)
-                        } else {
-                            q.name.clone()
-                        };
+                        let label = s.fmt_sidebar_queue(&q.name, running, count);
                         let resp = sidebar_item(
                             ui,
                             &mut self.filter,
                             SidebarFilter::Queue(q.id),
-                            &s.fmt_sidebar_count(&base_lbl, count),
+                            &label,
                             p,
                         );
                         resp.context_menu(|ui| {

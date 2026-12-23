@@ -146,7 +146,7 @@ fn danger_outline_style(p: ThemePalette, enabled: bool) -> ButtonStyle {
     }
 }
 
-/// Shared primary accent button (Start Now, Save, + Add URL, etc.).
+/// Shared primary accent button (Start Now, Save, Add URL, etc.).
 pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool, p: ThemePalette) -> Response {
     let style = if enabled {
         ButtonStyle {
@@ -411,7 +411,7 @@ pub fn status_badge_button(
     }
 }
 
-/// Small square secondary icon button (search clear, etc.) with a 24px hit target.
+/// Small compact secondary action button (search clear, etc.) with a 24px hit target.
 pub fn icon_button(
     ui: &mut egui::Ui,
     glyph: &str,
@@ -434,7 +434,7 @@ pub fn icon_button(
     }
 }
 
-/// Compact secondary button for section headers (sidebar "+ New").
+/// Compact secondary button for section headers (sidebar "New").
 pub fn mini_button(ui: &mut egui::Ui, label: &str, tooltip: &str, p: ThemePalette) -> Response {
     let style = ButtonStyle {
         padding: Some(Vec2::new(8.0, 2.0)),

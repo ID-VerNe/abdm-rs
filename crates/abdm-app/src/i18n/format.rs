@@ -4,13 +4,13 @@ use super::{Locale, Strings};
 impl Strings {
     pub fn fmt_bridge_pill_online(&self, port: u16) -> String {
         match self.locale {
-            Locale::En => format!("● Listening :{port}"),
-            Locale::ZhCn => format!("● 本地监听 :{port}"),
+            Locale::En => format!("Listening :{port}"),
+            Locale::ZhCn => format!("本地监听 :{port}"),
         }
     }
 
     pub fn fmt_bridge_pill_offline(&self) -> String {
-        format!("● {}", self.toolbar.bridge_off)
+        self.toolbar.bridge_off.to_string()
     }
 
     pub fn fmt_bridge_listening(&self, port: u16) -> String {
@@ -24,6 +24,27 @@ impl Strings {
         match self.locale {
             Locale::En => format!("{label} ({count})"),
             Locale::ZhCn => format!("{label}（{count}）"),
+        }
+    }
+
+    /// Sidebar queue label with a plain-text running indicator and item count.
+    pub fn fmt_sidebar_queue(&self, name: &str, running: bool, count: usize) -> String {
+        let label = if running {
+            match self.locale {
+                Locale::En => format!("{name}, {}", self.sidebar.running),
+                Locale::ZhCn => format!("{name}，{}", self.sidebar.running),
+            }
+        } else {
+            name.to_string()
+        };
+        self.fmt_sidebar_count(&label, count)
+    }
+
+    /// Table header label with a plain-text sort-order suffix.
+    pub fn fmt_table_sort_header(&self, title: &str, order: &str) -> String {
+        match self.locale {
+            Locale::En => format!("{title} ({order})"),
+            Locale::ZhCn => format!("{title}（{order}）"),
         }
     }
 
@@ -168,13 +189,13 @@ impl Strings {
     }
 
     pub fn fmt_progress_window_title(&self, percent: u8, name: &str) -> String {
-        format!("{percent}% — {name}")
+        format!("{percent}% - {name}")
     }
 
     pub fn fmt_completed_window_title(&self, name: &str) -> String {
         match self.locale {
-            Locale::En => format!("Complete — {name}"),
-            Locale::ZhCn => format!("已完成 — {name}"),
+            Locale::En => format!("Complete - {name}"),
+            Locale::ZhCn => format!("已完成 - {name}"),
         }
     }
 

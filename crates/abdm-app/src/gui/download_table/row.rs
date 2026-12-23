@@ -146,7 +146,7 @@ pub(super) fn render_download_row(
         let pct_text = row
             .percent
             .map(|v| format!("{v:.0}%"))
-            .unwrap_or_else(|| "—".to_string());
+            .unwrap_or_else(|| "-".to_string());
         progress_bar(
             ui,
             frac,

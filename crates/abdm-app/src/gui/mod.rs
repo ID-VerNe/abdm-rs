@@ -508,7 +508,7 @@ impl AbdmApp {
             Err(e) => {
                 self.active_bridge_port.store(0, Ordering::Relaxed);
                 tracing::error!("Failed to start browser bridge on port {port}: {e}");
-                self.set_toast(ToastKind::Error, format!(":{port} — {e}"));
+                self.set_toast(ToastKind::Error, format!(":{port} - {e}"));
                 Some(e.to_string())
             }
         }

@@ -139,7 +139,7 @@ impl AbdmApp {
                     None => s.fmt_update_available(&info.version),
                 };
                 if let Some(preview) = notes_preview(&info.notes) {
-                    text.push_str(&format!(" — {preview}"));
+                    text.push_str(&format!(", {preview}"));
                 }
                 text
             }
@@ -152,7 +152,7 @@ impl AbdmApp {
                 let pct = progress_percent(*downloaded, *total);
                 let mut text = s.fmt_update_downloading(pct);
                 if *speed_bps > 0 {
-                    text.push_str(&format!(" · {}", format_speed(*speed_bps)));
+                    text.push_str(&format!(", {}", format_speed(*speed_bps)));
                 }
                 text
             }
@@ -230,15 +230,15 @@ impl AbdmApp {
                             let mut label = s.fmt_update_downloading(pct);
                             if let Some(total) = total {
                                 label.push_str(&format!(
-                                    " · {} / {}",
+                                    ", {} / {}",
                                     format_bytes(*downloaded),
                                     format_bytes(*total)
                                 ));
                             } else {
-                                label.push_str(&format!(" · {}", format_bytes(*downloaded)));
+                                label.push_str(&format!(", {}", format_bytes(*downloaded)));
                             }
                             if *speed_bps > 0 {
-                                label.push_str(&format!(" · {}", format_speed(*speed_bps)));
+                                label.push_str(&format!(", {}", format_speed(*speed_bps)));
                             }
                             ui.label(RichText::new(label).strong().color(p.info));
                         }
@@ -336,7 +336,7 @@ fn notes_preview(notes: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let joined = parts.join(" · ");
+    let joined = parts.join(", ");
     if joined.chars().count() <= 180 {
         Some(joined)
     } else {
@@ -377,7 +377,7 @@ mod tests {
     fn notes_preview_strips_markdown_and_truncates() {
         assert!(notes_preview("   \n```text\n```").is_none());
         let notes = "# Changes\n\n- First fix\n- Second fix\n- Third fix";
-        assert_eq!(notes_preview(notes).as_deref(), Some("Changes · First fix"));
+        assert_eq!(notes_preview(notes).as_deref(), Some("Changes, First fix"));
         let long = "长".repeat(300);
         let preview = notes_preview(&long).unwrap();
         assert_eq!(preview.chars().count(), 180);

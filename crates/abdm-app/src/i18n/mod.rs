@@ -55,6 +55,7 @@ mod tests {
         assert_non_empty("toolbar.settings", s.toolbar.settings);
         assert_non_empty("toolbar.search_placeholder", s.toolbar.search_placeholder);
         assert_non_empty("toolbar.clear_search", s.toolbar.clear_search);
+        assert_non_empty("toolbar.clear", s.toolbar.clear);
         assert_non_empty("toolbar.bridge_off", s.toolbar.bridge_off);
         assert_non_empty("toolbar.bridge_tooltip_online", s.toolbar.bridge_tooltip_online);
         assert_non_empty("toolbar.bridge_tooltip_offline", s.toolbar.bridge_tooltip_offline);
@@ -69,6 +70,7 @@ mod tests {
         assert_non_empty("sidebar.paused", s.sidebar.paused);
         assert_non_empty("sidebar.error", s.sidebar.error);
         assert_non_empty("sidebar.new_item", s.sidebar.new_item);
+        assert_non_empty("sidebar.running", s.sidebar.running);
         assert_non_empty("sidebar.manage_queue_tooltip", s.sidebar.manage_queue_tooltip);
         assert_non_empty("sidebar.new_category_tooltip", s.sidebar.new_category_tooltip);
         assert_non_empty("sidebar.start_queue", s.sidebar.start_queue);
@@ -86,6 +88,8 @@ mod tests {
         assert_non_empty("table.col_status", s.table.col_status);
         assert_non_empty("table.col_added", s.table.col_added);
         assert_non_empty("table.col_category", s.table.col_category);
+        assert_non_empty("table.sort_asc", s.table.sort_asc);
+        assert_non_empty("table.sort_desc", s.table.sort_desc);
         assert_non_empty("table.status_downloading", s.table.status_downloading);
         assert_non_empty("table.status_resuming", s.table.status_resuming);
         assert_non_empty("table.status_preparing", s.table.status_preparing);

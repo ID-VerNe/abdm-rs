@@ -98,16 +98,15 @@ pub fn inline_banner(
         });
 }
 
-/// Consistent accessible inline form validation error text with warning glyph.
+/// Consistent accessible inline form validation error text.
 pub fn form_error_label(ui: &mut egui::Ui, msg: &str, p: ThemePalette) {
-    ui.label(RichText::new(format!("⚠ {msg}")).small().color(p.error));
+    ui.label(RichText::new(msg).small().color(p.error));
 }
 
-/// Centered empty-state panel with icon glyph, title, concise subtitle, and optional CTA.
+/// Centered empty-state panel with title, concise subtitle, and optional CTA.
 /// Returns `true` when the primary CTA button is clicked.
 pub fn empty_state(
     ui: &mut egui::Ui,
-    icon_glyph: &str,
     title: &str,
     subtitle: &str,
     cta_label: Option<&str>,
@@ -117,10 +116,6 @@ pub fn empty_state(
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
-            if !icon_glyph.is_empty() {
-                ui.label(RichText::new(icon_glyph).size(32.0).color(p.muted));
-                ui.add_space(6.0);
-            }
             ui.label(
                 RichText::new(title)
                     .heading()
@@ -227,7 +222,7 @@ pub fn folder_picker_row_labeled(
 }
 
 /// Shared tinted pill status badge used in Browser Integration & Windows settings tabs.
-/// Uses both symbol and text (never color alone) and matches the standard
+/// Uses plain-text status text plus tinted background and matches the standard
 /// control height/radius so it aligns with neighboring buttons.
 pub fn status_badge(
     ui: &mut egui::Ui,
@@ -236,12 +231,12 @@ pub fn status_badge(
     inactive_text: &str,
     p: ThemePalette,
 ) -> egui::Response {
-    let (dot, txt, fg, bg) = if active {
-        ("●", active_text, p.success, p.success_bg)
+    let (txt, fg, bg) = if active {
+        (active_text, p.success, p.success_bg)
     } else {
-        ("○", inactive_text, p.muted, p.neutral_bg)
+        (inactive_text, p.muted, p.neutral_bg)
     };
-    let text = format!("{dot} {txt}");
+    let text = txt.to_string();
     let font = FontId::proportional(11.5);
     let galley = ui.fonts(|f| f.layout_no_wrap(text, font, fg));
     let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
@@ -265,14 +260,13 @@ pub fn status_badge(
 /// Compact tinted status pill for table rows using semantic badge foreground + background pairs.
 pub fn status_pill(ui: &mut egui::Ui, label: &str, kind: RowStatusKind, p: ThemePalette) {
     let (fg, bg) = status_badge_colors(kind, p);
-    let glyph = status_glyph(kind);
     egui::Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.28)))
         .corner_radius(CornerRadius::same(CONTROL_CORNER_RADIUS))
         .inner_margin(Margin::symmetric(7, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(format!("{glyph} {label}")).small().color(fg));
+            ui.label(RichText::new(label).small().color(fg));
         });
 }
 
@@ -454,7 +448,7 @@ pub fn render_segmented_part_bar_labeled(
         }
         if let Some(pos) = pointer_pos {
             if seg_rect.contains(pos) {
-                hovered_info = Some(format!("#{} · {pct}%", part.id));
+                hovered_info = Some(format!("#{}, {pct}%", part.id));
             }
         }
         x += seg_w;
@@ -522,19 +516,6 @@ pub fn status_badge_colors(kind: RowStatusKind, p: ThemePalette) -> (Color32, Co
         RowStatusKind::Waiting | RowStatusKind::Paused => (p.warning, p.warning_bg),
         RowStatusKind::Added => (p.muted, p.neutral_bg),
         RowStatusKind::Finished => (p.success, p.success_bg),
-    }
-}
-
-fn status_glyph(kind: RowStatusKind) -> &'static str {
-    match kind {
-        RowStatusKind::Downloading | RowStatusKind::Resuming => "↓",
-        RowStatusKind::Preparing => "…",
-        RowStatusKind::Retrying => "↻",
-        RowStatusKind::Waiting => "◷",
-        RowStatusKind::Paused => "⏸",
-        RowStatusKind::Added => "○",
-        RowStatusKind::Error => "!",
-        RowStatusKind::Finished => "✓",
     }
 }
 
@@ -615,16 +596,16 @@ mod tests {
                 ));
                 heights.push((
                     "badge",
-                    status_badge_button(ui, "● Listening :15151", p.success, p.success_bg, "tip", p)
+                    status_badge_button(ui, "Listening :15151", p.success, p.success_bg, "tip", p)
                         .rect
                         .height(),
                 ));
-                heights.push(("mini", mini_button(ui, "+ New", "tip", p).rect.height()));
-                heights.push(("icon", icon_button(ui, "×", "tip", p).rect.height()));
+                heights.push(("mini", mini_button(ui, "New", "tip", p).rect.height()));
+                heights.push(("icon", icon_button(ui, "Clear", "tip", p).rect.height()));
                 heights.push(("secondary", secondary_button(ui, "Cancel", p).rect.height()));
                 heights.push((
                     "primary",
-                    primary_button(ui, "+ Add URL", true, p).rect.height(),
+                    primary_button(ui, "Add URL", true, p).rect.height(),
                 ));
             });
         });

@@ -224,11 +224,7 @@ impl AbdmApp {
                             } else {
                                 (p.error, p.error_bg)
                             };
-                            let text = if *ok {
-                                msg.clone()
-                            } else {
-                                format!("⚠ {msg}")
-                            };
+                            let text = msg.clone();
                             ui.add_space(6.0);
                             inline_banner(ui, &text, fg, bg, fg.linear_multiply(0.45));
                         }
