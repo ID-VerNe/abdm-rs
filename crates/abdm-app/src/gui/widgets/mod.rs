@@ -236,9 +236,16 @@ pub fn status_badge(
     } else {
         (inactive_text, p.muted, p.neutral_bg)
     };
-    let text = txt.to_string();
-    let font = FontId::proportional(11.5);
-    let galley = ui.fonts(|f| f.layout_no_wrap(text, font, fg));
+    let galley = optical_button_text(
+        ui,
+        RichText::new(txt).font(FontId::proportional(11.5)).color(fg),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
     let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
     let size = Vec2::new(galley.size().x + 18.0, CONTROL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -352,6 +359,7 @@ pub fn sidebar_item(
         text_color,
         max_text_w,
     );
+    let galley = optical_galley(ui, galley);
     let text_pos = egui::pos2(
         rect.left() + 12.0,
         rect.center().y - galley.size().y * 0.5,

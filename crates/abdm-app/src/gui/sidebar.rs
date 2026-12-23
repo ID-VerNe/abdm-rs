@@ -1,6 +1,6 @@
 use egui::{RichText, Stroke};
 
-use super::widgets::{mini_button, sidebar_item};
+use super::widgets::{mini_button, optical_button_text, sidebar_item};
 use super::AbdmApp;
 use crate::view_model::{RowSummary, SidebarFilter};
 
@@ -106,17 +106,26 @@ impl AbdmApp {
                         );
                         resp.context_menu(|ui| {
                             if running {
-                                if ui.button(s.sidebar.stop_queue).clicked() {
+                                if ui
+                                    .button(optical_button_text(ui, s.sidebar.stop_queue))
+                                    .clicked()
+                                {
                                     self.running_queues.remove(&q.id);
                                     self.set_toast(super::ToastKind::Info, s.toast.queue_stopped);
                                     ui.close_menu();
                                 }
-                            } else if ui.button(s.sidebar.start_queue).clicked() {
+                            } else if ui
+                                .button(optical_button_text(ui, s.sidebar.start_queue))
+                                .clicked()
+                            {
                                 self.running_queues.insert(q.id);
                                 self.set_toast(super::ToastKind::Success, s.toast.queue_started);
                                 ui.close_menu();
                             }
-                            if ui.button(s.sidebar.manage_queue).clicked() {
+                            if ui
+                                .button(optical_button_text(ui, s.sidebar.manage_queue))
+                                .clicked()
+                            {
                                 self.open_queue_dialog(Some(q.id));
                                 ui.close_menu();
                             }
@@ -152,12 +161,18 @@ impl AbdmApp {
                             p,
                         );
                         resp.context_menu(|ui| {
-                            if ui.button(s.sidebar.edit_category).clicked() {
+                            if ui
+                                .button(optical_button_text(ui, s.sidebar.edit_category))
+                                .clicked()
+                            {
                                 self.open_category_dialog(Some(c.id));
                                 ui.close_menu();
                             }
                             if ui
-                                .button(RichText::new(s.sidebar.delete_category).color(p.error))
+                                .button(optical_button_text(
+                                    ui,
+                                    RichText::new(s.sidebar.delete_category).color(p.error),
+                                ))
                                 .clicked()
                             {
                                 self.categories.write().retain(|x| x.id != c.id);

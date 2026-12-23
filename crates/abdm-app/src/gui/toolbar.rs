@@ -2,8 +2,8 @@ use egui::{RichText, Stroke};
 
 use super::delete_confirm::DeleteConfirmState;
 use super::widgets::{
-    danger_outline_button_enabled, icon_button, primary_button, secondary_button,
-    secondary_button_enabled,
+    danger_outline_button_enabled, icon_button, optical_button_text, primary_button,
+    secondary_button, secondary_button_enabled,
 };
 use super::{AbdmApp, ToastKind};
 use crate::view_model::RowSummary;
@@ -83,10 +83,13 @@ impl AbdmApp {
                     }
 
                     ui.add_enabled_ui(has_sel, |ui| {
-                        ui.menu_button(s.toolbar.move_to_queue, |ui| {
+                        ui.menu_button(optical_button_text(ui, s.toolbar.move_to_queue), |ui| {
                             let queues = self.manager.queue_manager().get_all();
                             for q in queues {
-                                if ui.button(&q.name).clicked() {
+                                if ui
+                                    .button(optical_button_text(ui, &q.name))
+                                    .clicked()
+                                {
                                     if !selected_ids.is_empty() {
                                         let ids = selected_ids.clone();
                                         let count = ids.len();
@@ -115,7 +118,13 @@ impl AbdmApp {
                                 }
                             }
                             ui.separator();
-                            if ui.button(s.toolbar.remove_from_queue).clicked() {
+                            if ui
+                                .button(optical_button_text(
+                                    ui,
+                                    s.toolbar.remove_from_queue,
+                                ))
+                                .clicked()
+                            {
                                 if !selected_ids.is_empty() {
                                     let ids = selected_ids.clone();
                                     let qm = self.manager.queue_manager();

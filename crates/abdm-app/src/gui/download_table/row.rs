@@ -5,7 +5,7 @@ use egui::{RichText, Sense};
 use egui_extras::TableRow;
 
 use super::super::widgets::{
-    progress_bar, status_color, status_pill, RowAction, SelectGesture,
+    optical_button_text, progress_bar, status_color, status_pill, RowAction, SelectGesture,
 };
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
@@ -55,38 +55,63 @@ pub(super) fn render_download_row(
         resp.context_menu(|ui| {
             if !row.status.is_finished()
                 && !row.status.is_active()
-                && ui.button(s.table.menu_resume).clicked()
+                && ui
+                    .button(optical_button_text(ui, s.table.menu_resume))
+                    .clicked()
             {
                 actions.push(RowAction::Resume(row.id));
                 ui.close_menu();
             }
-            if row.status.is_active() && ui.button(s.table.menu_pause).clicked() {
+            if row.status.is_active()
+                && ui
+                    .button(optical_button_text(ui, s.table.menu_pause))
+                    .clicked()
+            {
                 actions.push(RowAction::Pause(row.id));
                 ui.close_menu();
             }
-            if ui.button(s.table.menu_details).clicked() {
+            if ui
+                .button(optical_button_text(ui, s.table.menu_details))
+                .clicked()
+            {
                 actions.push(RowAction::OpenProgress(row.id));
                 ui.close_menu();
             }
-            if row.status.is_finished() && ui.button(s.table.menu_open_file).clicked() {
+            if row.status.is_finished()
+                && ui
+                    .button(optical_button_text(ui, s.table.menu_open_file))
+                    .clicked()
+            {
                 actions.push(RowAction::OpenFile(full_path.clone()));
                 ui.close_menu();
             }
-            if ui.button(s.table.menu_show_in_folder).clicked() {
+            if ui
+                .button(optical_button_text(ui, s.table.menu_show_in_folder))
+                .clicked()
+            {
                 actions.push(RowAction::OpenFolder(PathBuf::from(&full_path)));
                 ui.close_menu();
             }
-            if ui.button(s.table.menu_copy_link).clicked() {
+            if ui
+                .button(optical_button_text(ui, s.table.menu_copy_link))
+                .clicked()
+            {
                 actions.push(RowAction::CopyLink(row.link.clone()));
                 ui.close_menu();
             }
-            if ui.button(s.table.menu_reset).clicked() {
+            if ui
+                .button(optical_button_text(ui, s.table.menu_reset))
+                .clicked()
+            {
                 actions.push(RowAction::Reset(row.id));
                 ui.close_menu();
             }
             ui.separator();
             if ui
-                .button(RichText::new(s.table.menu_delete).color(p.error))
+                .button(optical_button_text(
+                    ui,
+                    RichText::new(s.table.menu_delete).color(p.error),
+                ))
                 .clicked()
             {
                 actions.push(RowAction::AskDelete(

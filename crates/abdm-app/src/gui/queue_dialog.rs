@@ -3,8 +3,8 @@ use chrono::NaiveTime;
 use egui::{RichText, Vec2};
 
 use super::widgets::{
-    danger_outline_button, dialog_screen_limit, form_error_label, modal_scrim, primary_button,
-    secondary_button, section_heading,
+    danger_outline_button, dialog_screen_limit, form_error_label, modal_scrim,
+    optical_button_text, primary_button, secondary_button, section_heading,
 };
 use super::AbdmApp;
 use crate::i18n::Strings;
@@ -131,17 +131,21 @@ impl AbdmApp {
                 ui.horizontal(|ui| {
                     ui.label(s.queue.select_queue);
                     egui::ComboBox::from_id_salt("manage_q_select")
-                        .selected_text(
+                        .selected_text(optical_button_text(
+                            ui,
                             queues
                                 .iter()
                                 .find(|q| q.id == state.selected_id)
                                 .map(|q| q.name.as_str())
                                 .unwrap_or(s.queue.default_name),
-                        )
+                        ))
                         .show_ui(ui, |ui| {
                             for q in &queues {
                                 if ui
-                                    .selectable_label(state.selected_id == q.id, &q.name)
+                                    .selectable_label(
+                                        state.selected_id == q.id,
+                                        optical_button_text(ui, &q.name),
+                                    )
                                     .clicked()
                                 {
                                     state = QueueDialogState::from_model(q);

@@ -1,6 +1,96 @@
-use egui::{Color32, CornerRadius, Response, RichText, Stroke, Vec2};
+use std::sync::Arc;
+
+use egui::{
+    Color32, CornerRadius, Response, RichText, Stroke, TextStyle, Vec2, WidgetText,
+};
 
 use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS, CONTROL_HEIGHT};
+
+/// Wraps button/menu text in a galley whose cap-height box is vertically
+/// centered inside the unchanged line box.
+///
+/// egui centers the full ascender/descender box, which places Segoe UI button
+/// labels about 0.5-1.0px below the visual center. Measuring the real font's
+/// cap midpoint and shifting only the glyphs/mesh by whole physical pixels keeps
+/// the logical galley size unchanged, so button heights, padding, and layout do
+/// not move.
+pub fn optical_button_text(ui: &egui::Ui, text: impl Into<WidgetText>) -> WidgetText {
+    // Mirror `Button::ui`'s wrap mode and available width so pre-layout does
+    // not change wrapping or height behavior for unusually long labels.
+    let wrap_width = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+    let galley = text.into().into_galley(ui, None, wrap_width, TextStyle::Button);
+    WidgetText::Galley(optical_galley(ui, galley))
+}
+
+/// Applies the same cap-height optical shift to an already-laid-out galley.
+///
+/// Only single-row, single-section text is adjusted. The logical galley rect
+/// stays untouched while glyphs and their mesh move together.
+pub fn optical_galley(ui: &egui::Ui, galley: Arc<egui::Galley>) -> Arc<egui::Galley> {
+    let natural = &*galley;
+    if natural.rows.len() != 1 || natural.job.sections.len() != 1 {
+        return galley;
+    }
+    let Some(row) = natural.rows.first() else {
+        return galley;
+    };
+    let Some(glyph) = row
+        .glyphs
+        .iter()
+        .find(|g| !g.chr.is_whitespace())
+        .or_else(|| row.glyphs.first())
+    else {
+        return galley;
+    };
+    let baseline = glyph.pos.y;
+    let font_id = natural.job.sections[0].format.font_id.clone();
+    let cap_height = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap("H".to_owned(), font_id, Color32::BLACK)
+            .mesh_bounds
+            .height()
+    });
+    if !cap_height.is_finite() || cap_height <= 0.0 {
+        return galley;
+    }
+    let cap_mid = baseline - cap_height * 0.5;
+    let box_mid = natural.size().y * 0.5;
+    let delta = cap_mid - box_mid;
+    if !delta.is_finite() || delta.abs() <= 0.01 {
+        return galley;
+    }
+    let ppp = if natural.pixels_per_point > 0.0 {
+        natural.pixels_per_point
+    } else {
+        1.0
+    };
+    // Snap to the physical pixel grid so shifted glyph rasterization stays crisp.
+    let shift = -((delta * ppp).round() / ppp);
+    if shift == 0.0 {
+        return galley;
+    }
+
+    let mut optical = (*galley).clone();
+    for row in &mut optical.rows {
+        row.rect.min.y += shift;
+        row.rect.max.y += shift;
+        for glyph in &mut row.glyphs {
+            glyph.pos.y += shift;
+        }
+        for vertex in &mut row.visuals.mesh.vertices {
+            vertex.pos.y += shift;
+        }
+        if row.visuals.mesh_bounds.is_positive() {
+            row.visuals.mesh_bounds.min.y += shift;
+            row.visuals.mesh_bounds.max.y += shift;
+        }
+    }
+    if optical.mesh_bounds.is_positive() {
+        optical.mesh_bounds.min.y += shift;
+        optical.mesh_bounds.max.y += shift;
+    }
+    Arc::new(optical)
+}
 
 #[derive(Clone, Copy)]
 struct ButtonStyle {
@@ -65,9 +155,12 @@ fn styled_button(ui: &mut egui::Ui, text: &str, enabled: bool, style: ButtonStyl
             rich = rich.strong();
         }
         if style.small {
-            rich = rich.small();
+            // Mirror `Button::small()`, which forces `TextStyle::Body`; the
+            // optical galley is pre-laid-out so that override must happen here.
+            rich = rich.text_style(TextStyle::Body);
         }
-        let mut button = egui::Button::new(rich)
+        let label = optical_button_text(ui, rich);
+        let mut button = egui::Button::new(label)
             .min_size(style.min_size)
             .corner_radius(corner);
         // `Button::small` skips egui's `interact_size.y` floor (28px) so compact
@@ -324,15 +417,17 @@ pub fn sort_header_button(
                         p.on_surface,
                     );
                 }
+                let label = optical_button_text(
+                    ui,
+                    RichText::new(label)
+                        .small()
+                        .strong()
+                        .color(Color32::PLACEHOLDER),
+                );
                 ui.add(
-                    egui::Button::new(
-                        RichText::new(label)
-                            .small()
-                            .strong()
-                            .color(Color32::PLACEHOLDER),
-                    )
-                    .min_size(Vec2::new(width, 24.0))
-                    .corner_radius(corner),
+                    egui::Button::new(label)
+                        .min_size(Vec2::new(width, 24.0))
+                        .corner_radius(corner),
                 )
             })
             .inner
@@ -465,5 +560,211 @@ pub(super) fn paint_focus_ring(
             Stroke::new(2.0_f32, p.focus_ring),
             egui::StrokeKind::Outside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::TextWrapMode;
+
+    use super::*;
+
+    fn cap_midpoint(ui: &egui::Ui, galley: &egui::Galley) -> f32 {
+        let glyph = galley.rows[0]
+            .glyphs
+            .iter()
+            .find(|g| !g.chr.is_whitespace())
+            .expect("button label should have a glyph");
+        let font_id = galley.job.sections[0].format.font_id.clone();
+        let cap_height = ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap("H".to_owned(), font_id, Color32::BLACK)
+                .mesh_bounds
+                .height()
+        });
+        glyph.pos.y - cap_height * 0.5
+    }
+
+    #[test]
+    fn optical_button_text_centers_cap_box_without_changing_layout_size() {
+        let mut checked = 0;
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::theme::configure_windows_fonts(&ctx);
+            let _ = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Dark);
+            ctx.set_pixels_per_point(ppp);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for rich in [
+                        RichText::new("Save"),
+                        RichText::new("Settings"),
+                        RichText::new("Add URL"),
+                        RichText::new("保存"),
+                        RichText::new("Settings").small(),
+                        RichText::new("Total").monospace(),
+                    ] {
+                        let expected_text = rich.text().to_owned();
+                        let natural = WidgetText::from(rich.clone()).into_galley(
+                            ui,
+                            Some(TextWrapMode::Extend),
+                            f32::INFINITY,
+                            TextStyle::Button,
+                        );
+                        let optical = optical_button_text(ui, rich);
+                        assert_eq!(optical.text(), expected_text);
+
+                        let galley = optical.into_galley(
+                            ui,
+                            Some(TextWrapMode::Extend),
+                            f32::INFINITY,
+                            TextStyle::Button,
+                        );
+                        assert_eq!(
+                            galley.size(),
+                            natural.size(),
+                            "optical adjustment must preserve button text layout size"
+                        );
+                        let residual =
+                            (cap_midpoint(ui, &galley) - galley.size().y * 0.5).abs();
+                        assert!(
+                            residual <= 0.5 + 1e-3,
+                            "ppp={ppp} text={expected_text:?} residual={residual}"
+                        );
+                        checked += 1;
+                    }
+                });
+            });
+        }
+        assert_eq!(checked, 24);
+    }
+
+    #[test]
+    fn optical_button_text_leaves_multiline_and_empty_labels_unchanged() {
+        let ctx = egui::Context::default();
+        let _ = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Dark);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for label in ["", "Line one\nLine two"] {
+                    let natural = WidgetText::from(label).into_galley(
+                        ui,
+                        Some(TextWrapMode::Extend),
+                        f32::INFINITY,
+                        TextStyle::Button,
+                    );
+                    let optical = optical_button_text(ui, label).into_galley(
+                        ui,
+                        Some(TextWrapMode::Extend),
+                        f32::INFINITY,
+                        TextStyle::Button,
+                    );
+                    assert_eq!(optical.text(), label);
+                    assert_eq!(optical.size(), natural.size());
+                    assert_eq!(optical.rows, natural.rows);
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn optical_button_text_preserves_raw_and_styled_button_heights() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_windows_fonts(&ctx);
+        let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Dark);
+        ctx.set_pixels_per_point(1.0);
+        let mut heights = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let raw = ui.button("Raw");
+                let raw_optical =
+                    ui.button(optical_button_text(ui, "Raw"));
+                heights.push(("raw", raw.rect.height()));
+                assert_eq!(raw_optical.rect.size(), raw.rect.size());
+
+                let plain = ui.add(
+                    egui::Button::new(RichText::new("Save").text_style(TextStyle::Body))
+                        .min_size(Vec2::new(0.0, CONTROL_HEIGHT)),
+                );
+                heights.push(("primary", primary_button(ui, "Save", true, p).rect.height()));
+                assert_eq!(heights.last().unwrap().1, plain.rect.height());
+
+                let small = ui.add(
+                    egui::Button::new(
+                        RichText::new("不限速").text_style(TextStyle::Body),
+                    )
+                    .small()
+                    .min_size(Vec2::new(0.0, 20.0)),
+                );
+                heights.push((
+                    "chip",
+                    status_chip_button(ui, "不限速", true, "tip", p).rect.height(),
+                ));
+                assert_eq!(heights.last().unwrap().1, small.rect.height());
+            });
+        });
+        assert_eq!(heights[0].1, heights[1].1, "raw and primary buttons keep matching heights");
+        assert_eq!(heights[2].1, 20.0, "compact chip keeps its 20px height");
+    }
+
+    #[test]
+    fn rendered_buttons_center_cap_box_inside_button_rect() {
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::theme::configure_windows_fonts(&ctx);
+            let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Dark);
+            ctx.set_pixels_per_point(ppp);
+            let mut rects: Vec<(&str, egui::Rect)> = Vec::new();
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rects.push(("primary", primary_button(ui, "Save", true, p).rect));
+                    rects.push(("secondary", secondary_button(ui, "Cancel", p).rect));
+                    rects.push(("tab", tab_button(ui, "General", true, p).rect));
+                    rects.push((
+                        "chip",
+                        status_chip_button(ui, "限速：不限速", true, "tip", p).rect,
+                    ));
+                    rects.push(("mini", mini_button(ui, "New", "tip", p).rect));
+                    rects.push(("icon", icon_button(ui, "Clear", "tip", p).rect));
+                    rects.push((
+                        "sort",
+                        sort_header_button(ui, "Size", true, false, p).rect,
+                    ));
+                    rects.push((
+                        "raw",
+                        ui.add(egui::Button::new(optical_button_text(ui, "Raw")))
+                            .rect,
+                    ));
+                });
+            });
+            let texts: Vec<&egui::epaint::TextShape> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), rects.len(), "ppp={ppp} button text shapes");
+            for ((name, rect), text) in rects.iter().zip(texts) {
+                let galley = &text.galley;
+                let glyph = galley.rows[0]
+                    .glyphs
+                    .iter()
+                    .find(|g| !g.chr.is_whitespace())
+                    .expect("button label should have a glyph");
+                let font_id = galley.job.sections[0].format.font_id.clone();
+                let cap_height = ctx.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap("H".to_owned(), font_id, Color32::BLACK)
+                        .mesh_bounds
+                        .height()
+                });
+                let cap_mid = text.pos.y + glyph.pos.y - cap_height * 0.5;
+                let residual = (cap_mid - rect.center().y).abs();
+                assert!(
+                    residual <= 0.5 + 1e-3,
+                    "ppp={ppp} button={name} cap residual={residual} rect={rect:?}"
+                );
+            }
+        }
     }
 }

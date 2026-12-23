@@ -2,7 +2,9 @@ use egui::RichText;
 
 use super::super::SettingsDraft;
 use super::{hint_label, ITEM_GAP, SECTION_GAP};
-use crate::gui::widgets::{folder_picker_row_labeled, form_error_label, section_heading};
+use crate::gui::widgets::{
+    folder_picker_row_labeled, form_error_label, optical_button_text, section_heading,
+};
 use crate::i18n::{LanguagePref, Strings};
 use crate::theme::{ThemePalette, ThemePreference};
 
@@ -36,11 +38,14 @@ pub(in crate::gui::settings_dialog) fn render_general_tab(
             ui.vertical(|ui| {
                 let current_lang = LanguagePref::from_option(draft.settings.language.as_deref());
                 egui::ComboBox::from_id_salt("lang_combo")
-                    .selected_text(current_lang.label(s))
+                    .selected_text(optical_button_text(ui, current_lang.label(s)))
                     .show_ui(ui, |ui| {
                         for pref in LanguagePref::ALL {
                             if ui
-                                .selectable_label(current_lang == pref, pref.label(s))
+                                .selectable_label(
+                                    current_lang == pref,
+                                    optical_button_text(ui, pref.label(s)),
+                                )
                                 .clicked()
                             {
                                 draft.settings.language = pref.to_option();
@@ -55,11 +60,14 @@ pub(in crate::gui::settings_dialog) fn render_general_tab(
             ui.vertical(|ui| {
                 let current_pref = ThemePreference::from_id(&draft.settings.theme);
                 egui::ComboBox::from_id_salt("theme_combo")
-                    .selected_text(theme_pref_label(current_pref, s))
+                    .selected_text(optical_button_text(ui, theme_pref_label(current_pref, s)))
                     .show_ui(ui, |ui| {
                         for pref in ThemePreference::ALL {
                             if ui
-                                .selectable_label(current_pref == pref, theme_pref_label(pref, s))
+                                .selectable_label(
+                                    current_pref == pref,
+                                    optical_button_text(ui, theme_pref_label(pref, s)),
+                                )
                                 .clicked()
                             {
                                 draft.settings.theme = pref.id().to_string();

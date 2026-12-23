@@ -13,7 +13,8 @@ use tokio::sync::mpsc;
 
 use super::widgets::{
     card_frame, dialog_footer_divider, dialog_footer_frame, folder_picker_row_labeled,
-    form_error_label, inline_banner, primary_button, secondary_button, secondary_button_enabled,
+    form_error_label, inline_banner, optical_button_text, primary_button, secondary_button,
+    secondary_button_enabled,
 };
 use super::{AbdmApp, ToastKind};
 use crate::backend::AddDownloadPrefill;
@@ -583,13 +584,13 @@ impl AbdmApp {
                                     .map(|c| c.name.clone())
                                     .unwrap_or_else(|| s.common.none.to_string());
                                 egui::ComboBox::from_id_salt("add_cat_combo")
-                                    .selected_text(selected_cat_label)
+                                    .selected_text(optical_button_text(ui, selected_cat_label))
                                     .show_ui(ui, |ui| {
                                         if ui
                                             .selectable_value(
                                                 &mut state.category_id,
                                                 None,
-                                                s.common.none,
+                                                optical_button_text(ui, s.common.none),
                                             )
                                             .clicked()
                                         {
@@ -600,7 +601,7 @@ impl AbdmApp {
                                                 .selectable_value(
                                                     &mut state.category_id,
                                                     Some(c.id),
-                                                    &c.name,
+                                                    optical_button_text(ui, &c.name),
                                                 )
                                                 .clicked()
                                             {
@@ -621,18 +622,18 @@ impl AbdmApp {
                                     .map(|q| q.name.clone())
                                     .unwrap_or_else(|| s.common.none.to_string());
                                 egui::ComboBox::from_id_salt("add_q_combo")
-                                    .selected_text(selected_q_label)
+                                    .selected_text(optical_button_text(ui, selected_q_label))
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut state.queue_id,
                                             None,
-                                            s.common.none,
+                                            optical_button_text(ui, s.common.none),
                                         );
                                         for q in &queued {
                                             ui.selectable_value(
                                                 &mut state.queue_id,
                                                 Some(q.id),
-                                                &q.name,
+                                                optical_button_text(ui, &q.name),
                                             );
                                         }
                                     });
@@ -719,22 +720,28 @@ impl AbdmApp {
                                             OnDuplicateStrategy::Abort => s.add_dialog.dup_abort,
                                         };
                                         egui::ComboBox::from_id_salt("add_dup_combo")
-                                            .selected_text(dup_lbl)
+                                            .selected_text(optical_button_text(ui, dup_lbl))
                                             .show_ui(ui, |ui| {
                                                 ui.selectable_value(
                                                     &mut state.duplicate_strategy,
                                                     OnDuplicateStrategy::AddNumber,
-                                                    s.add_dialog.dup_add_number,
+                                                    optical_button_text(
+                                                        ui,
+                                                        s.add_dialog.dup_add_number,
+                                                    ),
                                                 );
                                                 ui.selectable_value(
                                                     &mut state.duplicate_strategy,
                                                     OnDuplicateStrategy::Override,
-                                                    s.add_dialog.dup_override,
+                                                    optical_button_text(
+                                                        ui,
+                                                        s.add_dialog.dup_override,
+                                                    ),
                                                 );
                                                 ui.selectable_value(
                                                     &mut state.duplicate_strategy,
                                                     OnDuplicateStrategy::Abort,
-                                                    s.add_dialog.dup_abort,
+                                                    optical_button_text(ui, s.add_dialog.dup_abort),
                                                 );
                                             });
                                         ui.end_row();

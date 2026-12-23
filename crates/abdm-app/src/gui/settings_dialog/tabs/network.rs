@@ -3,7 +3,7 @@ use egui::RichText;
 
 use super::super::SettingsDraft;
 use super::{hint_label, ITEM_GAP, SECTION_GAP};
-use crate::gui::widgets::{form_error_label, section_heading};
+use crate::gui::widgets::{form_error_label, optical_button_text, section_heading};
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
 
@@ -25,17 +25,36 @@ pub(in crate::gui::settings_dialog) fn render_network_tab(
             ui.label(s.settings.proxy_strategy);
             let mode = &mut draft.proxy.proxy_mode;
             egui::ComboBox::from_id_salt("proxy_mode_combo")
-                .selected_text(match mode {
-                    ProxyMode::Direct => s.settings.proxy_direct,
-                    ProxyMode::UseSystem => s.settings.proxy_system,
-                    ProxyMode::Manual => s.settings.proxy_manual,
-                    ProxyMode::Pac => s.settings.proxy_pac,
-                })
+                .selected_text(optical_button_text(
+                    ui,
+                    match mode {
+                        ProxyMode::Direct => s.settings.proxy_direct,
+                        ProxyMode::UseSystem => s.settings.proxy_system,
+                        ProxyMode::Manual => s.settings.proxy_manual,
+                        ProxyMode::Pac => s.settings.proxy_pac,
+                    },
+                ))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(mode, ProxyMode::Direct, s.settings.proxy_direct);
-                    ui.selectable_value(mode, ProxyMode::UseSystem, s.settings.proxy_system);
-                    ui.selectable_value(mode, ProxyMode::Manual, s.settings.proxy_manual);
-                    ui.selectable_value(mode, ProxyMode::Pac, s.settings.proxy_pac);
+                    ui.selectable_value(
+                        mode,
+                        ProxyMode::Direct,
+                        optical_button_text(ui, s.settings.proxy_direct),
+                    );
+                    ui.selectable_value(
+                        mode,
+                        ProxyMode::UseSystem,
+                        optical_button_text(ui, s.settings.proxy_system),
+                    );
+                    ui.selectable_value(
+                        mode,
+                        ProxyMode::Manual,
+                        optical_button_text(ui, s.settings.proxy_manual),
+                    );
+                    ui.selectable_value(
+                        mode,
+                        ProxyMode::Pac,
+                        optical_button_text(ui, s.settings.proxy_pac),
+                    );
                 });
             ui.end_row();
 
@@ -43,20 +62,23 @@ pub(in crate::gui::settings_dialog) fn render_network_tab(
                 let cfg: &mut ProxyConfig = &mut draft.proxy.proxy_with_rules.proxy;
                 ui.label(s.settings.proxy_type);
                 egui::ComboBox::from_id_salt("proxy_type_combo")
-                    .selected_text(match cfg.proxy_type {
-                        ProxyType::Http => s.settings.proxy_http,
-                        ProxyType::Socks => s.settings.proxy_socks5,
-                    })
+                    .selected_text(optical_button_text(
+                        ui,
+                        match cfg.proxy_type {
+                            ProxyType::Http => s.settings.proxy_http,
+                            ProxyType::Socks => s.settings.proxy_socks5,
+                        },
+                    ))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut cfg.proxy_type,
                             ProxyType::Http,
-                            s.settings.proxy_http,
+                            optical_button_text(ui, s.settings.proxy_http),
                         );
                         ui.selectable_value(
                             &mut cfg.proxy_type,
                             ProxyType::Socks,
-                            s.settings.proxy_socks5,
+                            optical_button_text(ui, s.settings.proxy_socks5),
                         );
                     });
                 ui.end_row();
