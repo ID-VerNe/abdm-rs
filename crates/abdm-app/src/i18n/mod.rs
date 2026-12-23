@@ -447,6 +447,7 @@ mod tests {
             assert_non_empty("fmt_eta_seconds(125)", &s.fmt_eta_seconds(125));
             assert_non_empty("fmt_eta_seconds(3720)", &s.fmt_eta_seconds(3720));
             assert!(s.fmt_delete_prompt("file.bin").contains("file.bin"));
+            assert!(s.fmt_delete_prompt_count(3).contains('3'));
             assert!(s.fmt_native_host_installed("Chrome").contains("Chrome"));
             assert!(s.fmt_native_host_failed("access denied").contains("access denied"));
             assert!(s.fmt_native_host_status("Edge", true).contains("Edge"));
@@ -457,7 +458,9 @@ mod tests {
             assert!(s.fmt_settings_save_failed("disk full").contains("disk full"));
             assert!(s.fmt_bridge_start_failed("in use").contains("in use"));
             assert!(s.fmt_moved_to_queue("Main").contains("Main"));
+            assert!(s.fmt_moved_to_queue_count(3, "Main").contains("Main"));
             assert!(s.fmt_removed_item("a.zip").contains("a.zip"));
+            assert!(s.fmt_removed_items(3).contains('3'));
             assert!(s.fmt_started_item("a.zip").contains("a.zip"));
             assert!(s.fmt_queued_item("a.zip").contains("a.zip"));
             assert!(s.fmt_added_item("a.zip").contains("a.zip"));

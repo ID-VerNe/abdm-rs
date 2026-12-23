@@ -912,7 +912,7 @@ impl AbdmApp {
                     }
                     self.persist_categories();
                 }
-                self.selected_id = Some(id);
+                self.selection.select_single(id);
                 if matches!(action, AddAction::StartNow) {
                     self.spawn_start(id);
                     if self.settings.show_download_progress_dialog {

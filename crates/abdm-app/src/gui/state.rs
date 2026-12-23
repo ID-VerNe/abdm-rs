@@ -5,7 +5,7 @@ use abdm_core::{DownloadId, DownloadJobStatus, QueueModel};
 use abdm_engine::MonitorSnapshot;
 use abdm_win::keep_awake::KeepAwakeGuard;
 
-use super::download_table::DeleteConfirmState;
+use super::delete_confirm::{DeleteConfirmState, DeleteTarget};
 use super::widgets::{map_job_status, RowAction};
 use super::{AbdmApp, ToastKind};
 use crate::backend::UiIncomingEvent;
@@ -266,12 +266,7 @@ impl AbdmApp {
         }
     }
 
-    pub(super) fn handle_shortcuts(
-        &mut self,
-        ctx: &egui::Context,
-        rows: &[RowSummary],
-        selected_row: Option<&RowSummary>,
-    ) {
+    pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, rows: &[&RowSummary]) {
         let ctrl_n = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N));
         let ctrl_f = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -297,7 +292,11 @@ impl AbdmApp {
                 EscapeTarget::QueueDialog => self.queue_dialog = None,
                 EscapeTarget::SettingsDialog => self.settings_dialog = None,
                 EscapeTarget::Search => self.search.clear(),
-                EscapeTarget::None => {}
+                EscapeTarget::None => {
+                    if !self.selection.is_empty() {
+                        self.selection.clear();
+                    }
+                }
             }
             return;
         }
@@ -310,50 +309,83 @@ impl AbdmApp {
             return;
         }
 
+        let visible_ids: Vec<DownloadId> = rows.iter().map(|row| row.id).collect();
+        let ctrl_a = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A));
+        if ctrl_a {
+            if !visible_ids.is_empty() {
+                self.selection.select_all_visible(&visible_ids);
+                ctx.request_repaint();
+            }
+            return;
+        }
+
+        let shift = ctx.input(|i| i.modifiers.shift);
+        let arrow_modifiers = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
         let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
         let del = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
-        let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
-        let down = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        let up = ctx.input_mut(|i| i.consume_key(arrow_modifiers, egui::Key::ArrowUp));
+        let down = ctx.input_mut(|i| i.consume_key(arrow_modifiers, egui::Key::ArrowDown));
 
-        if (up || down) && !rows.is_empty() {
-            let cur = self
-                .selected_id
-                .and_then(|id| rows.iter().position(|r| r.id == id));
-            let next = next_row_selection(cur, rows.len(), up).unwrap_or(0);
-            self.selected_id = Some(rows[next].id);
-            self.scroll_to_selected = true;
-            ctx.request_repaint();
+        if (up || down) && !visible_ids.is_empty() {
+            if self
+                .selection
+                .move_cursor(&visible_ids, up, shift)
+                .is_some()
+            {
+                self.scroll_to_selected = true;
+                ctx.request_repaint();
+            }
+            return;
+        }
+
+        let selected_rows: Vec<&RowSummary> = rows
+            .iter()
+            .copied()
+            .filter(|row| self.selection.contains(row.id))
+            .collect();
+        if selected_rows.is_empty() {
             return;
         }
 
         if space {
-            if let Some(row) = selected_row {
-                if row.status.is_active() {
+            let any_active = selected_rows.iter().any(|r| r.status.is_active());
+            if any_active {
+                for row in selected_rows
+                    .iter()
+                    .filter(|r| r.status.is_active())
+                {
                     self.spawn_pause(row.id);
-                } else if !row.status.is_finished() {
+                }
+            } else {
+                for row in selected_rows
+                    .iter()
+                    .filter(|r| !r.status.is_finished())
+                {
                     self.spawn_resume(row.id);
                 }
             }
         } else if del {
-            if let Some(row) = selected_row {
-                self.delete_confirm = Some(DeleteConfirmState::for_row(
-                    row,
-                    self.settings.delete_local_file_by_default,
-                ));
-            }
+            self.delete_confirm = Some(DeleteConfirmState::for_rows(
+                &selected_rows,
+                self.settings.delete_local_file_by_default,
+            ));
         }
     }
 
     pub(super) fn execute_row_action(&mut self, ctx: &egui::Context, action: RowAction) {
         let s = self.strings;
         match action {
-            RowAction::Select(id) => {
-                self.selected_id = Some(id);
-                self.scroll_to_selected = true;
+            RowAction::Select(id, _gesture) => {
+                // Table clicks carry a SelectGesture and are applied in render_table
+                // against the visible row order; this fallback covers other callers.
+                self.selection.select_single(id);
             }
             RowAction::OpenProgress(id) => {
-                self.selected_id = Some(id);
-                self.scroll_to_selected = true;
+                self.selection.select_single(id);
                 self.open_progress_windows.insert(id);
             }
             RowAction::Resume(id) => self.spawn_resume(id),
@@ -392,31 +424,47 @@ impl AbdmApp {
                 self.set_toast(ToastKind::Info, s.common.reset);
             }
             RowAction::AskDelete(id, name, is_finished) => {
-                self.delete_confirm = Some(DeleteConfirmState {
+                self.delete_confirm = Some(DeleteConfirmState::for_target(
                     id,
                     name,
                     is_finished,
-                    also_delete_file: is_finished && self.settings.delete_local_file_by_default,
-                });
+                    self.settings.delete_local_file_by_default,
+                ));
             }
         }
     }
 
-    pub(super) fn delete_download(
+    pub(super) fn delete_downloads(
         &mut self,
         ctx: &egui::Context,
-        id: DownloadId,
-        name: &str,
+        targets: &[DeleteTarget],
         also_delete_file: bool,
     ) {
         let s = self.strings;
-        self.remove_item_from_local_state(id);
-        let res = self.rt.block_on(self.manager.remove(id, also_delete_file));
+        let mut removed = 0usize;
+        let mut first_error: Option<String> = None;
+        for target in targets {
+            self.remove_item_from_local_state(target.id);
+            let delete_local_file = also_delete_file && target.is_finished;
+            match self.rt.block_on(self.manager.remove(target.id, delete_local_file)) {
+                Ok(()) => removed += 1,
+                Err(e) => {
+                    if first_error.is_none() {
+                        first_error = Some(format!("{e}"));
+                    }
+                }
+            }
+        }
         self.refresh_snapshot_now();
         ctx.request_repaint();
-        match res {
-            Ok(()) => self.set_toast(ToastKind::Success, s.fmt_removed_item(name)),
-            Err(e) => self.set_toast(ToastKind::Error, format!("{e}")),
+        if let Some(err) = first_error {
+            self.set_toast(ToastKind::Error, err);
+        } else if targets.len() == 1 {
+            if let Some(target) = targets.first() {
+                self.set_toast(ToastKind::Success, s.fmt_removed_item(&target.name));
+            }
+        } else if removed > 0 {
+            self.set_toast(ToastKind::Success, s.fmt_removed_items(removed));
         }
     }
 
@@ -431,8 +479,8 @@ impl AbdmApp {
             .count();
         self.open_progress_windows.remove(&id);
         self.pending_progress_opens.remove(&id);
-        if self.selected_id == Some(id) {
-            self.selected_id = None;
+        if self.selection.contains(id) {
+            self.selection.remove(id);
         }
         self.item_categories.write().remove(&id);
         let mut cat_changed = false;

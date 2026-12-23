@@ -1,8 +1,10 @@
 mod add_download_dialog;
 mod category_dialog;
+mod delete_confirm;
 mod download_table;
 mod progress_dialog;
 mod queue_dialog;
+mod selection;
 mod settings_dialog;
 mod sidebar;
 mod state;
@@ -41,12 +43,13 @@ use crate::theme::{
     apply_theme, configure_windows_fonts, AppThemeKind, ThemePalette, ThemePreference,
 };
 use crate::updater;
-use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
+use crate::view_model::{filter_and_sort_rows, SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::{AddDialogState, AddDialogWindowMeta};
 use category_dialog::CategoryDialogState;
-use download_table::DeleteConfirmState;
+use delete_confirm::DeleteConfirmState;
 use progress_dialog::ProgressWindowMeta;
 use queue_dialog::QueueDialogState;
+use selection::SelectionState;
 use settings_dialog::{SettingsDraft, SettingsTab};
 use widgets::build_http_config;
 
@@ -140,7 +143,7 @@ pub struct AbdmApp {
     focus_search_requested: bool,
     sort_col: SortColumn,
     sort_order: SortOrder,
-    selected_id: Option<DownloadId>,
+    selection: SelectionState,
     scroll_to_selected: bool,
     snapshot: MonitorSnapshot,
     open_progress_windows: HashSet<DownloadId>,
@@ -331,7 +334,7 @@ impl AbdmApp {
             focus_search_requested: false,
             sort_col: SortColumn::DateAdded,
             sort_order: SortOrder::Desc,
-            selected_id: None,
+            selection: SelectionState::default(),
             scroll_to_selected: false,
             snapshot: MonitorSnapshot::default(),
             open_progress_windows: HashSet::new(),
@@ -550,17 +553,21 @@ impl eframe::App for AbdmApp {
         self.tick_update_scheduler(ctx);
 
         let rows = self.build_rows();
-        let selected_row = self
-            .selected_id
-            .and_then(|id| rows.iter().find(|r| r.id == id))
-            .cloned();
+        let filtered =
+            filter_and_sort_rows(&rows, &self.filter, &self.search, self.sort_col, self.sort_order);
+        let visible_ids: Vec<DownloadId> = filtered.iter().map(|row| row.id).collect();
+        self.selection.retain_visible(&visible_ids);
 
-        self.handle_shortcuts(ctx, &rows, selected_row.as_ref());
-
-        self.render_toolbar(ctx, selected_row.as_ref());
+        self.handle_shortcuts(ctx, &filtered);
+        let selected_rows: Vec<&crate::view_model::RowSummary> = filtered
+            .iter()
+            .copied()
+            .filter(|row| self.selection.contains(row.id))
+            .collect();
+        self.render_toolbar(ctx, &selected_rows);
         self.render_status_bar(ctx, rows.len());
         self.render_sidebar(ctx, &rows);
-        self.render_table(ctx, &rows);
+        self.render_table(ctx, &rows, &filtered);
 
         self.render_add_download_dialog(ctx);
         self.render_progress_windows(ctx);

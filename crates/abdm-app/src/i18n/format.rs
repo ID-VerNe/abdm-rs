@@ -252,6 +252,13 @@ impl Strings {
         }
     }
 
+    pub fn fmt_delete_prompt_count(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("Remove the {count} selected downloads from the list?"),
+            Locale::ZhCn => format!("确定从列表中移除选中的 {count} 个下载项？"),
+        }
+    }
+
     pub fn fmt_native_host_installed(&self, target: &str) -> String {
         match self.locale {
             Locale::En => format!("{target} Native Messaging host registered."),
@@ -325,10 +332,24 @@ impl Strings {
         }
     }
 
+    pub fn fmt_moved_to_queue_count(&self, count: usize, queue_name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Moved {count} items to queue \"{queue_name}\"."),
+            Locale::ZhCn => format!("已将 {count} 个项目移至队列“{queue_name}”。"),
+        }
+    }
+
     pub fn fmt_removed_item(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("Removed \"{name}\"."),
             Locale::ZhCn => format!("已移除“{name}”。"),
+        }
+    }
+
+    pub fn fmt_removed_items(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("Removed {count} downloads."),
+            Locale::ZhCn => format!("已移除 {count} 个下载项。"),
         }
     }
 

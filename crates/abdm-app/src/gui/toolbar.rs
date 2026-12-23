@@ -1,6 +1,6 @@
 use egui::{RichText, Stroke};
 
-use super::download_table::DeleteConfirmState;
+use super::delete_confirm::DeleteConfirmState;
 use super::widgets::{
     danger_outline_button_enabled, icon_button, primary_button, secondary_button,
     secondary_button_enabled,
@@ -9,9 +9,11 @@ use super::{AbdmApp, ToastKind};
 use crate::view_model::RowSummary;
 
 impl AbdmApp {
-    pub(super) fn render_toolbar(&mut self, ctx: &egui::Context, selected_row: Option<&RowSummary>) {
+    pub(super) fn render_toolbar(&mut self, ctx: &egui::Context, selected_rows: &[&RowSummary]) {
         let p = self.palette;
         let s = self.strings;
+        let selected_ids: Vec<abdm_core::DownloadId> =
+            selected_rows.iter().map(|row| row.id).collect();
 
         egui::TopBottomPanel::top("top_toolbar")
             .exact_height(50.0)
@@ -39,38 +41,45 @@ impl AbdmApp {
                         self.open_add_dialog_with_prefills(vec![]);
                     }
 
-                    let can_resume = selected_row
-                        .is_some_and(|r| !r.status.is_finished() && !r.status.is_active());
+                    let resumable: Vec<abdm_core::DownloadId> = selected_rows
+                        .iter()
+                        .filter(|r| !r.status.is_finished() && !r.status.is_active())
+                        .map(|r| r.id)
+                        .collect();
+                    let can_resume = !resumable.is_empty();
                     if secondary_button_enabled(ui, s.toolbar.resume, can_resume, p)
                         .on_hover_text(s.fmt_shortcut_hint(s.toolbar.resume, "Space"))
                         .clicked()
                     {
-                        if let Some(id) = self.selected_id {
+                        for id in resumable {
                             self.spawn_resume(id);
                         }
                     }
 
-                    let can_pause = selected_row.is_some_and(|r| r.status.is_active());
+                    let active: Vec<abdm_core::DownloadId> = selected_rows
+                        .iter()
+                        .filter(|r| r.status.is_active())
+                        .map(|r| r.id)
+                        .collect();
+                    let can_pause = !active.is_empty();
                     if secondary_button_enabled(ui, s.toolbar.pause, can_pause, p)
                         .on_hover_text(s.fmt_shortcut_hint(s.toolbar.pause, "Space"))
                         .clicked()
                     {
-                        if let Some(id) = self.selected_id {
+                        for id in active {
                             self.spawn_pause(id);
                         }
                     }
 
-                    let has_sel = selected_row.is_some();
+                    let has_sel = !selected_rows.is_empty();
                     if danger_outline_button_enabled(ui, s.toolbar.delete, has_sel, p)
                         .on_hover_text(s.fmt_shortcut_hint(s.toolbar.delete, "Delete"))
                         .clicked()
                     {
-                        if let Some(r) = selected_row {
-                            self.delete_confirm = Some(DeleteConfirmState::for_row(
-                                r,
-                                self.settings.delete_local_file_by_default,
-                            ));
-                        }
+                        self.delete_confirm = Some(DeleteConfirmState::for_rows(
+                            selected_rows,
+                            self.settings.delete_local_file_by_default,
+                        ));
                     }
 
                     ui.add_enabled_ui(has_sel, |ui| {
@@ -78,27 +87,36 @@ impl AbdmApp {
                             let queues = self.manager.queue_manager().get_all();
                             for q in queues {
                                 if ui.button(&q.name).clicked() {
-                                    if let Some(id) = self.selected_id {
-                                        let qm = self.manager.queue_manager();
+                                    if !selected_ids.is_empty() {
+                                        let ids = selected_ids.clone();
+                                        let count = ids.len();
                                         let qid = q.id;
                                         let qname = q.name.clone();
+                                        let qm = self.manager.queue_manager();
                                         self.rt.spawn(async move {
-                                            let _ = qm.add_to_queue(qid, id).await;
+                                            for id in ids {
+                                                let _ = qm.add_to_queue(qid, id).await;
+                                            }
                                         });
-                                        self.set_toast(
-                                            ToastKind::Success,
-                                            s.fmt_moved_to_queue(&qname),
-                                        );
+                                        let msg = if count == 1 {
+                                            s.fmt_moved_to_queue(&qname)
+                                        } else {
+                                            s.fmt_moved_to_queue_count(count, &qname)
+                                        };
+                                        self.set_toast(ToastKind::Success, msg);
                                     }
                                     ui.close_menu();
                                 }
                             }
                             ui.separator();
                             if ui.button(s.toolbar.remove_from_queue).clicked() {
-                                if let Some(id) = self.selected_id {
+                                if !selected_ids.is_empty() {
+                                    let ids = selected_ids.clone();
                                     let qm = self.manager.queue_manager();
                                     self.rt.spawn(async move {
-                                        let _ = qm.remove_item_from_all_queues(id).await;
+                                        for id in ids {
+                                            let _ = qm.remove_item_from_all_queues(id).await;
+                                        }
                                     });
                                 }
                                 ui.close_menu();

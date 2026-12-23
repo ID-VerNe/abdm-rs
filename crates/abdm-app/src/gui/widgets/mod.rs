@@ -14,8 +14,17 @@ use crate::view_model::{RowStatusKind, SidebarFilter};
 pub use buttons::*;
 use buttons::paint_focus_ring;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectGesture {
+    #[default]
+    Replace,
+    Toggle,
+    Range,
+    RangeToggle,
+}
+
 pub enum RowAction {
-    Select(DownloadId),
+    Select(DownloadId, SelectGesture),
     OpenProgress(DownloadId),
     Resume(DownloadId),
     Pause(DownloadId),
