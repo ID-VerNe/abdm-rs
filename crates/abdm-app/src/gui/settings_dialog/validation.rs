@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use abdm_core::{ProxyMode, SpeedLimitMode};
+use abdm_core::{ProxyMode, ProxyRules, SpeedLimitMode};
 
 use super::SettingsDraft;
 use crate::i18n::Strings;
@@ -91,6 +91,11 @@ impl SettingsDraft {
                 Ok(port) if port > 0 => {}
                 _ => proxy_errors.push(s.settings.proxy_port_invalid),
             }
+            let cfg = &self.proxy.proxy_with_rules.proxy;
+            let auth_enabled = cfg.username.is_some() || cfg.password.is_some();
+            if auth_enabled && cfg.username.as_deref().unwrap_or("").trim().is_empty() {
+                proxy_errors.push(s.settings.proxy_username_required);
+            }
         }
 
         let speed_error = (self.settings.use_speed_limit != SpeedLimitMode::Disabled
@@ -118,7 +123,22 @@ impl SettingsDraft {
                     self.proxy_port_str = port.to_string();
                 }
             }
+            if cfg.username.is_some() || cfg.password.is_some() {
+                let username = cfg.username.as_deref().unwrap_or("").trim().to_string();
+                if username.is_empty() {
+                    cfg.username = None;
+                    cfg.password = None;
+                } else {
+                    cfg.username = Some(username);
+                    if cfg.password.as_deref() == Some("") {
+                        cfg.password = None;
+                    }
+                }
+            }
         }
+        let rules = ProxyRules::from_whitespace_separated(&self.proxy_exclude_text);
+        self.proxy_exclude_text = rules.to_whitespace_separated();
+        self.proxy.proxy_with_rules.rules = rules;
         self.settings.speed_limit = self.speed_limit_kbps.saturating_mul(1024);
     }
 }
@@ -162,6 +182,7 @@ mod tests {
             settings,
             proxy: abdm_core::ProxyData::default(),
             proxy_port_str: "8080".to_string(),
+            proxy_exclude_text: String::new(),
             speed_limit_kbps: 0,
             custom_extension_id: String::new(),
             manifest_statuses: Vec::new(),
@@ -208,6 +229,27 @@ mod tests {
             draft.proxy.proxy_with_rules.proxy.host = valid.to_string();
             assert!(draft.validate(s).proxy_errors.is_empty(), "{valid} should be valid");
         }
+
+        // Proxy auth requires a username; blank passwords are allowed and stored as
+        // absent, and blank usernames are rejected before normalization runs.
+        draft.proxy.proxy_with_rules.proxy.username = Some("  ".to_string());
+        draft.proxy.proxy_with_rules.proxy.password = Some(String::new());
+        assert!(!draft.validate(s).proxy_errors.is_empty());
+        draft.proxy.proxy_with_rules.proxy.username = Some(" alice ".to_string());
+        draft.proxy.proxy_with_rules.proxy.password = Some(String::new());
+        draft.proxy_exclude_text = "  localhost   *.internal   192.168.*  ".to_string();
+        assert!(draft.validate(s).is_valid());
+        draft.normalize();
+        assert_eq!(
+            draft.proxy.proxy_with_rules.proxy.username.as_deref(),
+            Some("alice")
+        );
+        assert_eq!(draft.proxy.proxy_with_rules.proxy.password, None);
+        assert_eq!(
+            draft.proxy.proxy_with_rules.rules.exclude_url_patterns,
+            vec!["localhost", "*.internal", "192.168.*"]
+        );
+        assert_eq!(draft.proxy_exclude_text, "localhost *.internal 192.168.*");
 
         // Invalid folder is surfaced.
         draft.settings.default_download_folder = "relative/no/ancestor".to_string();

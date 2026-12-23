@@ -6,7 +6,7 @@
 use crate::error::{EngineError, EngineResult};
 use abdm_core::{
     extract_file_name_from_content_disposition, extract_file_name_from_url, parse_content_range,
-    replace_extension, ContentRangeValue, ProxyConfig, ProxyStrategy, ProxyType,
+    replace_extension, ContentRangeValue, ProxyConfig, ProxyStrategy,
 };
 use base64::Engine as _;
 use parking_lot::RwLock;
@@ -273,8 +273,8 @@ impl HttpDownloaderClient {
     /// Proxy URLs are parsed eagerly so a malformed manual proxy is reported
     /// while applying settings instead of failing later on the first download.
     pub fn validate_config(config: &HttpClientConfig) -> EngineResult<()> {
-        if let ProxyStrategy::Manual(proxy) = &config.proxy_strategy {
-            Proxy::all(proxy.to_url_string())?;
+        if let ProxyStrategy::Manual(manual) = &config.proxy_strategy {
+            Proxy::all(manual.proxy.to_url_string())?;
         }
         let _ = build_reqwest_client(config, None)?;
         Ok(())
@@ -282,8 +282,8 @@ impl HttpDownloaderClient {
 
     /// Update client configuration (e.g. proxy or user agent or timeout).
     pub fn update_config(&self, config: HttpClientConfig) -> EngineResult<()> {
-        if let ProxyStrategy::Manual(proxy) = &config.proxy_strategy {
-            Proxy::all(proxy.to_url_string())?;
+        if let ProxyStrategy::Manual(manual) = &config.proxy_strategy {
+            Proxy::all(manual.proxy.to_url_string())?;
         }
         let new_direct = build_reqwest_client(&config, None)?;
         *self.config.write() = config;
@@ -525,7 +525,6 @@ struct ResolvedProxy {
     url: String,
     username: Option<String>,
     password: Option<String>,
-    is_http: bool,
 }
 
 fn resolve_proxy_for_url(
@@ -534,9 +533,12 @@ fn resolve_proxy_for_url(
 ) -> Option<(String, ResolvedProxy)> {
     match strategy {
         ProxyStrategy::Direct => None,
-        ProxyStrategy::Manual(cfg) => {
+        ProxyStrategy::Manual(manual) => {
+            if manual.rules.is_excluded(target_url) {
+                return None;
+            }
+            let cfg = &manual.proxy;
             let url = cfg.to_url_string();
-            let is_http = matches!(cfg.proxy_type, ProxyType::Http);
             let key = format!(
                 "{}|{}|{}",
                 url,
@@ -549,7 +551,6 @@ fn resolve_proxy_for_url(
                     url,
                     username: cfg.username.clone(),
                     password: cfg.password.clone(),
-                    is_http,
                 },
             ))
         }
@@ -557,14 +558,12 @@ fn resolve_proxy_for_url(
             let sys = abdm_win::proxy::read_system_proxy().ok()?;
             let proxy_str = sys.proxy_for_url(target_url)?;
             let normalized = normalize_proxy_url(proxy_str)?;
-            let is_http = normalized.starts_with("http://") || normalized.starts_with("https://");
             Some((
                 normalized.clone(),
                 ResolvedProxy {
                     url: normalized,
                     username: None,
                     password: None,
-                    is_http,
                 },
             ))
         }
@@ -610,10 +609,10 @@ fn build_reqwest_client(
         }
         Some(p) => {
             let mut req_proxy = Proxy::all(&p.url)?;
-            if p.is_http {
-                if let Some(u) = &p.username {
-                    req_proxy = req_proxy.basic_auth(u, p.password.as_deref().unwrap_or(""));
-                }
+            // reqwest forwards these credentials for both HTTP basic proxy auth
+            // and SOCKS5 username/password authentication.
+            if let Some(u) = p.username.as_deref().filter(|u| !u.is_empty()) {
+                req_proxy = req_proxy.basic_auth(u, p.password.as_deref().unwrap_or(""));
             }
             builder = builder.proxy(req_proxy);
         }
@@ -638,15 +637,23 @@ pub fn parse_last_modified_ms(header: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use abdm_core::{ProxyRules, ProxyType, ProxyWithRules};
+    use std::net::SocketAddr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
 
     fn manual_config(host: &str, port: u16) -> HttpClientConfig {
         HttpClientConfig {
-            proxy_strategy: ProxyStrategy::Manual(ProxyConfig {
-                proxy_type: ProxyType::Http,
-                host: host.to_string(),
-                port,
-                username: None,
-                password: None,
+            proxy_strategy: ProxyStrategy::Manual(ProxyWithRules {
+                proxy: ProxyConfig {
+                    proxy_type: ProxyType::Http,
+                    host: host.to_string(),
+                    port,
+                    username: None,
+                    password: None,
+                },
+                rules: ProxyRules::default(),
             }),
             ..Default::default()
         }
@@ -665,5 +672,141 @@ mod tests {
         let good = manual_config("127.0.0.1", 8080);
         assert!(HttpDownloaderClient::validate_config(&good).is_ok());
         assert!(client.update_config(good).is_ok());
+    }
+
+    #[test]
+    fn manual_rules_bypass_matching_urls_and_keep_proxy_for_others() {
+        let strategy = ProxyStrategy::Manual(ProxyWithRules {
+            proxy: ProxyConfig {
+                proxy_type: ProxyType::Http,
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+                username: Some("alice".to_string()),
+                password: Some("secret".to_string()),
+            },
+            rules: ProxyRules {
+                exclude_url_patterns: vec!["*.local*".to_string(), "example.com".to_string()],
+            },
+        });
+
+        assert!(resolve_proxy_for_url(&strategy, "http://printer.local/file").is_none());
+        assert!(resolve_proxy_for_url(&strategy, "https://EXAMPLE.COM/file").is_none());
+        let (key, resolved) = resolve_proxy_for_url(&strategy, "https://other.test/file").unwrap();
+        assert_eq!(key, "http://127.0.0.1:8080|alice|secret");
+        assert_eq!(resolved.url, "http://127.0.0.1:8080");
+        assert_eq!(resolved.username.as_deref(), Some("alice"));
+        assert_eq!(resolved.password.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn manual_socks_credentials_are_forwarded_to_reqwest_proxy() {
+        let strategy = ProxyStrategy::Manual(ProxyWithRules {
+            proxy: ProxyConfig {
+                proxy_type: ProxyType::Socks,
+                host: "127.0.0.1".to_string(),
+                port: 1080,
+                username: Some("alice".to_string()),
+                password: Some("secret".to_string()),
+            },
+            rules: ProxyRules::default(),
+        });
+        let config = HttpClientConfig {
+            proxy_strategy: strategy,
+            ..Default::default()
+        };
+        assert!(HttpDownloaderClient::validate_config(&config).is_ok());
+        let client = HttpDownloaderClient::new(config).unwrap();
+        let (_, resolved) =
+            resolve_proxy_for_url(&client.config().proxy_strategy, "https://example.test/")
+                .unwrap();
+        assert_eq!(resolved.url, "socks5h://127.0.0.1:1080");
+        assert_eq!(resolved.username.as_deref(), Some("alice"));
+    }
+
+    async fn spawn_one_shot_http_server(
+        body: &'static str,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> (SocketAddr, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn manual_proxy_exclusions_bypass_proxy_and_auth_header_is_sent() {
+        let target_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (target_addr, target_task) =
+            spawn_one_shot_http_server("direct-body", target_seen.clone()).await;
+        let proxy_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (proxy_addr, proxy_task) =
+            spawn_one_shot_http_server("proxy-body", proxy_seen.clone()).await;
+
+        let strategy = ProxyStrategy::Manual(ProxyWithRules {
+            proxy: ProxyConfig {
+                proxy_type: ProxyType::Http,
+                host: "127.0.0.1".to_string(),
+                port: proxy_addr.port(),
+                username: Some("alice".to_string()),
+                password: Some("secret".to_string()),
+            },
+            rules: ProxyRules {
+                exclude_url_patterns: vec![format!("127.0.0.1:{}", target_addr.port())],
+            },
+        });
+        let client = HttpDownloaderClient::new(HttpClientConfig {
+            proxy_strategy: strategy,
+            enable_cookies: false,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let direct_url = format!("http://127.0.0.1:{}/excluded.bin", target_addr.port());
+        let (resp, _) = client
+            .connect(&RequestCredentials::new(direct_url), None, None)
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "direct-body");
+        assert!(
+            proxy_seen.lock().unwrap().is_empty(),
+            "excluded URL must not hit the proxy"
+        );
+        assert_eq!(target_seen.lock().unwrap().len(), 1);
+
+        let (resp, _) = client
+            .connect(&RequestCredentials::new("http://example.test/file.bin"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "proxy-body");
+        let requests = proxy_seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET http://example.test/file.bin HTTP/1.1"));
+        let expected = base64::engine::general_purpose::STANDARD.encode("alice:secret");
+        assert!(
+            requests[0].contains(&format!("Basic {expected}"))
+                || requests[0]
+                    .to_ascii_lowercase()
+                    .contains(&format!("basic {}", expected.to_ascii_lowercase())),
+            "proxy request missing expected Basic auth header: {}",
+            requests[0]
+        );
+
+        target_task.abort();
+        proxy_task.abort();
     }
 }

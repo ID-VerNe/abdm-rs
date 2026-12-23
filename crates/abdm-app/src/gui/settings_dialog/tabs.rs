@@ -286,8 +286,50 @@ pub(super) fn render_network_tab(
                     ui.add(egui::TextEdit::singleline(&mut draft.proxy_port_str).desired_width(70.0));
                 });
                 ui.end_row();
+
+                ui.label(s.settings.proxy_auth);
+                let mut auth_enabled = cfg.username.is_some() || cfg.password.is_some();
+                if ui
+                    .checkbox(&mut auth_enabled, s.settings.proxy_use_auth)
+                    .changed()
+                {
+                    if auth_enabled {
+                        cfg.username.get_or_insert_with(String::new);
+                        cfg.password.get_or_insert_with(String::new);
+                    } else {
+                        cfg.username = None;
+                        cfg.password = None;
+                    }
+                }
+                ui.end_row();
+                if auth_enabled {
+                    ui.label(s.settings.proxy_username);
+                    let username = cfg.username.get_or_insert_with(String::new);
+                    ui.add(egui::TextEdit::singleline(username).desired_width(260.0));
+                    ui.end_row();
+
+                    ui.label(s.settings.proxy_password);
+                    let password = cfg.password.get_or_insert_with(String::new);
+                    ui.add(
+                        egui::TextEdit::singleline(password)
+                            .password(true)
+                            .desired_width(260.0),
+                    );
+                    ui.end_row();
+                }
+
+                ui.label(s.settings.proxy_exclude);
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.proxy_exclude_text)
+                        .desired_width(360.0),
+                );
+                ui.end_row();
             }
         });
+    if draft.proxy.proxy_mode == ProxyMode::Manual {
+        ui.add_space(4.0);
+        hint_label(ui, s.settings.proxy_exclude_hint, p);
+    }
     // Validation errors sit right under the proxy fields they refer to.
     for err in net_errors.iter().copied() {
         ui.add_space(4.0);

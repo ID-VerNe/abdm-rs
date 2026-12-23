@@ -242,6 +242,16 @@ mod tests {
         assert_non_empty("settings.proxy_host_empty", s.settings.proxy_host_empty);
         assert_non_empty("settings.proxy_host_invalid", s.settings.proxy_host_invalid);
         assert_non_empty("settings.proxy_port_invalid", s.settings.proxy_port_invalid);
+        assert_non_empty("settings.proxy_auth", s.settings.proxy_auth);
+        assert_non_empty("settings.proxy_use_auth", s.settings.proxy_use_auth);
+        assert_non_empty("settings.proxy_username", s.settings.proxy_username);
+        assert_non_empty("settings.proxy_password", s.settings.proxy_password);
+        assert_non_empty(
+            "settings.proxy_username_required",
+            s.settings.proxy_username_required,
+        );
+        assert_non_empty("settings.proxy_exclude", s.settings.proxy_exclude);
+        assert_non_empty("settings.proxy_exclude_hint", s.settings.proxy_exclude_hint);
         assert_non_empty("settings.user_agent", s.settings.user_agent);
         assert_non_empty("settings.user_agent_placeholder", s.settings.user_agent_placeholder);
         assert_non_empty("settings.ignore_ssl", s.settings.ignore_ssl);

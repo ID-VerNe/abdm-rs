@@ -5,7 +5,7 @@ mod validation;
 use std::sync::atomic::Ordering;
 
 use abdm_bridge::native_messaging::manifest::ManifestStatus;
-use abdm_core::{AppSettings, AppSettingsStorage, ProxyData, ProxyStorage};
+use abdm_core::{AppSettings, AppSettingsStorage, ProxyData, ProxyRules, ProxyStorage};
 use egui::{RichText, Vec2};
 use transaction::{ApplyBackend, ApplyFailure, ApplyStage};
 
@@ -76,6 +76,7 @@ pub(super) struct SettingsDraft {
     pub settings: AppSettings,
     pub proxy: ProxyData,
     pub proxy_port_str: String,
+    pub proxy_exclude_text: String,
     pub speed_limit_kbps: u64,
     pub custom_extension_id: String,
     pub manifest_statuses: Vec<ManifestStatus>,
@@ -90,7 +91,13 @@ impl SettingsDraft {
         s_cmp.speed_limit = self.speed_limit_kbps.saturating_mul(1024);
         let port_dirty =
             self.proxy_port_str.trim() != live_proxy.proxy_with_rules.proxy.port.to_string();
-        s_cmp != *live_settings || self.proxy != *live_proxy || port_dirty
+        let exclude_dirty = ProxyRules::from_whitespace_separated(&self.proxy_exclude_text)
+            .exclude_url_patterns
+            != live_proxy
+                .proxy_with_rules
+                .rules
+                .exclude_url_patterns;
+        s_cmp != *live_settings || self.proxy != *live_proxy || port_dirty || exclude_dirty
     }
 }
 
@@ -111,6 +118,11 @@ impl AbdmApp {
             settings: self.settings.clone(),
             proxy: self.proxy_data.clone(),
             proxy_port_str: self.proxy_data.proxy_with_rules.proxy.port.to_string(),
+            proxy_exclude_text: self
+                .proxy_data
+                .proxy_with_rules
+                .rules
+                .to_whitespace_separated(),
             speed_limit_kbps,
             custom_extension_id: String::new(),
             manifest_statuses,
@@ -364,6 +376,7 @@ mod tests {
             settings: settings.clone(),
             proxy: proxy.clone(),
             proxy_port_str: proxy.proxy_with_rules.proxy.port.to_string(),
+            proxy_exclude_text: proxy.proxy_with_rules.rules.to_whitespace_separated(),
             speed_limit_kbps,
             custom_extension_id: String::new(),
             manifest_statuses: Vec::new(),
@@ -394,6 +407,16 @@ mod tests {
         let mut draft = draft_for(&settings, &proxy, 2);
         draft.proxy_port_str = format!("  {}  ", proxy.proxy_with_rules.proxy.port);
         assert!(!draft.is_dirty(&settings, &proxy));
+
+        // Equivalent exclusion-rule whitespace is not considered dirty.
+        let mut proxy_with_rules = ProxyData::default();
+        proxy_with_rules.proxy_with_rules.rules.exclude_url_patterns =
+            vec!["localhost".to_string(), "*.local".to_string()];
+        let mut draft = draft_for(&settings, &proxy_with_rules, 2);
+        draft.proxy_exclude_text = "  localhost   *.local ".to_string();
+        assert!(!draft.is_dirty(&settings, &proxy_with_rules));
+        draft.proxy_exclude_text = "localhost".to_string();
+        assert!(draft.is_dirty(&settings, &proxy_with_rules));
     }
 
     #[test]

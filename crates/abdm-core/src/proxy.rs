@@ -56,6 +56,26 @@ impl ProxyRules {
             .iter()
             .any(|pattern| !pattern.trim().is_empty() && wildcard_match(pattern.trim(), url))
     }
+
+    /// Parse the space-separated bypass patterns edited in the settings UI.
+    pub fn from_whitespace_separated(raw: &str) -> Self {
+        Self {
+            exclude_url_patterns: raw
+                .split_whitespace()
+                .map(ToOwned::to_owned)
+                .collect(),
+        }
+    }
+
+    /// Render patterns as a single space-separated line for editing.
+    pub fn to_whitespace_separated(&self) -> String {
+        self.exclude_url_patterns
+            .iter()
+            .map(|pattern| pattern.trim())
+            .filter(|pattern| !pattern.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -100,7 +120,7 @@ pub enum ProxyStrategy {
     #[serde(rename = "system")]
     UseSystem,
     #[serde(rename = "manual")]
-    Manual(ProxyConfig),
+    Manual(ProxyWithRules),
     #[serde(rename = "script")]
     ByScript { script_path: String },
 }
@@ -129,10 +149,55 @@ impl ProxyData {
         match self.proxy_mode {
             ProxyMode::Direct => ProxyStrategy::Direct,
             ProxyMode::UseSystem => ProxyStrategy::UseSystem,
-            ProxyMode::Manual => ProxyStrategy::Manual(self.proxy_with_rules.proxy.clone()),
+            ProxyMode::Manual => ProxyStrategy::Manual(self.proxy_with_rules.clone()),
             ProxyMode::Pac => ProxyStrategy::ByScript {
                 script_path: self.pac.uri.clone(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_strategy_preserves_exclude_rules() {
+        let mut data = ProxyData {
+            proxy_mode: ProxyMode::Manual,
+            ..Default::default()
+        };
+        data.proxy_with_rules.rules =
+            ProxyRules::from_whitespace_separated("  *.local*   example.com  ");
+        assert_eq!(
+            data.proxy_with_rules.rules.exclude_url_patterns,
+            vec!["*.local*".to_string(), "example.com".to_string()]
+        );
+        let ProxyStrategy::Manual(manual) = data.to_strategy() else {
+            panic!("manual mode must produce a manual strategy");
+        };
+        assert_eq!(manual.rules, data.proxy_with_rules.rules);
+        assert!(manual.rules.is_excluded("http://printer.local/file"));
+        assert!(manual.rules.is_excluded("https://EXAMPLE.COM/file"));
+        assert!(!manual.rules.is_excluded("https://example.org/file"));
+    }
+
+    #[test]
+    fn proxy_rules_ignore_blank_patterns_and_round_trip() {
+        let rules = ProxyRules::from_whitespace_separated("  \t \n ");
+        assert!(rules.exclude_url_patterns.is_empty());
+        assert!(!rules.is_excluded("http://anything"));
+        assert_eq!(rules.to_whitespace_separated(), "");
+
+        let rules = ProxyRules {
+            exclude_url_patterns: vec![
+                String::new(),
+                "  ".to_string(),
+                "localhost:*".to_string(),
+            ],
+        };
+        assert!(!rules.is_excluded("https://example.com/"));
+        assert!(rules.is_excluded("http://localhost:8080/"));
+        assert_eq!(rules.to_whitespace_separated(), "localhost:*");
     }
 }
