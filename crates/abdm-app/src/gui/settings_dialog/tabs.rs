@@ -254,6 +254,7 @@ pub(super) fn render_network_tab(
                     ui.selectable_value(mode, ProxyMode::Direct, s.settings.proxy_direct);
                     ui.selectable_value(mode, ProxyMode::UseSystem, s.settings.proxy_system);
                     ui.selectable_value(mode, ProxyMode::Manual, s.settings.proxy_manual);
+                    ui.selectable_value(mode, ProxyMode::Pac, s.settings.proxy_pac);
                 });
             ui.end_row();
 
@@ -324,11 +325,21 @@ pub(super) fn render_network_tab(
                         .desired_width(360.0),
                 );
                 ui.end_row();
+            } else if draft.proxy.proxy_mode == ProxyMode::Pac {
+                ui.label(s.settings.proxy_pac_url);
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.proxy.pac.uri).desired_width(360.0),
+                );
+                ui.end_row();
             }
         });
     if draft.proxy.proxy_mode == ProxyMode::Manual {
         ui.add_space(4.0);
         hint_label(ui, s.settings.proxy_exclude_hint, p);
+    }
+    if draft.proxy.proxy_mode == ProxyMode::Pac {
+        ui.add_space(4.0);
+        hint_label(ui, s.settings.proxy_pac_hint, p);
     }
     if draft.proxy.proxy_mode == ProxyMode::UseSystem && draft.system_auto_config_url.is_some() {
         ui.add_space(4.0);

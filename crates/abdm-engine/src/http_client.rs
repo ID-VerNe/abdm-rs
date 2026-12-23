@@ -242,12 +242,15 @@ impl HttpResponseInfo {
     }
 }
 
+type ProxyResolution = Option<(String, ResolvedProxy)>;
+
 /// Reusable async HTTP client supporting proxies, custom headers, cookies, redirects, and range probes.
 #[derive(Clone)]
 pub struct HttpDownloaderClient {
     config: Arc<RwLock<HttpClientConfig>>,
     direct_client: Arc<RwLock<Client>>,
     proxy_cache: Arc<RwLock<HashMap<String, Client>>>,
+    resolution_cache: Arc<RwLock<HashMap<String, ProxyResolution>>>,
 }
 
 impl HttpDownloaderClient {
@@ -257,6 +260,7 @@ impl HttpDownloaderClient {
             config: Arc::new(RwLock::new(config)),
             direct_client: Arc::new(RwLock::new(direct_client)),
             proxy_cache: Arc::new(RwLock::new(HashMap::new())),
+            resolution_cache: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -273,29 +277,39 @@ impl HttpDownloaderClient {
     /// Proxy URLs are parsed eagerly so a malformed manual proxy is reported
     /// while applying settings instead of failing later on the first download.
     pub fn validate_config(config: &HttpClientConfig) -> EngineResult<()> {
-        if let ProxyStrategy::Manual(manual) = &config.proxy_strategy {
-            Proxy::all(manual.proxy.to_url_string())?;
-        }
+        validate_proxy_strategy(&config.proxy_strategy)?;
         let _ = build_reqwest_client(config, None)?;
         Ok(())
     }
 
     /// Update client configuration (e.g. proxy or user agent or timeout).
     pub fn update_config(&self, config: HttpClientConfig) -> EngineResult<()> {
-        if let ProxyStrategy::Manual(manual) = &config.proxy_strategy {
-            Proxy::all(manual.proxy.to_url_string())?;
-        }
+        validate_proxy_strategy(&config.proxy_strategy)?;
         let new_direct = build_reqwest_client(&config, None)?;
         *self.config.write() = config;
         *self.direct_client.write() = new_direct;
         self.proxy_cache.write().clear();
+        self.resolution_cache.write().clear();
         Ok(())
     }
 
     /// Select the `reqwest::Client` appropriate for `target_url` based on the configured proxy strategy.
     fn client_for_url(&self, target_url: &str) -> EngineResult<Client> {
         let config = self.config.read().clone();
-        let resolved_proxy = resolve_proxy_for_url(&config.proxy_strategy, target_url);
+        let resolved_proxy = match resolution_cache_key(&config.proxy_strategy, target_url) {
+            Some(key) => {
+                let cached = self.resolution_cache.read().get(&key).cloned();
+                match cached {
+                    Some(entry) => entry,
+                    None => {
+                        let entry = resolve_proxy_for_url(&config.proxy_strategy, target_url);
+                        self.resolution_cache.write().insert(key, entry.clone());
+                        entry
+                    }
+                }
+            }
+            None => resolve_proxy_for_url(&config.proxy_strategy, target_url),
+        };
         let Some((cache_key, proxy_spec)) = resolved_proxy else {
             return Ok(self.direct_client.read().clone());
         };
@@ -521,10 +535,58 @@ impl HttpDownloaderClient {
     }
 }
 
+#[derive(Debug, Clone)]
 struct ResolvedProxy {
     url: String,
     username: Option<String>,
     password: Option<String>,
+}
+
+fn validate_proxy_strategy(strategy: &ProxyStrategy) -> EngineResult<()> {
+    match strategy {
+        ProxyStrategy::Manual(manual) => {
+            Proxy::all(manual.proxy.to_url_string())?;
+        }
+        ProxyStrategy::ByScript { script_path } => {
+            if normalize_pac_url(script_path).is_none() {
+                return Err(EngineError::Other(
+                    "invalid PAC script URL: expected an http:// or https:// URL".to_string(),
+                ));
+            }
+        }
+        ProxyStrategy::Direct | ProxyStrategy::UseSystem => {}
+    }
+    Ok(())
+}
+
+fn resolution_cache_key(strategy: &ProxyStrategy, target_url: &str) -> Option<String> {
+    match strategy {
+        ProxyStrategy::UseSystem => Some(format!("system|{target_url}")),
+        ProxyStrategy::ByScript { script_path } => {
+            Some(format!("pac|{}|{target_url}", script_path.trim()))
+        }
+        ProxyStrategy::Direct | ProxyStrategy::Manual(_) => None,
+    }
+}
+
+fn normalize_pac_url(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+fn resolved_proxy_from_url(raw: &str) -> Option<(String, ResolvedProxy)> {
+    let normalized = normalize_proxy_url(raw)?;
+    Some((
+        normalized.clone(),
+        ResolvedProxy {
+            url: normalized,
+            username: None,
+            password: None,
+        },
+    ))
 }
 
 fn resolve_proxy_for_url(
@@ -556,27 +618,31 @@ fn resolve_proxy_for_url(
         }
         ProxyStrategy::UseSystem => {
             let sys = abdm_win::proxy::read_system_proxy().ok()?;
-            if sys.auto_config_url.is_some() {
-                tracing::warn!(
-                    "Windows AutoConfigURL (PAC) is configured but PAC evaluation is not available yet; using manual system proxy settings"
-                );
+            if let Some(auto_config) = sys.auto_config_url.as_deref() {
+                match abdm_win::proxy::resolve_pac_proxy_for_url(target_url, auto_config) {
+                    Ok(Some(raw)) => return resolved_proxy_from_url(&raw),
+                    Ok(None) => return None,
+                    Err(err) => tracing::warn!(
+                        "Windows system PAC evaluation failed ({err}); falling back to manual system proxy settings"
+                    ),
+                }
             }
-            let proxy_str = sys.proxy_for_url(target_url)?;
-            let normalized = normalize_proxy_url(proxy_str)?;
-            Some((
-                normalized.clone(),
-                ResolvedProxy {
-                    url: normalized,
-                    username: None,
-                    password: None,
-                },
-            ))
+            sys.proxy_for_url(target_url)
+                .and_then(resolved_proxy_from_url)
         }
         ProxyStrategy::ByScript { script_path } => {
-            tracing::debug!(
-                "PAC proxy script '{script_path}' is not directly evaluated; connecting directly"
-            );
-            None
+            let Some(pac_url) = normalize_pac_url(script_path) else {
+                tracing::warn!("Ignoring invalid PAC script URL; connecting directly");
+                return None;
+            };
+            match abdm_win::proxy::resolve_pac_proxy_for_url(target_url, &pac_url) {
+                Ok(Some(raw)) => resolved_proxy_from_url(&raw),
+                Ok(None) => None,
+                Err(err) => {
+                    tracing::warn!("PAC script evaluation failed ({err}); connecting directly");
+                    None
+                }
+            }
         }
     }
 }
@@ -680,6 +746,38 @@ mod tests {
     }
 
     #[test]
+    fn pac_strategy_validation_and_resolution_cache_are_wired() {
+        assert!(validate_proxy_strategy(&ProxyStrategy::ByScript {
+            script_path: "not-a-url".to_string(),
+        })
+        .is_err());
+        let cfg = HttpClientConfig {
+            proxy_strategy: ProxyStrategy::ByScript {
+                script_path: " http://localhost/proxy.pac ".to_string(),
+            },
+            ..Default::default()
+        };
+        assert!(HttpDownloaderClient::validate_config(&cfg).is_ok());
+        assert_eq!(
+            resolution_cache_key(&cfg.proxy_strategy, "https://example.com/file"),
+            Some("pac|http://localhost/proxy.pac|https://example.com/file".to_string())
+        );
+        assert_eq!(
+            resolution_cache_key(&ProxyStrategy::UseSystem, "https://example.com/file"),
+            Some("system|https://example.com/file".to_string())
+        );
+        assert!(resolution_cache_key(&ProxyStrategy::Direct, "https://example.com/file").is_none());
+
+        let client = HttpDownloaderClient::new(cfg).unwrap();
+        client
+            .resolution_cache
+            .write()
+            .insert("stale".to_string(), None);
+        client.update_config(HttpClientConfig::default()).unwrap();
+        assert!(client.resolution_cache.read().is_empty());
+    }
+
+    #[test]
     fn manual_rules_bypass_matching_urls_and_keep_proxy_for_others() {
         let strategy = ProxyStrategy::Manual(ProxyWithRules {
             proxy: ProxyConfig {
@@ -751,6 +849,62 @@ mod tests {
             }
         });
         (addr, handle)
+    }
+
+    async fn spawn_pac_server(body: String) -> (SocketAddr, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn by_script_pac_selects_proxy_for_non_direct_urls() {
+        let proxy_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (proxy_addr, proxy_task) =
+            spawn_one_shot_http_server("via-pac", proxy_seen.clone()).await;
+        let pac_body = format!(
+            "function FindProxyForURL(url, host) {{ return \"PROXY 127.0.0.1:{}\"; }}",
+            proxy_addr.port()
+        );
+        let (pac_addr, pac_task) = spawn_pac_server(pac_body).await;
+        let strategy = ProxyStrategy::ByScript {
+            script_path: format!("http://127.0.0.1:{}/proxy.pac", pac_addr.port()),
+        };
+        let client = HttpDownloaderClient::new(HttpClientConfig {
+            proxy_strategy: strategy,
+            enable_cookies: false,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let (resp, _) = client
+            .connect(
+                &RequestCredentials::new("http://pac-target.test/file.bin"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "via-pac");
+        let requests = proxy_seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET http://pac-target.test/file.bin HTTP/1.1"));
+
+        pac_task.abort();
+        proxy_task.abort();
     }
 
     #[tokio::test]

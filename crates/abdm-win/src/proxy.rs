@@ -1,6 +1,6 @@
 //! Windows system proxy settings reader from WinINET registry configuration.
 
-use crate::error::WinResult;
+use crate::error::{WinError, WinResult};
 use crate::registry::{self, RegRoot};
 
 /// Standard Windows Internet Settings registry subkey.
@@ -213,6 +213,186 @@ pub fn parse_proxy_override(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Evaluate a PAC script URL for a target URL using Windows WinHTTP.
+///
+/// Returns `Ok(Some(proxy_url))` when the script selects a proxy,
+/// `Ok(None)` when the script selects DIRECT, and an error when the script
+/// cannot be fetched or evaluated.
+pub fn resolve_pac_proxy_for_url(url: &str, pac_url: &str) -> WinResult<Option<String>> {
+    let pac = pac_url.trim();
+    if pac.is_empty() {
+        return Err(WinError::InvalidArgument("PAC URL is empty".to_string()));
+    }
+    #[cfg(windows)]
+    {
+        let raw = winhttp_proxy_for_url(url, pac)?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        Ok(proxy_from_winhttp_result(&raw, url))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, pac);
+        Err(WinError::UnsupportedPlatform)
+    }
+}
+
+fn proxy_from_winhttp_result(raw: &str, target_url: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("direct") {
+        return None;
+    }
+
+    let mut plain: Option<String> = None;
+    let mut mapped: Vec<String> = Vec::new();
+    for entry in trimmed.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() || entry.eq_ignore_ascii_case("direct") {
+            continue;
+        }
+        let mut tokens = entry.split_whitespace();
+        let Some(first) = tokens.next() else {
+            continue;
+        };
+        let second = tokens.next();
+        let (kind, addr) = if let Some(addr) = second {
+            (first.to_ascii_lowercase(), addr)
+        } else if let Some((key, value)) = first.split_once('=') {
+            (key.to_ascii_lowercase(), value)
+        } else {
+            (String::new(), first)
+        };
+        if kind.is_empty() {
+            if plain.is_none() {
+                plain = Some(addr.to_string());
+            }
+            continue;
+        }
+        let mapping = match kind.as_str() {
+            "proxy" => {
+                if plain.is_none() {
+                    plain = Some(addr.to_string());
+                }
+                continue;
+            }
+            "http" => "http",
+            "https" => "https",
+            "ftp" => "ftp",
+            "socks4" => "socks4",
+            "socks" | "socks5" => "socks",
+            _ => continue,
+        };
+        let entry = format!("{mapping}={addr}");
+        if !mapped.contains(&entry) {
+            mapped.push(entry);
+        }
+    }
+
+    let mut settings = SystemProxySettings {
+        enabled: true,
+        ..Default::default()
+    };
+    if let Some(addr) = plain {
+        settings.apply_proxy_server(&addr);
+    } else if !mapped.is_empty() {
+        settings.apply_proxy_server(&mapped.join(";"));
+    } else {
+        return None;
+    }
+    settings.proxy_for_url(target_url).map(ToOwned::to_owned)
+}
+
+#[cfg(windows)]
+fn winhttp_proxy_for_url(url: &str, pac_url: &str) -> WinResult<Option<String>> {
+    use crate::error::to_wide_null;
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::{GetLastError, GlobalFree};
+    use windows_sys::Win32::Networking::WinHttp::{
+        WinHttpCloseHandle, WinHttpOpen, WinHttpGetProxyForUrl, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_PROXY_INFO,
+    };
+
+    struct SessionHandle(*mut c_void);
+    impl Drop for SessionHandle {
+        fn drop(&mut self) {
+            unsafe {
+                WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+
+    unsafe fn read_wide(ptr: *mut u16) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)))
+    }
+
+    let agent = to_wide_null("ABDM-rs");
+    let url_wide = to_wide_null(url);
+    let pac_wide = to_wide_null(pac_url);
+
+    unsafe {
+        let session = WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err(WinError::from_last_error("WinHttpOpen"));
+        }
+        let session = SessionHandle(session);
+
+        let mut options = WINHTTP_AUTOPROXY_OPTIONS {
+            dwFlags: WINHTTP_AUTOPROXY_CONFIG_URL,
+            dwAutoDetectFlags: 0,
+            lpszAutoConfigUrl: pac_wide.as_ptr(),
+            lpvReserved: std::ptr::null_mut(),
+            dwReserved: 0,
+            fAutoLogonIfChallenged: 0,
+        };
+        let mut info = WINHTTP_PROXY_INFO {
+            dwAccessType: 0,
+            lpszProxy: std::ptr::null_mut(),
+            lpszProxyBypass: std::ptr::null_mut(),
+        };
+        let ok = WinHttpGetProxyForUrl(
+            session.0,
+            url_wide.as_ptr(),
+            &mut options,
+            &mut info,
+        );
+        if ok == 0 {
+            let code = GetLastError();
+            if !info.lpszProxy.is_null() {
+                GlobalFree(info.lpszProxy as *mut c_void);
+            }
+            if !info.lpszProxyBypass.is_null() {
+                GlobalFree(info.lpszProxyBypass as *mut c_void);
+            }
+            return Err(WinError::from_code("WinHttpGetProxyForUrl", code));
+        }
+
+        let proxy = read_wide(info.lpszProxy);
+        let bypass = read_wide(info.lpszProxyBypass);
+        if !info.lpszProxy.is_null() {
+            GlobalFree(info.lpszProxy as *mut c_void);
+        }
+        if !info.lpszProxyBypass.is_null() {
+            GlobalFree(info.lpszProxyBypass as *mut c_void);
+        }
+        let _ = bypass;
+        Ok(proxy.filter(|value| !value.trim().is_empty()))
+    }
+}
+
 fn normalize_proxy_url(addr: &str, default_scheme: &str) -> String {
     if addr.contains("://") {
         addr.to_string()
@@ -372,6 +552,89 @@ mod tests {
         assert_eq!(settings.proxy_for_url("http://[::2]:1234/"), None);
         assert_eq!(settings.proxy_for_url("http://example.com/"), proxy);
         assert_eq!(settings.proxy_for_url("http://host:1234/"), None);
+    }
+
+    #[test]
+    fn winhttp_result_parser_accepts_plain_and_pac_styles() {
+        assert_eq!(
+            proxy_from_winhttp_result("127.0.0.1:7890", "http://example.com/"),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+        assert_eq!(
+            proxy_from_winhttp_result("PROXY 127.0.0.1:7890; DIRECT", "https://example.com/"),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+        assert_eq!(
+            proxy_from_winhttp_result("SOCKS5 127.0.0.1:1080", "http://example.com/"),
+            Some("socks5://127.0.0.1:1080".to_string())
+        );
+        assert_eq!(
+            proxy_from_winhttp_result(
+                "http=127.0.0.1:8080;https=127.0.0.1:8443",
+                "https://example.com/"
+            ),
+            Some("http://127.0.0.1:8443".to_string())
+        );
+        assert_eq!(
+            proxy_from_winhttp_result("DIRECT", "http://example.com/"),
+            None
+        );
+        assert_eq!(proxy_from_winhttp_result("", "http://example.com/"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn winhttp_evaluates_local_pac_script() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            let body = "function FindProxyForURL(url, host) {\n\
+                if (host === \"direct.test\") return \"DIRECT\";\n\
+                if (host === \"socks.test\") return \"SOCKS5 127.0.0.1:1080\";\n\
+                return \"PROXY 127.0.0.1:7890\";\n\
+            }\n";
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 2048];
+                        let _ = stream.read(&mut buf);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let pac_url = format!("http://127.0.0.1:{}/proxy.pac", addr.port());
+        let direct = resolve_pac_proxy_for_url("http://direct.test/file", &pac_url);
+        let socks = resolve_pac_proxy_for_url("http://socks.test/file", &pac_url);
+        let proxied = resolve_pac_proxy_for_url("http://example.test/file", &pac_url);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+
+        assert_eq!(direct.unwrap(), None);
+        // WinHTTP's PAC evaluator supports DIRECT and PROXY results; SOCKS PAC
+        // results are surfaced as direct by Windows.
+        assert_eq!(socks.unwrap(), None);
+        assert_eq!(proxied.unwrap(), Some("http://127.0.0.1:7890".to_string()));
     }
 
     #[cfg(windows)]

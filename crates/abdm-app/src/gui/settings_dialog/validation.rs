@@ -74,6 +74,21 @@ pub(super) fn is_valid_proxy_host(host: &str) -> bool {
     !host.contains(['[', ']', ':'])
 }
 
+pub(super) fn is_valid_pac_url(raw: &str) -> bool {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.starts_with(':') && !authority.contains('@')
+}
+
 impl SettingsDraft {
     pub(super) fn validate(&self, s: &Strings) -> DraftValidation {
         let folder_error = (!is_usable_folder_path(&self.settings.default_download_folder))
@@ -96,6 +111,10 @@ impl SettingsDraft {
             if auth_enabled && cfg.username.as_deref().unwrap_or("").trim().is_empty() {
                 proxy_errors.push(s.settings.proxy_username_required);
             }
+        } else if self.proxy.proxy_mode == ProxyMode::Pac
+            && !is_valid_pac_url(&self.proxy.pac.uri)
+        {
+            proxy_errors.push(s.settings.proxy_pac_invalid);
         }
 
         let speed_error = (self.settings.use_speed_limit != SpeedLimitMode::Disabled
@@ -139,6 +158,7 @@ impl SettingsDraft {
         let rules = ProxyRules::from_whitespace_separated(&self.proxy_exclude_text);
         self.proxy_exclude_text = rules.to_whitespace_separated();
         self.proxy.proxy_with_rules.rules = rules;
+        self.proxy.pac.uri = self.proxy.pac.uri.trim().to_string();
         self.settings.speed_limit = self.speed_limit_kbps.saturating_mul(1024);
     }
 }
@@ -251,6 +271,27 @@ mod tests {
             vec!["localhost", "*.internal", "192.168.*"]
         );
         assert_eq!(draft.proxy_exclude_text, "localhost *.internal 192.168.*");
+
+        // PAC mode accepts only http/https URLs and trims the value on normalize.
+        draft.proxy.proxy_mode = ProxyMode::Pac;
+        for invalid in [
+            "",
+            "not-a-url",
+            "ftp://example.com/proxy.pac",
+            "http://exa mple.com/proxy.pac",
+            "http:///proxy.pac",
+            "http://",
+        ] {
+            draft.proxy.pac.uri = invalid.to_string();
+            assert!(
+                !draft.validate(s).proxy_errors.is_empty(),
+                "{invalid} should be rejected"
+            );
+        }
+        draft.proxy.pac.uri = "  http://localhost/proxy.pac  ".to_string();
+        assert!(draft.validate(s).proxy_errors.is_empty());
+        draft.normalize();
+        assert_eq!(draft.proxy.pac.uri, "http://localhost/proxy.pac");
 
         // Invalid folder is surfaced.
         draft.settings.default_download_folder = "relative/no/ancestor".to_string();
