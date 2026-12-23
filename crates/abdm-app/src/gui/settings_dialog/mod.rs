@@ -77,6 +77,7 @@ pub(super) struct SettingsDraft {
     pub proxy: ProxyData,
     pub proxy_port_str: String,
     pub proxy_exclude_text: String,
+    pub system_auto_config_url: Option<String>,
     pub speed_limit_kbps: u64,
     pub custom_extension_id: String,
     pub manifest_statuses: Vec<ManifestStatus>,
@@ -106,6 +107,9 @@ impl AbdmApp {
         let manifest_statuses = query_all_manifest_statuses().unwrap_or_default();
         let deeplink_registered =
             abdm_win::deeplink::is_registered(DEEPLINK_SCHEME).unwrap_or(false);
+        let system_auto_config_url = abdm_win::proxy::read_system_proxy()
+            .ok()
+            .and_then(|s| s.auto_config_url);
         // Sub-KB persisted limits round up to 1 KB/s in the UI so opening the dialog
         // never blocks saving on a value the original app accepted.
         let speed_limit_kbps = if self.settings.speed_limit == 0 {
@@ -123,6 +127,7 @@ impl AbdmApp {
                 .proxy_with_rules
                 .rules
                 .to_whitespace_separated(),
+            system_auto_config_url,
             speed_limit_kbps,
             custom_extension_id: String::new(),
             manifest_statuses,
@@ -377,6 +382,7 @@ mod tests {
             proxy: proxy.clone(),
             proxy_port_str: proxy.proxy_with_rules.proxy.port.to_string(),
             proxy_exclude_text: proxy.proxy_with_rules.rules.to_whitespace_separated(),
+            system_auto_config_url: None,
             speed_limit_kbps,
             custom_extension_id: String::new(),
             manifest_statuses: Vec::new(),

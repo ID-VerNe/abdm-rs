@@ -223,6 +223,7 @@ pub static EN: Strings = Strings {
         proxy_username_required: "Enter a proxy username, or turn off proxy authentication.",
         proxy_exclude: "Bypass list",
         proxy_exclude_hint: "Hosts that connect directly. Separate entries with spaces; * matches any text (e.g. localhost 192.168.*).",
+        proxy_system_pac_hint: "Windows has a PAC script (AutoConfigURL) configured, but this build does not evaluate it yet and falls back to the manual system proxy setting.",
         user_agent: "User-Agent",
         user_agent_placeholder: "Leave blank for default browser UA",
         ignore_ssl: "Ignore SSL certificate errors",

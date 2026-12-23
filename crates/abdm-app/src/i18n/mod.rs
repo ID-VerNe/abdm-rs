@@ -252,6 +252,10 @@ mod tests {
         );
         assert_non_empty("settings.proxy_exclude", s.settings.proxy_exclude);
         assert_non_empty("settings.proxy_exclude_hint", s.settings.proxy_exclude_hint);
+        assert_non_empty(
+            "settings.proxy_system_pac_hint",
+            s.settings.proxy_system_pac_hint,
+        );
         assert_non_empty("settings.user_agent", s.settings.user_agent);
         assert_non_empty("settings.user_agent_placeholder", s.settings.user_agent_placeholder);
         assert_non_empty("settings.ignore_ssl", s.settings.ignore_ssl);

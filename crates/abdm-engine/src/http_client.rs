@@ -556,6 +556,11 @@ fn resolve_proxy_for_url(
         }
         ProxyStrategy::UseSystem => {
             let sys = abdm_win::proxy::read_system_proxy().ok()?;
+            if sys.auto_config_url.is_some() {
+                tracing::warn!(
+                    "Windows AutoConfigURL (PAC) is configured but PAC evaluation is not available yet; using manual system proxy settings"
+                );
+            }
             let proxy_str = sys.proxy_for_url(target_url)?;
             let normalized = normalize_proxy_url(proxy_str)?;
             Some((

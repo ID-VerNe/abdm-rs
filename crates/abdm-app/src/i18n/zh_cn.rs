@@ -223,6 +223,7 @@ pub static ZH_CN: Strings = Strings {
         proxy_username_required: "请填写代理用户名，或关闭代理认证。",
         proxy_exclude: "不走代理的地址",
         proxy_exclude_hint: "这些地址将直接连接。多个条目用空格分隔，支持 * 通配（例如 localhost 192.168.*）。",
+        proxy_system_pac_hint: "检测到 Windows 已配置 PAC 脚本（AutoConfigURL）。当前版本暂不执行该脚本，将退回到手动系统代理设置。",
         user_agent: "User-Agent",
         user_agent_placeholder: "留空使用默认浏览器标识",
         ignore_ssl: "忽略 SSL 证书错误",

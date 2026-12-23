@@ -111,7 +111,10 @@ impl SystemProxySettings {
             return None;
         }
         let (scheme, host, port) = parse_scheme_host_port(url)?;
-        if self.should_bypass_host_and_port(&host, port) {
+        let effective_port = port
+            .map(ToOwned::to_owned)
+            .or_else(|| default_port_for_scheme(&scheme).map(ToOwned::to_owned));
+        if self.should_bypass_host_and_port(&host, effective_port.as_deref()) {
             return None;
         }
         match scheme.as_str() {
@@ -134,27 +137,70 @@ impl SystemProxySettings {
 
     fn should_bypass_host_and_port(&self, host: &str, port: Option<&str>) -> bool {
         let host_lower = host.to_ascii_lowercase();
-        let host_with_port = port.map(|p| format!("{host_lower}:{p}"));
 
         for pattern in &self.bypass_patterns {
-            let pat = pattern.to_ascii_lowercase();
+            let pat = pattern.trim().to_ascii_lowercase();
+            if pat.is_empty() {
+                continue;
+            }
             if pat == "<local>" {
                 if is_local_host(&host_lower) {
                     return true;
                 }
                 continue;
             }
-            if pat.contains(':') && !pat.starts_with('[') {
-                if let Some(ref hp) = host_with_port {
-                    if wildcard_match(&pat, hp) {
-                        return true;
-                    }
+
+            let (pat_host, pat_port) = split_pattern_host_port(&pat);
+            if let Some(expected_port) = pat_port {
+                let Some(actual_port) = port else {
+                    continue;
+                };
+                if !wildcard_match(&expected_port, actual_port) {
+                    continue;
                 }
-            } else if wildcard_match(&pat, &host_lower) {
+            }
+
+            let host_matches = if let Some(domain) = pat_host.strip_prefix('.') {
+                !domain.is_empty() && (host_lower == domain || host_lower.ends_with(&pat_host))
+            } else {
+                wildcard_match(&pat_host, &host_lower)
+            };
+            if host_matches {
                 return true;
             }
         }
         false
+    }
+}
+
+/// Split a bypass pattern into host and optional port while keeping IPv6
+/// literals (`[::1]:8080`) and bare IPv6 hosts (`::1`) intact.
+fn split_pattern_host_port(pattern: &str) -> (String, Option<String>) {
+    if let Some(rest) = pattern.strip_prefix('[') {
+        if let Some((v6, after)) = rest.split_once(']') {
+            let port = after
+                .strip_prefix(':')
+                .filter(|p| !p.is_empty())
+                .map(ToOwned::to_owned);
+            return (v6.to_string(), port);
+        }
+    }
+    if pattern.matches(':').count() == 1 {
+        if let Some((host, port)) = pattern.split_once(':') {
+            if !port.is_empty() {
+                return (host.to_string(), Some(port.to_string()));
+            }
+        }
+    }
+    (pattern.to_string(), None)
+}
+
+fn default_port_for_scheme(scheme: &str) -> Option<&'static str> {
+    match scheme {
+        "http" | "ws" => Some("80"),
+        "https" | "wss" => Some("443"),
+        "ftp" => Some("21"),
+        _ => None,
     }
 }
 
@@ -283,6 +329,49 @@ mod tests {
 
         per_proto.enabled = false;
         assert_eq!(per_proto.proxy_for_url("https://example.com"), None);
+    }
+
+    #[test]
+    fn proxy_override_handles_leading_dots_default_ports_and_ipv6() {
+        let settings = SystemProxySettings {
+            enabled: true,
+            proxy_server: Some("127.0.0.1:7890".to_string()),
+            proxy_override: Some(
+                ".corp.example;exact.host:443;plain.host:80;[::1]:8080;[2001:db8::1];::2;host:*"
+                    .to_string(),
+            ),
+            http: Some("http://127.0.0.1:7890".to_string()),
+            https: Some("http://127.0.0.1:7890".to_string()),
+            bypass_patterns: parse_proxy_override(
+                ".corp.example;exact.host:443;plain.host:80;[::1]:8080;[2001:db8::1];::2;host:*",
+            ),
+            ..Default::default()
+        };
+        let proxy = Some("http://127.0.0.1:7890");
+
+        // Leading dot matches the apex and subdomains, not lookalike suffixes.
+        assert_eq!(settings.proxy_for_url("https://corp.example/a"), None);
+        assert_eq!(settings.proxy_for_url("https://api.corp.example/a"), None);
+        assert_eq!(
+            settings.proxy_for_url("https://evilcorp.example/a"),
+            proxy
+        );
+
+        // Port-specific rules match implicit default ports too.
+        assert_eq!(settings.proxy_for_url("https://exact.host/"), None);
+        assert_eq!(settings.proxy_for_url("https://exact.host:443/"), None);
+        assert_eq!(settings.proxy_for_url("https://exact.host:444/"), proxy);
+        assert_eq!(settings.proxy_for_url("http://plain.host/"), None);
+        assert_eq!(settings.proxy_for_url("https://plain.host/"), proxy);
+
+        // IPv6 literals and wildcard ports follow the same rules.
+        assert_eq!(settings.proxy_for_url("http://[::1]:8080/"), None);
+        assert_eq!(settings.proxy_for_url("http://[::1]:9090/"), proxy);
+        assert_eq!(settings.proxy_for_url("http://[2001:db8::1]/"), None);
+        assert_eq!(settings.proxy_for_url("http://[2001:db8::2]/"), proxy);
+        assert_eq!(settings.proxy_for_url("http://[::2]:1234/"), None);
+        assert_eq!(settings.proxy_for_url("http://example.com/"), proxy);
+        assert_eq!(settings.proxy_for_url("http://host:1234/"), None);
     }
 
     #[cfg(windows)]

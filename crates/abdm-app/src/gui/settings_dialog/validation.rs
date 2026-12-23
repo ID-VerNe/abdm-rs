@@ -183,6 +183,7 @@ mod tests {
             proxy: abdm_core::ProxyData::default(),
             proxy_port_str: "8080".to_string(),
             proxy_exclude_text: String::new(),
+            system_auto_config_url: None,
             speed_limit_kbps: 0,
             custom_extension_id: String::new(),
             manifest_statuses: Vec::new(),

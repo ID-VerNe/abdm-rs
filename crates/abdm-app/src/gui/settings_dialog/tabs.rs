@@ -330,6 +330,10 @@ pub(super) fn render_network_tab(
         ui.add_space(4.0);
         hint_label(ui, s.settings.proxy_exclude_hint, p);
     }
+    if draft.proxy.proxy_mode == ProxyMode::UseSystem && draft.system_auto_config_url.is_some() {
+        ui.add_space(4.0);
+        hint_label(ui, s.settings.proxy_system_pac_hint, p);
+    }
     // Validation errors sit right under the proxy fields they refer to.
     for err in net_errors.iter().copied() {
         ui.add_space(4.0);

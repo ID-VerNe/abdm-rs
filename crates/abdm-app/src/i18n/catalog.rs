@@ -261,6 +261,7 @@ pub struct SettingsStrings {
     pub proxy_username_required: &'static str,
     pub proxy_exclude: &'static str,
     pub proxy_exclude_hint: &'static str,
+    pub proxy_system_pac_hint: &'static str,
     pub user_agent: &'static str,
     pub user_agent_placeholder: &'static str,
     pub ignore_ssl: &'static str,
