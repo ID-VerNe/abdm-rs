@@ -132,6 +132,13 @@ impl Strings {
         }
     }
 
+    pub fn fmt_update_available_with_size(&self, version: &str, size: &str) -> String {
+        match self.locale {
+            Locale::En => format!("New version v{version} is available ({size})."),
+            Locale::ZhCn => format!("发现新版本 v{version}（{size}）"),
+        }
+    }
+
     pub fn fmt_update_downloading(&self, percent: u8) -> String {
         match self.locale {
             Locale::En => format!("Downloading update… {percent}%"),
@@ -148,8 +155,8 @@ impl Strings {
 
     pub fn fmt_update_failed(&self, reason: &str) -> String {
         match self.locale {
-            Locale::En => format!("Update check failed: {reason}"),
-            Locale::ZhCn => format!("检查更新失败：{reason}"),
+            Locale::En => format!("Update failed: {reason}"),
+            Locale::ZhCn => format!("更新失败：{reason}"),
         }
     }
 

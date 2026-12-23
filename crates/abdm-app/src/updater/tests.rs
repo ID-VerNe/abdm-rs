@@ -1,18 +1,21 @@
+use std::path::Path;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
+use reqwest::Client;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::download::{download_installer, sha256_file, DownloadTuning};
-use super::types::{is_newer_version, parse_version, Version};
 use super::feed::{
-    decode_public_key, evaluate_latest_release, evaluate_update_manifest, parse_sha256sums,
-    sanitize_asset_name, verify_signed_sums, EMBEDDED_PUBLIC_KEY_B64,
+    decode_public_key, evaluate_latest_release, evaluate_update_manifest, fetch_latest_update_with,
+    parse_sha256sums, sanitize_asset_name, verify_signed_sums, UpdateEndpoints,
+    EMBEDDED_PUBLIC_KEY_B64,
 };
+use super::types::{is_newer_version, parse_version, UpdateInfo, Version};
 use super::*;
 
 fn test_key() -> SigningKey {

@@ -86,3 +86,16 @@ impl UpdateState {
         matches!(self, Self::Checking | Self::Downloading { .. })
     }
 }
+
+/// What caused an update check; controls throttling and whether downloads are forced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckTrigger {
+    /// User clicked "Check for updates" or "Retry".
+    Manual,
+    /// Delayed automatic check shortly after app launch.
+    Startup,
+    /// Periodic 6-hour background check.
+    Scheduled,
+    /// Single automatic retry 30 minutes after a failed download.
+    Retry,
+}

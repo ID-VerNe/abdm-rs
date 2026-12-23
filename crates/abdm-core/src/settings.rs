@@ -84,6 +84,8 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     /// Automatically download a newer release installer once detected.
     pub auto_download_updates: bool,
+    /// Automatically restart and install a staged update when no downloads are active.
+    pub auto_restart_after_update: bool,
 }
 
 impl Default for AppSettings {
@@ -134,6 +136,7 @@ impl Default for AppSettings {
             request_timeout_secs: 30,
             check_updates_on_startup: true,
             auto_download_updates: true,
+            auto_restart_after_update: false,
         }
     }
 }
@@ -209,6 +212,7 @@ impl AppSettings {
             request_timeout_secs: field!(request_timeout_secs),
             check_updates_on_startup: field!(check_updates_on_startup),
             auto_download_updates: field!(auto_download_updates),
+            auto_restart_after_update: field!(auto_restart_after_update),
         }
         .sanitized()
     }

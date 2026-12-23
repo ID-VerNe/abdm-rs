@@ -151,7 +151,7 @@ impl AbdmApp {
         let mut cancel_clicked = false;
         let mut save_clicked = false;
         let mut apply_clicked = false;
-        let update_state = self.update_state.lock().clone();
+        let update_state = self.updater.current_state();
         let update_status = self.update_status_text(&update_state);
         let update_busy = update_state.is_busy();
 
@@ -321,6 +321,11 @@ impl AbdmApp {
 
         self.settings = draft.settings.clone();
         self.proxy_data = draft.proxy.clone();
+        self.updater.update_proxy(self.proxy_data.to_strategy());
+        if !old_settings.check_updates_on_startup && self.settings.check_updates_on_startup {
+            self.update_startup_due_at =
+                Some(std::time::Instant::now() + crate::updater::STARTUP_CHECK_DELAY);
+        }
         *self.default_folder_shared.write() = self.settings.default_download_folder.clone();
 
         let new_theme_pref = ThemePreference::from_id(&self.settings.theme);

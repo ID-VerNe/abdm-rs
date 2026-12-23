@@ -144,8 +144,9 @@ pub struct AbdmApp {
     open_progress_windows: HashSet<DownloadId>,
     pending_progress_opens: HashMap<DownloadId, std::time::Instant>,
     progress_window_meta: ProgressWindowMeta,
-    update_state: updater::SharedUpdateState,
-    update_dismissed_version: Option<String>,
+    updater: Arc<updater::UpdateService>,
+    update_startup_due_at: Option<std::time::Instant>,
+    auto_restart_launched: bool,
     add_dialog: Option<AddDialogState>,
     add_dialog_window: AddDialogWindowMeta,
     focus_add_dialog_frames: u8,
@@ -224,6 +225,7 @@ impl AbdmApp {
             tracing::warn!("Failed to load proxy settings, using defaults: {e}");
             ProxyData::default()
         });
+        let update_proxy = proxy_data.to_strategy();
 
         let categories_vec = rt.block_on(async {
             if category_storage.is_categories_set().await {
@@ -318,8 +320,9 @@ impl AbdmApp {
             open_progress_windows: HashSet::new(),
             pending_progress_opens: HashMap::new(),
             progress_window_meta: ProgressWindowMeta::default(),
-            update_state: Arc::new(Mutex::new(updater::UpdateState::Idle)),
-            update_dismissed_version: None,
+            updater: Arc::new(updater::UpdateService::new(update_proxy)),
+            update_startup_due_at: None,
+            auto_restart_launched: false,
             add_dialog: None,
             add_dialog_window: AddDialogWindowMeta::default(),
             focus_add_dialog_frames: 0,
@@ -344,8 +347,11 @@ impl AbdmApp {
         if app.settings.api_enabled {
             let _ = app.start_bridge_server();
         }
+        app.updater
+            .cleanup_old_installers(updater::current_version(), None);
         if app.settings.check_updates_on_startup {
-            app.spawn_update_check(&cc.egui_ctx);
+            app.update_startup_due_at =
+                Some(std::time::Instant::now() + updater::STARTUP_CHECK_DELAY);
         }
         if let Some(url) = opts.initial_add_url {
             app.open_add_dialog_with_prefills(vec![AddDownloadPrefill::from_url(url)]);
@@ -524,6 +530,7 @@ impl eframe::App for AbdmApp {
         self.handle_incoming_events(ctx);
         self.tick_queues();
         self.update_keep_awake();
+        self.tick_update_scheduler(ctx);
 
         let rows = self.build_rows();
         let selected_row = self
@@ -544,6 +551,7 @@ impl eframe::App for AbdmApp {
         self.render_queue_dialog(ctx);
         self.render_category_dialog(ctx);
         self.render_delete_confirm(ctx);
+        self.maybe_auto_restart_update(ctx);
 
         let add_needs_fast_repaint = self
             .add_dialog

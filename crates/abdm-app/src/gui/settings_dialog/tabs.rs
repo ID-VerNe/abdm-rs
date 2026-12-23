@@ -167,6 +167,12 @@ pub(super) fn render_general_tab(
         s.update.auto_download,
     );
     hint_label(ui, s.update.auto_download_hint, p);
+    ui.add_space(4.0);
+    ui.checkbox(
+        &mut draft.settings.auto_restart_after_update,
+        s.update.auto_restart,
+    );
+    hint_label(ui, s.update.auto_restart_hint, p);
 }
 
 pub(super) fn render_download_tab(

@@ -323,9 +323,12 @@ mod tests {
         assert_non_empty("update.startup_check_hint", s.update.startup_check_hint);
         assert_non_empty("update.auto_download", s.update.auto_download);
         assert_non_empty("update.auto_download_hint", s.update.auto_download_hint);
+        assert_non_empty("update.auto_restart", s.update.auto_restart);
+        assert_non_empty("update.auto_restart_hint", s.update.auto_restart_hint);
         assert_non_empty("update.download", s.update.download);
         assert_non_empty("update.install_restart", s.update.install_restart);
         assert_non_empty("update.open_release", s.update.open_release);
+        assert_non_empty("update.retry", s.update.retry);
         assert_non_empty("update.later", s.update.later);
         assert_non_empty("toast.settings_saved", s.toast.settings_saved);
         assert_non_empty("toast.settings_applied", s.toast.settings_applied);
@@ -408,6 +411,7 @@ mod tests {
             assert!(s.fmt_ext_prefill_note(0, false).is_empty());
             assert!(s.fmt_current_version("0.1.0").contains("0.1.0"));
             assert!(s.fmt_update_available("0.2.0").contains("0.2.0"));
+            assert!(s.fmt_update_available_with_size("0.2.0", "12 MB").contains("12 MB"));
             assert!(s.fmt_update_downloading(45).contains("45%"));
             assert!(s.fmt_update_ready("0.2.0").contains("0.2.0"));
             assert!(s.fmt_update_failed("timeout").contains("timeout"));

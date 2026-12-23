@@ -361,9 +361,12 @@ pub struct UpdateStrings {
     pub startup_check_hint: &'static str,
     pub auto_download: &'static str,
     pub auto_download_hint: &'static str,
+    pub auto_restart: &'static str,
+    pub auto_restart_hint: &'static str,
     pub download: &'static str,
     pub install_restart: &'static str,
     pub open_release: &'static str,
+    pub retry: &'static str,
     pub later: &'static str,
 }
 
