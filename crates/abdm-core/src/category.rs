@@ -1,7 +1,7 @@
 use crate::download_item::DownloadId;
 use crate::utils::wildcard_match;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 fn default_true() -> bool {
     true
@@ -159,6 +159,98 @@ pub fn default_categories(default_download_folder: &Path) -> Vec<Category> {
             items: Vec::new(),
         },
     ]
+}
+
+/// Compiled into `strip_path_prefix` to match Windows path case rules while
+/// keeping Unix comparisons exact.
+fn path_components_equal(a: Component<'_>, b: Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        a.as_os_str()
+            .to_string_lossy()
+            .to_lowercase()
+            == b.as_os_str().to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
+    let mut path_components = path.components();
+    for root_component in root.components() {
+        let path_component = path_components.next()?;
+        if !path_components_equal(path_component, root_component) {
+            return None;
+        }
+    }
+    let mut relative = PathBuf::new();
+    for component in path_components {
+        relative.push(component.as_os_str());
+    }
+    Some(relative)
+}
+
+/// Rebases `path` onto `current_root` when it is inside `previous_root`.
+///
+/// The check is component-aware (so `...\ABDM-old` does not match `...\ABDM`)
+/// and case-insensitive on Windows. Returns `None` when the path is outside the
+/// previous root or would not change.
+pub fn rebase_path_from_prefix(
+    path: &str,
+    previous_root: &str,
+    current_root: &str,
+) -> Option<String> {
+    let previous_root = previous_root.trim();
+    let current_root = current_root.trim();
+    let path = path.trim();
+    if previous_root.is_empty() || current_root.is_empty() || path.is_empty() {
+        return None;
+    }
+    let relative = strip_path_prefix(Path::new(path), Path::new(previous_root))?;
+    let mut rebased = PathBuf::from(current_root);
+    if !relative.as_os_str().is_empty() {
+        rebased.push(relative);
+    }
+    let rebased = rebased.to_string_lossy().into_owned();
+    (rebased != path).then_some(rebased)
+}
+
+/// Moves every category whose folder is inside `previous_root` to the
+/// corresponding subfolder under `current_root`, returning the changed count.
+/// Category folders outside the previous root are left untouched.
+pub fn rebase_category_paths(
+    categories: &mut [Category],
+    previous_root: &str,
+    current_root: &str,
+) -> usize {
+    let mut changed = 0;
+    for category in categories {
+        if let Some(path) = rebase_path_from_prefix(&category.path, previous_root, current_root) {
+            category.path = path;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Same as [`rebase_category_paths`] but only touches the six built-in
+/// categories (ids 0..=5), used when repairing legacy paths on startup without
+/// overriding user-created categories.
+pub fn rebase_default_category_paths(
+    categories: &mut [Category],
+    previous_root: &str,
+    current_root: &str,
+) -> usize {
+    let mut changed = 0;
+    for category in categories.iter_mut().filter(|c| (0..=5).contains(&c.id)) {
+        if let Some(path) = rebase_path_from_prefix(&category.path, previous_root, current_root) {
+            category.path = path;
+            changed += 1;
+        }
+    }
+    changed
 }
 
 /// Picks the first matching category based on file name and optional source URL.

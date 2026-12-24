@@ -187,7 +187,7 @@ pub static ZH_CN: Strings = Strings {
         language_hint: "选择“跟随系统”将自动匹配 Windows 显示语言。",
         theme: "外观主题",
         theme_hint: "选择“跟随系统”将自动匹配 Windows 浅色/深色模式。",
-                default_folder_hint: "未命中任何分类规则时使用此目录。",
+                default_folder_hint: "作为所有分类文件夹的根前缀：修改后会同步迁移原有分类路径；未命中分类时直接保存到此目录。",
         default_folder_invalid: "请选择已存在的文件夹，或其上级目录已存在且为文件夹的路径。",
         show_progress_dialog: "开始下载时打开进度窗口",
         show_progress_dialog_hint: "手动开始任务时弹出分片进度窗口。",

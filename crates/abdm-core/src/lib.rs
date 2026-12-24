@@ -8,7 +8,10 @@ pub mod settings;
 pub mod storage;
 pub mod utils;
 
-pub use category::{auto_categorize, default_categories, Category};
+pub use category::{
+    auto_categorize, default_categories, rebase_category_paths, rebase_default_category_paths,
+    rebase_path_from_prefix, Category,
+};
 pub use download_item::{
     validate_http_url, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,
     DownloadJobExtraConfig, DownloadJobStatus, DownloadSettings, DownloadStatus,

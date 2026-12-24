@@ -393,7 +393,9 @@ mod tests {
     use abdm_bridge::models::{
         AddDownloadOptionsFromIntegration, HttpDownloadCredentialsFromIntegration,
     };
-    use abdm_core::{default_categories, DownloadSettings, StoragePaths};
+    use abdm_core::{
+        default_categories, rebase_category_paths, DownloadSettings, StoragePaths,
+    };
     use abdm_engine::{DownloadManagerConfig, HttpClientConfig};
     use std::collections::BTreeMap;
     use std::time::Duration;
@@ -569,5 +571,60 @@ mod tests {
         let persisted = cat_storage.get_categories().await.unwrap();
         let compressed = persisted.iter().find(|c| c.id == 0).unwrap();
         assert!(compressed.items.contains(&id));
+    }
+
+    #[tokio::test]
+    async fn backend_resolves_rebased_category_and_fallback_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let old_root = base.join("Downloads").join("ABDM");
+        let new_root = base.join("Downloads");
+        let old_root = old_root.to_string_lossy().into_owned();
+        let new_root = new_root.to_string_lossy().into_owned();
+
+        let mut categories = default_categories(std::path::Path::new(&old_root));
+        assert_eq!(
+            rebase_category_paths(&mut categories, &old_root, &new_root),
+            6
+        );
+        let cats = Arc::new(RwLock::new(categories));
+        let default_folder = Arc::new(RwLock::new(new_root.clone()));
+        let data_dir = base.join("data");
+        let manager = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: StoragePaths::new(&data_dir),
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(20),
+        })
+        .unwrap();
+        manager.boot().await.unwrap();
+        let backend = AppIntegrationBackend::new(
+            manager,
+            cats,
+            default_folder,
+            UiEventQueue::new(),
+            Arc::new(AtomicU16::new(15151)),
+        );
+
+        let (name, folder, category_id) = backend.resolve_name_and_folder(
+            "https://example.com/setup.exe",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(name, "setup.exe");
+        assert_eq!(category_id, Some(1));
+        assert_eq!(
+            folder,
+            std::path::Path::new(&new_root)
+                .join("Programs")
+                .to_string_lossy()
+                .into_owned()
+        );
+
+        let (_, fallback, category_id) =
+            backend.resolve_name_and_folder("https://example.com/blob.unknown", None, None, None);
+        assert_eq!(category_id, None);
+        assert_eq!(fallback, new_root);
     }
 }

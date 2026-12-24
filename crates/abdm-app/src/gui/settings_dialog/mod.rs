@@ -6,7 +6,9 @@ mod validation;
 use std::sync::atomic::Ordering;
 
 use abdm_bridge::native_messaging::manifest::ManifestStatus;
-use abdm_core::{AppSettings, AppSettingsStorage, ProxyData, ProxyRules, ProxyStorage};
+use abdm_core::{
+    rebase_category_paths, AppSettings, AppSettingsStorage, ProxyData, ProxyRules, ProxyStorage,
+};
 use egui::Vec2;
 use transaction::{ApplyBackend, ApplyFailure, ApplyStage};
 
@@ -408,6 +410,24 @@ impl AbdmApp {
                 Some(std::time::Instant::now() + crate::updater::STARTUP_CHECK_DELAY);
         }
         *self.default_folder_shared.write() = self.settings.default_download_folder.clone();
+        if old_settings.default_download_folder != self.settings.default_download_folder {
+            let rebased = {
+                let mut cats = self.categories.write();
+                rebase_category_paths(
+                    &mut cats,
+                    &old_settings.default_download_folder,
+                    &self.settings.default_download_folder,
+                )
+            };
+            if rebased > 0 {
+                tracing::info!(
+                    categories = rebased,
+                    folder = %self.settings.default_download_folder,
+                    "Rebased category folders onto new default save location"
+                );
+                self.persist_categories();
+            }
+        }
 
         let new_theme_pref = ThemePreference::from_id(&self.settings.theme);
         self.apply_theme_pref(ctx, new_theme_pref, false);

@@ -23,9 +23,10 @@ use std::time::Duration;
 
 use abdm_bridge::http_server::{IntegrationServer, IntegrationServerHandle, IntegrationSettings};
 use abdm_core::{
-    default_categories, AppSettings, AppSettingsStorage, Category, CategoryStorage, DownloadId,
-    FileAppSettingsStorage, FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage,
-    StoragePaths, TransactionalFileSaver,
+    default_categories, default_download_dir, rebase_default_category_paths, AppSettings,
+    AppSettingsStorage, Category, CategoryStorage, DownloadId, FileAppSettingsStorage,
+    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, StoragePaths,
+    TransactionalFileSaver,
 };
 use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, MonitorSnapshot};
 use abdm_win::appearance::{is_system_dark_mode, system_locale};
@@ -237,7 +238,7 @@ impl AbdmApp {
             tracing::warn!("Failed to load proxy settings, using install defaults: {e}");
             ProxyData::install_default()
         });
-        let categories_vec = rt.block_on(async {
+        let mut categories_vec = rt.block_on(async {
             if category_storage.is_categories_set().await {
                 match category_storage.get_categories().await {
                     Ok(categories) => categories,
@@ -254,6 +255,24 @@ impl AbdmApp {
                 defaults
             }
         });
+        // Older builds changed `default_download_folder` without rebasing
+        // category folders, leaving default categories under the old ABDM root.
+        let legacy_default_root = default_download_dir().join("ABDM");
+        let rebased = rebase_default_category_paths(
+            &mut categories_vec,
+            &legacy_default_root.to_string_lossy(),
+            &settings.default_download_folder,
+        );
+        if rebased > 0 {
+            tracing::info!(
+                categories = rebased,
+                folder = %settings.default_download_folder,
+                "Rebased legacy category folders onto configured save location"
+            );
+            if let Err(e) = rt.block_on(category_storage.set_categories(&categories_vec)) {
+                tracing::warn!("Failed to persist rebased category folders: {e}");
+            }
+        }
 
         let mut item_cats_map = HashMap::new();
         for cat in &categories_vec {

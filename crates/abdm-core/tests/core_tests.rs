@@ -514,6 +514,93 @@ fn default_categories_and_auto_categorize() {
     assert!(auto_categorize(&custom, "app.zip", Some("https://other.example/app.zip")).is_none());
 }
 
+#[test]
+fn rebase_category_paths_moves_children_of_previous_default_folder() {
+    let base = std::env::temp_dir().join("abdm-rebase-fixture");
+    let previous = base.join("Downloads").join("ABDM");
+    let current = base.join("Downloads");
+    let previous = previous.to_string_lossy().into_owned();
+    let current = current.to_string_lossy().into_owned();
+
+    let mut cats = default_categories(Path::new(&previous));
+    let custom_path = base.join("Elsewhere").join("Custom").to_string_lossy().into_owned();
+    cats.push(Category {
+        id: 6,
+        name: "Custom".to_string(),
+        icon: "folder".to_string(),
+        path: custom_path.clone(),
+        use_path: true,
+        accepted_file_types: Vec::new(),
+        accepted_url_patterns: Vec::new(),
+        items: Vec::new(),
+    });
+
+    assert_eq!(rebase_category_paths(&mut cats, &previous, &current), 6);
+    for (idx, expected_name) in [
+        "Compressed", "Programs", "Videos", "Music", "Pictures", "Documents",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            cats[idx].path,
+            Path::new(&current)
+                .join(expected_name)
+                .to_string_lossy()
+                .into_owned()
+        );
+    }
+    assert_eq!(cats[6].path, custom_path);
+
+    let sibling = Path::new(&current)
+        .join("ABDM-old")
+        .join("Programs")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(rebase_path_from_prefix(&sibling, &previous, &current), None);
+    assert_eq!(
+        rebase_path_from_prefix(&previous, &previous, &current),
+        Some(current.clone())
+    );
+    assert_eq!(rebase_category_paths(&mut cats, &previous, &current), 0);
+
+    let mut startup_cats = default_categories(Path::new(&previous));
+    let custom_in_old_root = Path::new(&previous)
+        .join("CustomOld")
+        .to_string_lossy()
+        .into_owned();
+    startup_cats.push(Category {
+        id: 6,
+        name: "CustomOld".to_string(),
+        icon: "folder".to_string(),
+        path: custom_in_old_root.clone(),
+        use_path: true,
+        accepted_file_types: Vec::new(),
+        accepted_url_patterns: Vec::new(),
+        items: Vec::new(),
+    });
+    assert_eq!(
+        rebase_default_category_paths(&mut startup_cats, &previous, &current),
+        6
+    );
+    assert_eq!(startup_cats[6].path, custom_in_old_root);
+
+    #[cfg(windows)]
+    {
+        let lower_root = previous.to_lowercase();
+        let category_path = format!(r"{lower_root}\Programs");
+        assert_eq!(
+            rebase_path_from_prefix(&category_path, &previous, &current),
+            Some(
+                Path::new(&current)
+                    .join("Programs")
+                    .to_string_lossy()
+                    .into_owned()
+            )
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Filename extraction & Windows sanitization
 // ---------------------------------------------------------------------------
