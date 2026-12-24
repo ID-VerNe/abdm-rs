@@ -573,17 +573,56 @@ fn rebase_category_paths_moves_children_of_previous_default_folder() {
         id: 6,
         name: "CustomOld".to_string(),
         icon: "folder".to_string(),
-        path: custom_in_old_root.clone(),
+        path: custom_in_old_root,
         use_path: true,
         accepted_file_types: Vec::new(),
         accepted_url_patterns: Vec::new(),
         items: Vec::new(),
     });
+    assert_eq!(rebase_legacy_category_paths(&mut startup_cats, &current), 7);
     assert_eq!(
-        rebase_default_category_paths(&mut startup_cats, &previous, &current),
+        startup_cats[1].path,
+        Path::new(&current)
+            .join("Programs")
+            .to_string_lossy()
+            .into_owned()
+    );
+    assert_eq!(
+        startup_cats[6].path,
+        Path::new(&current)
+            .join("CustomOld")
+            .to_string_lossy()
+            .into_owned()
+    );
+
+    // Arbitrary legacy roots (not Downloads/ABDM) are inferred from the
+    // built-in folder-name suffixes.
+    let arbitrary_old = base.join("Portable").join("LegacySave");
+    let arbitrary_old = arbitrary_old.to_string_lossy().into_owned();
+    let mut arbitrary_cats = default_categories(Path::new(&arbitrary_old));
+    assert_eq!(
+        rebase_legacy_category_paths(&mut arbitrary_cats, &current),
         6
     );
-    assert_eq!(startup_cats[6].path, custom_in_old_root);
+    assert_eq!(
+        arbitrary_cats[1].path,
+        Path::new(&current)
+            .join("Programs")
+            .to_string_lossy()
+            .into_owned()
+    );
+
+    // A single customized built-in category outside the current root is left
+    // alone (needs at least two matching siblings to infer a legacy root).
+    let mut single_custom = default_categories(Path::new(&current));
+    let custom_tools = base
+        .join("Tools")
+        .join("Programs")
+        .to_string_lossy()
+        .into_owned();
+    single_custom[1].path = custom_tools.clone();
+    assert_eq!(rebase_legacy_category_paths(&mut single_custom, &current), 0);
+    assert_eq!(single_custom[1].path, custom_tools);
 
     #[cfg(windows)]
     {

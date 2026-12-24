@@ -23,10 +23,9 @@ use std::time::Duration;
 
 use abdm_bridge::http_server::{IntegrationServer, IntegrationServerHandle, IntegrationSettings};
 use abdm_core::{
-    default_categories, default_download_dir, rebase_default_category_paths, AppSettings,
-    AppSettingsStorage, Category, CategoryStorage, DownloadId, FileAppSettingsStorage,
-    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, StoragePaths,
-    TransactionalFileSaver,
+    default_categories, rebase_legacy_category_paths, AppSettings, AppSettingsStorage, Category,
+    CategoryStorage, DownloadId, FileAppSettingsStorage, FileCategoryStorage, FileProxyStorage,
+    ProxyData, ProxyStorage, StoragePaths, TransactionalFileSaver,
 };
 use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, MonitorSnapshot};
 use abdm_win::appearance::{is_system_dark_mode, system_locale};
@@ -256,11 +255,10 @@ impl AbdmApp {
             }
         });
         // Older builds changed `default_download_folder` without rebasing
-        // category folders, leaving default categories under the old ABDM root.
-        let legacy_default_root = default_download_dir().join("ABDM");
-        let rebased = rebase_default_category_paths(
+        // category folders; infer the old root from built-in category folder
+        // names rather than assuming a fixed Downloads/ABDM location.
+        let rebased = rebase_legacy_category_paths(
             &mut categories_vec,
-            &legacy_default_root.to_string_lossy(),
             &settings.default_download_folder,
         );
         if rebased > 0 {

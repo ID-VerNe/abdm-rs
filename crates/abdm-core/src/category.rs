@@ -235,20 +235,83 @@ pub fn rebase_category_paths(
     changed
 }
 
-/// Same as [`rebase_category_paths`] but only touches the six built-in
-/// categories (ids 0..=5), used when repairing legacy paths on startup without
-/// overriding user-created categories.
-pub fn rebase_default_category_paths(
-    categories: &mut [Category],
-    previous_root: &str,
-    current_root: &str,
-) -> usize {
-    let mut changed = 0;
-    for category in categories.iter_mut().filter(|c| (0..=5).contains(&c.id)) {
-        if let Some(path) = rebase_path_from_prefix(&category.path, previous_root, current_root) {
-            category.path = path;
-            changed += 1;
+/// Platform-appropriate case comparison for folder names.
+fn folder_names_equal(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_lowercase() == b.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+const DEFAULT_CATEGORY_FOLDER_NAMES: [&str; 6] = [
+    "Compressed", "Programs", "Videos", "Music", "Pictures", "Documents",
+];
+
+/// Repairs category folders left behind by older builds that changed the
+/// default save folder without moving category paths.
+///
+/// Instead of assuming a fixed `...\Downloads\ABDM` root, this infers any old
+/// root from the built-in categories that still sit directly under it as
+/// `<old_root>/<DefaultFolderName>` (e.g. a wildcard match on `*/Programs`).
+/// A root needs at least two such built-in categories to be considered, then
+/// every category under that root is rebased onto `current_root` while keeping
+/// its relative subpath. Paths already under `current_root` and isolated custom
+/// paths are left untouched.
+pub fn rebase_legacy_category_paths(categories: &mut [Category], current_root: &str) -> usize {
+    let current_root = current_root.trim();
+    if current_root.is_empty() {
+        return 0;
+    }
+    let current = Path::new(current_root);
+    let mut candidates: Vec<(PathBuf, usize)> = Vec::new();
+    for category in categories.iter() {
+        if !(0..=5).contains(&category.id) {
+            continue;
         }
+        let expected_name = DEFAULT_CATEGORY_FOLDER_NAMES[category.id as usize];
+        let path = Path::new(category.path.trim());
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !folder_names_equal(file_name, expected_name) {
+            continue;
+        }
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        if parent.as_os_str().is_empty()
+            || (strip_path_prefix(parent, current).is_some()
+                && strip_path_prefix(current, parent).is_some())
+        {
+            continue;
+        }
+        if let Some((_, count)) = candidates.iter_mut().find(|(root, _)| {
+            strip_path_prefix(parent, root).is_some()
+                && strip_path_prefix(root, parent).is_some()
+        }) {
+            *count += 1;
+        } else {
+            candidates.push((parent.to_path_buf(), 1));
+        }
+    }
+
+    let mut roots: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .map(|(root, _)| root)
+        .collect();
+    // Most specific roots first so nested candidates cannot swallow each other.
+    roots.sort_by_key(|root| std::cmp::Reverse(root.components().count()));
+    let mut changed = 0;
+    for root in roots {
+        changed += rebase_category_paths(categories, &root.to_string_lossy(), current_root);
     }
     changed
 }

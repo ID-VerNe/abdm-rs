@@ -9,7 +9,7 @@ pub mod storage;
 pub mod utils;
 
 pub use category::{
-    auto_categorize, default_categories, rebase_category_paths, rebase_default_category_paths,
+    auto_categorize, default_categories, rebase_category_paths, rebase_legacy_category_paths,
     rebase_path_from_prefix, Category,
 };
 pub use download_item::{
