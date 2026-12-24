@@ -781,8 +781,16 @@ fn parse_content_range_variants() {
         })
     );
     assert_eq!(parse_content_range("bytes 20-10/100"), None);
+    assert_eq!(parse_content_range("bytes 0-9/-5"), None);
     assert_eq!(parse_content_range("invalid"), None);
     assert_eq!(parse_content_range(""), None);
+    assert_eq!(
+        parse_content_range("bytes */*"),
+        Some(ContentRangeValue {
+            range: None,
+            full_size: None
+        })
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -874,4 +882,118 @@ async fn speed_limiter_async_throttles_throughput() {
         elapsed >= Duration::from_millis(140),
         "expected throttling >= 140ms, got {elapsed:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Storage fault tolerance
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn download_store_skips_corrupt_items_recovers_last_id_and_allocates_concurrently() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("downloads");
+    let store = FileDownloadListStorage::new(&dir, TransactionalFileSaver::new());
+    let item = |id: i64| {
+        DownloadItem::Http(HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new(format!("https://example.com/{id}.bin")),
+            id,
+            r"C:\Downloads",
+            format!("{id}.bin"),
+        ))
+    };
+
+    let ids_of = |items: Vec<DownloadItem>| -> Vec<i64> { items.iter().map(|i| i.id()).collect() };
+
+    store.add(&item(0)).await.unwrap();
+    store.add(&item(1)).await.unwrap();
+    assert_eq!(ids_of(store.get_all().await.unwrap()), vec![0, 1]);
+
+    // Corrupt item JSON is skipped without hiding healthy entries.
+    fs::write(dir.join("2.json"), b"{not valid json").unwrap();
+    fs::write(dir.join("notes.txt"), b"ignored").unwrap();
+    assert_eq!(ids_of(store.get_all().await.unwrap()), vec![0, 1]);
+
+    // Corrupt last_id.txt is recomputed from existing item files.
+    fs::write(dir.join("last_id.txt"), b"garbage").unwrap();
+    assert_eq!(store.get_last_id().await.unwrap(), 2);
+    assert_eq!(store.next_id().await.unwrap(), 3);
+
+    // add() also recovers when last_id.txt is corrupt and advances the counter.
+    fs::write(dir.join("last_id.txt"), b"garbage").unwrap();
+    store.add(&item(5)).await.unwrap();
+    assert_eq!(store.get_last_id().await.unwrap(), 5);
+
+    // Concurrent next_id calls are serialized and never repeat.
+    let store = Arc::new(store);
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let s = Arc::clone(&store);
+        handles.push(tokio::spawn(async move { s.next_id().await.unwrap() }));
+    }
+    let mut ids = Vec::new();
+    for h in handles {
+        ids.push(h.await.unwrap());
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, (6..=21).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn queue_store_skips_corrupt_files_and_delete_all_is_idempotent() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("queues");
+    let store = FileQueueStorage::new(&dir, TransactionalFileSaver::new());
+
+    // Deleting when the queues directory does not exist is a no-op.
+    store.delete_all_queues().await.unwrap();
+
+    let q1 = QueueModel::new(1, "Main");
+    let q2 = QueueModel::new(2, "Night");
+    store.set_all_queues(&[q1.clone(), q2.clone()]).await.unwrap();
+    assert_eq!(
+        store.get_all_queues().await.unwrap(),
+        vec![q1.clone(), q2.clone()]
+    );
+
+    fs::write(dir.join("3.json"), b"{broken").unwrap();
+    fs::write(dir.join("keep.txt"), b"keep").unwrap();
+    assert_eq!(store.get_all_queues().await.unwrap(), vec![q1, q2]);
+
+    // Full replacement removes old json files but leaves non-queue files alone.
+    let q9 = QueueModel::new(9, "Replaced");
+    store.set_all_queues(std::slice::from_ref(&q9)).await.unwrap();
+    assert_eq!(store.get_all_queues().await.unwrap(), vec![q9]);
+    assert!(dir.join("keep.txt").exists());
+
+    store.delete_all_queues().await.unwrap();
+    assert!(store.get_all_queue_ids().await.unwrap().is_empty());
+    store.delete_all_queues().await.unwrap();
+    assert!(dir.join("keep.txt").exists());
+}
+
+#[tokio::test]
+async fn part_store_clear_is_idempotent_and_get_parts_handles_missing_and_corrupt_files() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("parts");
+    let store = FilePartListStorage::new(&dir, TransactionalFileSaver::new());
+
+    // clear() on a missing directory succeeds; missing ids return None.
+    store.clear().await.unwrap();
+    assert!(store.get_parts(42).await.unwrap().is_none());
+
+    let ranged = Parts::Ranged {
+        list: vec![RangedPart::new(0, Some(9))],
+    };
+    store.set_parts(1, &ranged).await.unwrap();
+    fs::write(dir.join("2.json"), b"{broken").unwrap();
+
+    // Corrupt part files surface a JSON error instead of being silently dropped.
+    assert!(matches!(store.get_parts(2).await, Err(CoreError::Json(_))));
+
+    store.clear().await.unwrap();
+    assert!(store.get_parts(1).await.unwrap().is_none());
+    assert!(!dir.join("1.json").exists());
+    assert!(dir.exists());
+    // Idempotent second call.
+    store.clear().await.unwrap();
 }

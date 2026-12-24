@@ -1015,4 +1015,74 @@ mod tests {
         assert!(clipboard_url_from_text("ftp://example.com/a").is_none());
         assert!(clipboard_url_from_text("").is_none());
     }
+
+    #[test]
+    fn validate_reports_missing_or_invalid_fields() {
+        use crate::i18n::{get, Locale};
+        let s = get(Locale::En);
+        let dl_dir = r"C:\Downloads\ABDM";
+        let cats = default_categories(Path::new(dl_dir));
+        let mut state = AddDialogState::from_prefill(
+            AddDownloadPrefill::from_url(""),
+            dl_dir,
+            8,
+            &cats,
+            vec![],
+        );
+
+        assert_eq!(state.validate(s), vec![s.add_dialog.err_url_empty]);
+
+        state.url = "ftp://example.com/file.bin".into();
+        assert_eq!(state.validate(s), vec![s.add_dialog.err_url_invalid]);
+
+        state.url = "https://example.com/file.bin".into();
+        state.folder = "   ".into();
+        assert_eq!(state.validate(s), vec![s.add_dialog.err_folder_empty]);
+
+        state.folder = dl_dir.into();
+        state.headers_text = "Accept: */*\n: missing-key\nnot a header".into();
+        assert_eq!(state.validate(s), vec![s.add_dialog.err_header_invalid]);
+    }
+
+    #[test]
+    fn validate_accepts_valid_url_folder_and_headers() {
+        use crate::i18n::{get, Locale};
+        let s = get(Locale::En);
+        let dl_dir = r"C:\Downloads\ABDM";
+        let cats = default_categories(Path::new(dl_dir));
+        let mut state = AddDialogState::from_prefill(
+            AddDownloadPrefill::from_url(""),
+            dl_dir,
+            8,
+            &cats,
+            vec![],
+        );
+        state.url = "  https://example.com/file.bin  ".into();
+        state.headers_text = "Referer: https://example.com/\n\n  User-Agent: MyUA  \n".into();
+        assert!(state.validate(s).is_empty());
+    }
+
+    #[test]
+    fn parsed_headers_skips_blank_and_invalid_lines() {
+        let dl_dir = r"C:\Downloads\ABDM";
+        let cats = default_categories(Path::new(dl_dir));
+        let mut state = AddDialogState::from_prefill(
+            AddDownloadPrefill::from_url(""),
+            dl_dir,
+            8,
+            &cats,
+            vec![],
+        );
+        state.headers_text =
+            "Accept: */*\n\n  Referer: https://example.com/  \n: missing-key\nno colon here\n"
+                .into();
+
+        let headers = state.parsed_headers();
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers.get("Accept").map(String::as_str), Some("*/*"));
+        assert_eq!(
+            headers.get("Referer").map(String::as_str),
+            Some("https://example.com/")
+        );
+    }
 }

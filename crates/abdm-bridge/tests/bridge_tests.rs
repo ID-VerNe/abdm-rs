@@ -12,7 +12,7 @@ use abdm_bridge::native_messaging::{
 };
 use abdm_bridge::{
     AddDownloadOptionsFromIntegration, AddDownloadsFromIntegration, ApiQueueModel, BridgeClient,
-    DownloadCredentialsFromIntegration, HttpBackendAdapter,
+    BridgeError, DownloadCredentialsFromIntegration, HttpBackendAdapter,
     HttpDownloadCredentialsFromIntegration, IntegrationBackend, IntegrationServer,
     IntegrationSettings, NewDownloadTask, API_KEY_HEADER,
 };
@@ -637,4 +637,175 @@ async fn api_token_enforced_when_configured() {
     assert_eq!(resp.status(), 200);
 
     handle.shutdown().await.unwrap();
+}
+
+async fn spawn_http_stub(status: u16, body: &'static str, content_type: &'static str) -> u16 {
+    use axum::body::Body;
+    use axum::http::{header, StatusCode};
+    use axum::response::Response;
+    use axum::Router;
+
+    let app = Router::new().fallback(move || async move {
+        Response::builder()
+            .status(StatusCode::from_u16(status).unwrap())
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    port
+}
+
+fn sample_task() -> NewDownloadTask {
+    NewDownloadTask {
+        download_source: DownloadCredentialsFromIntegration::http("https://example.com/a.bin"),
+        folder: None,
+        name: None,
+        queue_id: None,
+        category_id: None,
+        start_download: true,
+        start_queue: false,
+    }
+}
+
+#[test]
+fn bridge_client_default_local_targets_default_port() {
+    let client = BridgeClient::default_local().unwrap();
+    assert_eq!(client.port(), 15151);
+    assert_eq!(client.base_url(), "http://127.0.0.1:15151");
+}
+
+#[tokio::test]
+async fn bridge_client_reports_offline_server_transport_errors() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let client = BridgeClient::new(port).unwrap();
+    assert!(!client.check_server().await);
+    assert!(matches!(client.ping().await, Err(BridgeError::Http(_))));
+    assert!(matches!(client.list_queues().await, Err(BridgeError::Http(_))));
+
+    let add = AddDownloadsFromIntegration {
+        items: vec![DownloadCredentialsFromIntegration::http(
+            "https://example.com/a.bin",
+        )],
+        options: AddDownloadOptionsFromIntegration::default(),
+        request_id: None,
+    };
+    assert!(matches!(
+        client.send_add(&add).await,
+        Err(BridgeError::Http(_))
+    ));
+    assert!(matches!(
+        client.start_headless_download(&sample_task()).await,
+        Err(BridgeError::Http(_))
+    ));
+}
+
+#[tokio::test]
+async fn bridge_client_maps_non_success_and_invalid_payloads() {
+    let port = spawn_http_stub(503, "busy", "text/plain").await;
+    let client = BridgeClient::new(port).unwrap();
+    assert!(!client.check_server().await);
+
+    match client.ping().await {
+        Err(BridgeError::HttpStatus { status, body }) => {
+            assert_eq!(status, 503);
+            assert_eq!(body, "busy");
+        }
+        other => panic!("unexpected ping result: {other:?}"),
+    }
+
+    let add = AddDownloadsFromIntegration {
+        items: vec![],
+        options: AddDownloadOptionsFromIntegration::default(),
+        request_id: None,
+    };
+    assert!(matches!(
+        client.send_add(&add).await,
+        Err(BridgeError::HttpStatus { status: 503, .. })
+    ));
+    assert!(matches!(
+        client.start_headless_download(&sample_task()).await,
+        Err(BridgeError::HttpStatus { status: 503, .. })
+    ));
+    assert!(matches!(
+        client.list_queues().await,
+        Err(BridgeError::HttpStatus { status: 503, .. })
+    ));
+
+    // 200 responses with an unexpected ping body / non-JSON queues body.
+    let port = spawn_http_stub(200, "notpong", "text/plain").await;
+    let client = BridgeClient::new(port).unwrap();
+    assert!(matches!(
+        client.ping().await,
+        Err(BridgeError::Backend(msg)) if msg.contains("unexpected /ping response")
+    ));
+    assert!(matches!(client.list_queues().await, Err(BridgeError::Json(_))));
+    assert!(!client.check_server().await);
+    assert!(client.send_add(&add).await.is_ok());
+    assert!(client.start_headless_download(&sample_task()).await.is_ok());
+}
+
+#[tokio::test]
+async fn http_backend_adapter_forwards_requests_to_running_server() {
+    use axum::body::Body;
+    use axum::http::{header, StatusCode};
+    use axum::response::Response;
+    use axum::routing::{get, post};
+    use axum::Router;
+
+    async fn pong() -> &'static str {
+        "pong"
+    }
+    async fn ok() -> &'static str {
+        "OK"
+    }
+    async fn queues() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("[]"))
+            .unwrap()
+    }
+
+    let app = Router::new()
+        .route("/ping", post(pong))
+        .route("/add", post(ok))
+        .route("/queues", get(queues))
+        .route("/start-headless-download", post(ok));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = BridgeClient::new(port).unwrap();
+    let adapter = HttpBackendAdapter::new(client.clone());
+    assert_eq!(adapter.client().port(), port);
+    adapter.ping().await.unwrap();
+    assert_eq!(adapter.get_integration_port().await.unwrap(), Some(port));
+
+    let add = AddDownloadsFromIntegration {
+        items: vec![DownloadCredentialsFromIntegration::http(
+            "https://example.com/a.bin",
+        )],
+        options: AddDownloadOptionsFromIntegration::default(),
+        request_id: Some("req-1".into()),
+    };
+    adapter.add_download_ui(add).await.unwrap();
+    assert_eq!(adapter.add_download_headless(sample_task()).await.unwrap(), 0);
+    assert!(adapter.list_queues().await.unwrap().is_empty());
+
+    // Offline target: adapter reports no integration port.
+    let offline_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let offline_port = offline_listener.local_addr().unwrap().port();
+    drop(offline_listener);
+    let offline = HttpBackendAdapter::new(BridgeClient::new(offline_port).unwrap());
+    assert_eq!(offline.get_integration_port().await.unwrap(), None);
 }

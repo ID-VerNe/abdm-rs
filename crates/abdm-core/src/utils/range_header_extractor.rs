@@ -7,20 +7,6 @@ pub struct ContentRangeValue {
     pub full_size: Option<i64>,
 }
 
-impl ContentRangeValue {
-    pub fn start(&self) -> Option<i64> {
-        self.range.map(|(s, _)| s)
-    }
-
-    pub fn end(&self) -> Option<i64> {
-        self.range.map(|(_, e)| e)
-    }
-
-    pub fn range_length(&self) -> Option<i64> {
-        self.range.map(|(s, e)| (e - s) + 1)
-    }
-}
-
 /// Parses an HTTP `Content-Range` header value such as:
 /// - `bytes 0-99/1000`
 /// - `bytes 0-99/*`

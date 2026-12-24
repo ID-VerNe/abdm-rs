@@ -212,3 +212,321 @@ pub(super) async fn handle_retry_or_fail(
     };
     sleep_with_cancel(delay, cancel).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_client::HttpResponseInfo;
+    use abdm_core::{HttpDownloadCredentials, RangedPart, LENGTH_UNKNOWN};
+    use std::sync::atomic::AtomicBool;
+
+    fn make_item(name: &str) -> HttpDownloadItem {
+        HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new("https://example.com/file.bin"),
+            1,
+            r"C:\Downloads",
+            name,
+        )
+    }
+
+    fn make_info(status_code: u16) -> HttpResponseInfo {
+        HttpResponseInfo {
+            status_code,
+            message: "OK".to_string(),
+            final_url: "https://example.com/file.bin".to_string(),
+            response_headers: Default::default(),
+            content_length: None,
+            content_range: None,
+            total_length: None,
+            is_partial: false,
+            resume_support: true,
+            is_web_page: false,
+            mime_type: None,
+            file_name: None,
+            last_modified: None,
+            etag: None,
+            requires_auth: false,
+            require_basic_auth: false,
+        }
+    }
+
+    #[test]
+    fn validate_probe_response_rejects_resume_support_downgrade_and_web_page() {
+        let item = RwLock::new(make_item("file.bin"));
+        let supports = RwLock::new(Some(true));
+        let strict = AtomicBool::new(true);
+
+        let mut info = make_info(200);
+        info.resume_support = false;
+        let err = validate_probe_response(&item, &supports, &strict, &info).unwrap_err();
+        assert!(matches!(err, EngineError::ServerResumeSupportChange));
+
+        let supports = RwLock::new(Some(false));
+        let mut info = make_info(200);
+        info.is_web_page = true;
+        let err = validate_probe_response(&item, &supports, &strict, &info).unwrap_err();
+        assert!(matches!(err, EngineError::GotWebPage));
+
+        let mut info = make_info(503);
+        info.message = "Service Unavailable".to_string();
+        let err = validate_probe_response(&item, &supports, &strict, &info).unwrap_err();
+        assert!(matches!(
+            err,
+            EngineError::HttpStatus {
+                status_code: 503,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn validate_probe_response_allows_html_target_and_resets_resume_state() {
+        let mut item = make_item("page.html");
+        item.content_length = 50;
+        item.server_etag = Some("old".to_string());
+        let item = RwLock::new(item);
+        let supports = RwLock::new(Some(true));
+        let strict = AtomicBool::new(true);
+        let mut info = make_info(200);
+        info.is_web_page = true;
+        info.resume_support = true;
+
+        validate_probe_response(&item, &supports, &strict, &info).unwrap();
+
+        assert!(!strict.load(Ordering::Acquire));
+        assert_eq!(*supports.read(), Some(false));
+        assert_eq!(item.read().content_length, LENGTH_UNKNOWN);
+        assert!(item.read().server_etag.is_none());
+    }
+
+    #[test]
+    fn validate_probe_response_checks_length_and_etag_and_records_initial_metadata() {
+        let mut item = make_item("file.bin");
+        item.content_length = 100;
+        item.server_etag = Some("v1".to_string());
+        let item = RwLock::new(item);
+        let supports = RwLock::new(Some(true));
+        let strict = AtomicBool::new(true);
+
+        let mut info = make_info(200);
+        info.total_length = Some(200);
+        let err = validate_probe_response(&item, &supports, &strict, &info).unwrap_err();
+        assert!(matches!(
+            err,
+            EngineError::LengthChanged {
+                expected: 100,
+                actual: 200
+            }
+        ));
+
+        let mut info = make_info(200);
+        info.total_length = Some(100);
+        info.etag = Some("v2".to_string());
+        let err = validate_probe_response(&item, &supports, &strict, &info).unwrap_err();
+        assert!(matches!(
+            err,
+            EngineError::EtagChanged { expected, actual } if expected == "v1" && actual == "v2"
+        ));
+
+        let mut info = make_info(200);
+        info.total_length = Some(100);
+        info.etag = Some("v1".to_string());
+        validate_probe_response(&item, &supports, &strict, &info).unwrap();
+        assert_eq!(*supports.read(), Some(true));
+
+        // Fresh item takes total_length and etag from the probe response.
+        let fresh = RwLock::new(make_item("new.bin"));
+        let supports = RwLock::new(None);
+        let mut info = make_info(200);
+        info.total_length = Some(4096);
+        info.etag = Some("etag-1".to_string());
+        validate_probe_response(&fresh, &supports, &strict, &info).unwrap();
+        assert_eq!(fresh.read().content_length, 4096);
+        assert_eq!(fresh.read().server_etag.as_deref(), Some("etag-1"));
+        assert_eq!(*supports.read(), Some(true));
+
+        // Unknown total length stays LENGTH_UNKNOWN.
+        let unknown = RwLock::new(make_item("stream.bin"));
+        let supports = RwLock::new(None);
+        let info = make_info(200);
+        validate_probe_response(&unknown, &supports, &strict, &info).unwrap();
+        assert_eq!(unknown.read().content_length, LENGTH_UNKNOWN);
+        assert!(unknown.read().server_etag.is_none());
+    }
+
+    #[test]
+    fn create_initial_parts_if_empty_handles_unknown_zero_non_concurrent_and_split() {
+        let parts = RwLock::new(Vec::new());
+        create_initial_parts_if_empty(&parts, LENGTH_UNKNOWN, true, 1024, 4).unwrap();
+        assert_eq!(parts.read().len(), 1);
+        assert_eq!(parts.read()[0].snapshot_part().to, None);
+
+        let parts = RwLock::new(Vec::new());
+        create_initial_parts_if_empty(&parts, 0, true, 1024, 4).unwrap();
+        assert_eq!(parts.read().len(), 1);
+        assert!(parts.read()[0].is_completed());
+
+        let parts = RwLock::new(Vec::new());
+        create_initial_parts_if_empty(&parts, 10_000, false, 1024, 4).unwrap();
+        assert_eq!(parts.read().len(), 1);
+        assert_eq!(parts.read()[0].snapshot_part().to, Some(9_999));
+
+        let parts = RwLock::new(Vec::new());
+        create_initial_parts_if_empty(&parts, 10_000, true, 1024, 2).unwrap();
+        let ranges: Vec<_> = parts
+            .read()
+            .iter()
+            .map(|p| {
+                let snap = p.snapshot_part();
+                (snap.from, snap.to)
+            })
+            .collect();
+        assert_eq!(ranges, vec![(0, Some(4_999)), (5_000, Some(9_999))]);
+
+        // Existing parts are preserved untouched.
+        create_initial_parts_if_empty(&parts, 999_999, true, 1024, 8).unwrap();
+        assert_eq!(parts.read().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn handle_retry_or_fail_rejects_non_retryable_critical_and_cancelled_errors() {
+        let parts = RwLock::new(Vec::new());
+        let status = RwLock::new(DownloadJobStatus::Idle);
+        let cancel = CancellationToken::new();
+        let mut failed = 0u32;
+        let mut before = 0i64;
+
+        for err in [
+            EngineError::Cancelled,
+            EngineError::LengthChanged {
+                expected: 1,
+                actual: 2,
+            },
+            EngineError::HttpStatus {
+                status_code: 404,
+                message: "Not Found".to_string(),
+            },
+        ] {
+            let retried = handle_retry_or_fail(
+                &err,
+                1,
+                &mut failed,
+                &mut before,
+                3,
+                Duration::from_millis(1),
+                &parts,
+                &status,
+                &cancel,
+            )
+            .await;
+            assert!(!retried, "unexpected retry for {err:?}");
+        }
+        assert_eq!(failed, 0);
+    }
+
+    #[tokio::test]
+    async fn handle_retry_or_fail_resets_tries_on_progress_and_stops_at_limit() {
+        let worker = Arc::new(RangedPartState::new(RangedPart::new(0, Some(99)), 1024));
+        let parts = RwLock::new(vec![Arc::clone(&worker)]);
+        let status = RwLock::new(DownloadJobStatus::Idle);
+        let cancel = CancellationToken::new();
+        let err = EngineError::HttpStatus {
+            status_code: 503,
+            message: "Service Unavailable".to_string(),
+        };
+        let mut before = 0i64;
+
+        // No progress: failure count increases and stops once it exceeds max_retries.
+        let mut failed = 0u32;
+        let retried = handle_retry_or_fail(
+            &err,
+            1,
+            &mut failed,
+            &mut before,
+            0,
+            Duration::from_millis(1),
+            &parts,
+            &status,
+            &cancel,
+        )
+        .await;
+        assert!(!retried);
+        assert_eq!(failed, 1);
+
+        // Progress since last failure resets the retry counter instead of exhausting it.
+        worker.split.advance_current(10);
+        let mut failed = 3u32;
+        let retried = handle_retry_or_fail(
+            &err,
+            1,
+            &mut failed,
+            &mut before,
+            2,
+            Duration::from_millis(1),
+            &parts,
+            &status,
+            &cancel,
+        )
+        .await;
+        assert!(retried);
+        assert_eq!(failed, 0);
+        assert_eq!(before, 10);
+        assert!(matches!(*status.read(), DownloadJobStatus::Retrying { .. }));
+
+        // Without new progress, the next failure increments the counter again.
+        let retried = handle_retry_or_fail(
+            &err,
+            1,
+            &mut failed,
+            &mut before,
+            2,
+            Duration::from_millis(1),
+            &parts,
+            &status,
+            &cancel,
+        )
+        .await;
+        assert!(retried);
+        assert_eq!(failed, 1);
+    }
+
+    #[tokio::test]
+    async fn handle_retry_or_fail_cancel_interrupts_backoff_wait() {
+        let worker = Arc::new(RangedPartState::new(RangedPart::new(0, Some(99)), 1024));
+        let parts = RwLock::new(vec![worker]);
+        let status = RwLock::new(DownloadJobStatus::Idle);
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel_clone.cancel();
+        });
+
+        let err = EngineError::HttpStatus {
+            status_code: 503,
+            message: "Service Unavailable".to_string(),
+        };
+        let mut failed = 0u32;
+        let mut before = 0i64;
+        let started = std::time::Instant::now();
+        let retried = handle_retry_or_fail(
+            &err,
+            1,
+            &mut failed,
+            &mut before,
+            5,
+            Duration::from_secs(60),
+            &parts,
+            &status,
+            &cancel,
+        )
+        .await;
+
+        assert!(!retried);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel should interrupt backoff wait"
+        );
+        assert_eq!(failed, 1);
+    }
+}

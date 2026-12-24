@@ -286,7 +286,7 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 
 ### 7.2 range_header_extractor.rs
 
-`parse_content_range` 解析 `Content-Range` 头：支持 `bytes 0-99/1000`、`bytes 0-99/*`、`bytes */1000`，以及省略 `bytes ` 前缀的形式；`*` 表示未知。返回 `ContentRangeValue { range: Option<(start,end)>, full_size: Option<i64> }`，附 `start()`/`end()`/`range_length()`。非法格式（负数、end < start、解析失败）返回 None。
+`parse_content_range` 解析 `Content-Range` 头：支持 `bytes 0-99/1000`、`bytes 0-99/*`、`bytes */1000`，以及省略 `bytes ` 前缀的形式；`*` 表示未知。返回 `ContentRangeValue { range: Option<(start,end)>, full_size: Option<i64> }`。非法格式（负数、end < start、解析失败）返回 None。
 
 ### 7.3 on_duplicate_strategy.rs
 

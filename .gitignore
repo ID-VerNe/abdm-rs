@@ -1,3 +1,4 @@
 /target
 /.workbuddy
 **/*.rs.bk
+/lcov.info
