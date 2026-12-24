@@ -270,6 +270,36 @@ mod tests {
         assert_non_empty("settings.browser_status_stopped", s.settings.browser_status_stopped);
         assert_non_empty("settings.browser_http_port", s.settings.browser_http_port);
         assert_non_empty("settings.browser_local_only_hint", s.settings.browser_local_only_hint);
+        assert_non_empty("settings.browser_extension_heading", s.settings.browser_extension_heading);
+        assert_non_empty("settings.browser_extension_hint", s.settings.browser_extension_hint);
+        assert_non_empty(
+            "settings.browser_install_chrome_extension",
+            s.settings.browser_install_chrome_extension,
+        );
+        assert_non_empty(
+            "settings.browser_install_edge_extension",
+            s.settings.browser_install_edge_extension,
+        );
+        assert_non_empty(
+            "settings.browser_open_extension_store",
+            s.settings.browser_open_extension_store,
+        );
+        assert_non_empty(
+            "settings.browser_remove_extension_registration",
+            s.settings.browser_remove_extension_registration,
+        );
+        assert_non_empty(
+            "settings.browser_remove_extension_registration_hint",
+            s.settings.browser_remove_extension_registration_hint,
+        );
+        assert_non_empty(
+            "settings.browser_extension_removed_ok",
+            s.settings.browser_extension_removed_ok,
+        );
+        assert_non_empty(
+            "settings.browser_extension_store_opened",
+            s.settings.browser_extension_store_opened,
+        );
         assert_non_empty("settings.browser_extra_ext_id", s.settings.browser_extra_ext_id);
         assert_non_empty("settings.browser_native_heading", s.settings.browser_native_heading);
         assert_non_empty("settings.browser_native_hint", s.settings.browser_native_hint);
@@ -448,6 +478,10 @@ mod tests {
             assert!(s.fmt_status_error("404").contains("404"));
             assert!(s.fmt_delete_prompt("file.bin").contains("file.bin"));
             assert!(s.fmt_delete_prompt_count(3).contains('3'));
+            assert!(s.fmt_browser_extension_submitted("Chrome").contains("Chrome"));
+            assert!(s.fmt_browser_extension_failed("access denied").contains("access denied"));
+            assert!(s.fmt_browser_extension_status("Edge", true).contains("Edge"));
+            assert!(s.fmt_browser_extension_status("Edge", false).contains("Edge"));
             assert!(s.fmt_native_host_installed("Chrome").contains("Chrome"));
             assert!(s.fmt_native_host_failed("access denied").contains("access denied"));
             assert!(s.fmt_native_host_status("Edge", true).contains("Edge"));

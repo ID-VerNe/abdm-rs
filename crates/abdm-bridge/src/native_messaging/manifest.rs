@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::registry::{delete_hkcu_key, get_hkcu_string_value, set_hkcu_string_value};
+
 /// Supported browsers for Windows Native Messaging host registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Browser {
@@ -284,7 +286,7 @@ pub fn install_manifests(config: &ManifestConfig) -> Result<Vec<ManifestStatus>>
         } else {
             &chrome_path
         };
-        set_hkcu_default_value(&subkey, &target_path.to_string_lossy())?;
+        set_hkcu_string_value(&subkey, "", &target_path.to_string_lossy())?;
     }
 
     query_manifest_status(config)
@@ -314,7 +316,7 @@ pub fn uninstall_manifests(config: &ManifestConfig) -> Result<()> {
             .any(|b| {
                 let subkey = b.registry_subkey(&config.registry_root, &config.host_name);
                 matches!(
-                    get_hkcu_default_value(&subkey),
+                    get_hkcu_string_value(&subkey, ""),
                     Ok(Some(v)) if Path::new(&v) == chrome_path.as_path()
                 )
             });
@@ -337,7 +339,7 @@ pub fn query_manifest_status(config: &ManifestConfig) -> Result<Vec<ManifestStat
     for &browser in &config.browsers {
         let manifest_path = browser.manifest_path(&config.base_dir, &config.host_name);
         let registry_key = browser.registry_subkey(&config.registry_root, &config.host_name);
-        let registry_value = get_hkcu_default_value(&registry_key)?;
+        let registry_value = get_hkcu_string_value(&registry_key, "")?;
         statuses.push(ManifestStatus {
             browser,
             manifest_exists: manifest_path.exists(),
@@ -347,85 +349,6 @@ pub fn query_manifest_status(config: &ManifestConfig) -> Result<Vec<ManifestStat
         });
     }
     Ok(statuses)
-}
-
-#[cfg(windows)]
-fn set_hkcu_default_value(subkey: &str, value: &str) -> Result<()> {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _disp) = hkcu
-        .create_subkey(subkey)
-        .map_err(|source| BridgeError::Registry {
-            path: format!(r"HKCU\{subkey}"),
-            source,
-        })?;
-    key.set_value("", &value)
-        .map_err(|source| BridgeError::Registry {
-            path: format!(r"HKCU\{subkey}"),
-            source,
-        })?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn get_hkcu_default_value(subkey: &str) -> Result<Option<String>> {
-    use std::io::ErrorKind;
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let key = match hkcu.open_subkey(subkey) {
-        Ok(k) => k,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(BridgeError::Registry {
-                path: format!(r"HKCU\{subkey}"),
-                source,
-            });
-        }
-    };
-    match key.get_value::<String, _>("") {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(BridgeError::Registry {
-            path: format!(r"HKCU\{subkey}"),
-            source,
-        }),
-    }
-}
-
-#[cfg(windows)]
-fn delete_hkcu_key(subkey: &str) -> Result<()> {
-    use std::io::ErrorKind;
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    match hkcu.delete_subkey_all(subkey) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(BridgeError::Registry {
-            path: format!(r"HKCU\{subkey}"),
-            source,
-        }),
-    }
-}
-
-#[cfg(not(windows))]
-fn set_hkcu_default_value(_subkey: &str, _value: &str) -> Result<()> {
-    Err(BridgeError::UnsupportedPlatform)
-}
-
-#[cfg(not(windows))]
-fn get_hkcu_default_value(_subkey: &str) -> Result<Option<String>> {
-    Err(BridgeError::UnsupportedPlatform)
-}
-
-#[cfg(not(windows))]
-fn delete_hkcu_key(_subkey: &str) -> Result<()> {
-    Err(BridgeError::UnsupportedPlatform)
 }
 
 #[cfg(test)]

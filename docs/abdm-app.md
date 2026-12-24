@@ -39,7 +39,7 @@
 | `updater.rs` + `updater/`（`feed.rs` / `download.rs` / `engine_job.rs` / `service.rs` / `state.rs` / `types.rs` + `tests.rs` / `p1_tests.rs`） | 签名更新 feed 拉取与校验、GitHub API 兜底、引擎下载复用、调度/节流/持久化状态与静默安装 |
 | `view_model.rs` | `RowSummary`、过滤/排序、字节/时间格式化 |
 | `headless.rs` | CLI headless 单次下载流程 |
-| `native_host.rs` | Native Messaging 主机安装/卸载/运行 |
+| `native_host.rs` | Native Messaging 主机安装/卸载/运行，以及 Chrome/Edge 官方扩展一键外部注册（HKCU）与状态查询 |
 | `build.rs` | Windows 下用 `rc.exe` 把 `resources/app.ico` 与 VERSIONINFO 嵌入 exe |
 
 ## 2. 可执行文件与入口分发（main.rs）
@@ -142,7 +142,7 @@
   - **常规（General）**：外观与语言（界面语言、外观主题）→ 保存位置（所有分类的根前缀，修改后同步把旧根目录下的分类路径重定位到新根目录；支持以 `$DOWNLOAD` 表示系统默认下载目录、`$HOME` 表示当前用户主目录的可移植路径，新安装默认 `$DOWNLOAD/ABDM`，界面与配置保存 `$DOWNLOAD/...`/`$HOME/...` 模板、运行时在文件系统边界展开，启动时自动归一化旧绝对路径；启动时按默认分类子目录名通配推断旧根目录并迁移，不依赖固定的 `...\Downloads\ABDM` 路径；未命中分类时直接保存到该目录）→ 启动（开机自动启动，仅 Windows；勾选后随保存/应用同步 HKCU Run，取消不会残留注册表项）→ 下载显示（开始下载时打开进度窗口、用平均速度计算剩余时间）→ 软件更新（当前版本 + 检查更新按钮、启动时检查更新、检查间隔 1–168 小时默认 6、自动下载更新、后台自动下载节流间隔 1–720 小时默认 24、空闲时自动重启并安装默认关闭）；
   - **下载（Download）**：并发与分片（最大同时下载数、单任务默认线程数、动态拆分分片）→ 文件处理（NTFS 稀疏文件、`.incomplete` 后缀）→ 删除（删除任务默认同时删本地文件）；
   - **网络（Network）**：代理（直连/系统/手动/PAC，全新安装默认「使用 Windows 系统代理」；手动时展开 HTTP/SOCKS5 类型、主机端口、可选认证、以空白分隔的排除 URL 模式；PAC 填 http/https 脚本 URL；系统模式检测到 AutoConfigURL 时给出提示；校验错误就近显示在代理区下方）→ 速度与容错（全局限速、最大重试次数、超时时间）→ 高级（User-Agent、忽略 SSL 证书错误并带警告）；
-  - **浏览器（Browser）**：本地 HTTP 桥接（启用 + 监听状态、HTTP 端口，仅监听 `127.0.0.1` 且不做鉴权，附一行说明）→ 原生消息宿主（额外扩展 ID、Chrome/Edge/全部注册、全部注销、结果横幅、manifest 状态查询）；额外扩展 ID 仅被原生宿主注册使用，因此与注册按钮放在同一分组；
+  - **浏览器（Browser）**：本地 HTTP 桥接（启用 + 监听状态、HTTP 端口，仅监听 `127.0.0.1` 且不做鉴权，附一行说明）→ 浏览器扩展（推荐的一键流程：`一键安装 Chrome 扩展` / `一键安装 Edge 扩展` 在不提权的情况下注册原生消息宿主，并写入 HKCU 外部扩展注册 `HKCU\SOFTWARE\{Google\Chrome,Microsoft\Edge}\Extensions\bbobopahenonfdgjgaleledndnnfhooj` 的 `update_url=https://clients2.google.com/service/update2/crx`，由浏览器自动从 Chrome 应用商店拉取原版扩展并弹出“启用扩展程序”确认；不写入企业策略、不把浏览器标记为受管理；`打开 Chrome 应用商店` 作为兜底；`移除扩展安装注册` 仅删除指向该商店地址的外部注册项（按钮悬停提示会说明：若扩展是通过该注册安装的，浏览器下次启动可能一并移除它）；下方展示 Chrome/Edge 扩展注册状态）→ 原生消息宿主（高级：额外扩展 ID、Chrome/Edge/全部注册、全部注销、结果横幅、manifest 状态查询）；额外扩展 ID 仅被原生宿主注册使用，因此与注册按钮放在同一分组；
   - **Windows**：Windows 系统集成——`abdm://` 深链协议注册/注销（`abdm_win::deeplink`）；
   - **关于（About，只读）**：当前版本、GitHub 仓库与 issue 链接、日志目录快捷入口、作者/上游署名与 Apache-2.0 许可；footer 仅保留 `Close`。
   `SettingsTab` 提交/校验/事务逻辑分在 `settings_dialog/{mod,transaction,validation,about}.rs` 与 `tabs/` 下各 tab 文件。草稿式编辑（`SettingsDraft`，校验逻辑在 `settings_dialog/validation.rs`），有脏检查与就近显示的表单校验：默认目录（最近已存在祖先必须是目录，对齐 Kotlin `FileUtils.canWriteInThisFolder`）、手动代理（非空/裸主机格式/端口 1..65535，拒绝 `http://` 前缀与裸 IPv6）、PAC URL（仅 http/https 且不能嵌入凭据）、全局限速（启用时至少 1 KB/s）；任一错误会禁用保存/应用并在对应控件下方显示。更新检查/节流小时数由控件 `DragValue` 限制在各自范围内。`apply_settings_draft` 分步执行：先纯校验 + `HttpDownloaderClient::validate_config`（进而调用 `ProxyResolver::validate` 并预解析手动代理 URL），再同步开机自启动、原子保存 `settings.json`/`proxy.json`、更新活客户端与代理解析缓存；任一步失败会回滚已做副作用并在页脚提示，不再把保存失败误报为成功。`Apply` 保存但保持窗口打开，`Save` 保存并关闭，`Cancel`/`Esc`/关闭窗口丢弃草稿；开机自启动走同一草稿语义。若新端口无法绑定，已保存的设置保留，但对话框保持打开并提示换端口重试。
@@ -200,7 +200,7 @@
 
 **线程模型**：bridge 服务运行在 tokio 线程，GUI 在 eframe 线程；跨线程只经 `UiEventQueue`（`Mutex<VecDeque<UiIncomingEvent>>` + repaint 回调）单向投递 `OpenAddDialog / FocusWindow / StatusMessage`，GUI 每帧 `drain()` 消费，避免锁跨 UI。
 
-**Native Messaging 路径**（native_host.rs）：安装时先写 `abdm-rs-native-host.cmd` 包装脚本（内容即调用 `abdm-rs.exe native-messaging run`），manifest 的 `path` 指向该包装；卸载后若无任何 manifest 引用则删除包装。`run` 子命令由浏览器拉起，用 `BridgeClient(port)` + `HttpBackendAdapter` 适配到与 GUI 相同的 `IntegrationBackend`，`run_stdio()` 进入 stdio 帧循环——即浏览器扩展的消息最终也落到同一个 `AppIntegrationBackend`。
+**Native Messaging 路径**（native_host.rs）：安装时先写 `abdm-rs-native-host.cmd` 包装脚本（内容即调用 `abdm-rs.exe native-messaging run`），manifest 的 `path` 指向该包装；卸载后若无任何 manifest 引用则删除包装。`run` 子命令由浏览器拉起，用 `BridgeClient(port)` + `HttpBackendAdapter` 适配到与 GUI 相同的 `IntegrationBackend`，`run_stdio()` 进入 stdio 帧循环——即浏览器扩展的消息最终也落到同一个 `AppIntegrationBackend`。一键安装扩展复用同一原生宿主注册，并额外写入 `abdm-bridge`（`native_messaging::extension_install`）维护的 HKCU 外部扩展注册（`update_url` 指向 Chrome Web Store）；Chrome/Edge 启动或监听注册表变化后会用商店地址提交官方扩展并提示用户启用，注册状态可在设置页查询/移除。
 
 ## 8. headless 模式（headless.rs）
 

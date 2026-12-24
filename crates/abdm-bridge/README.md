@@ -74,6 +74,8 @@ CORS: enabled for `GET`, `POST`, `OPTIONS`, headers `Content-Type` and `X-Api-Ke
 - **Host name**: `com.abdownloadmanager`
 - **Description**: `AB Download Manager`
 - **Default Chrome extension origin**: `chrome-extension://bbobopahenonfdgjgaleledndnnfhooj/`
+- **Official Chrome extension ID / store update URL**: `bbobopahenonfdgjgaleledndnnfhooj` / `https://clients2.google.com/service/update2/crx`
+- **Windows external extension registration**: `HKCU\SOFTWARE\{Google\Chrome,Microsoft\Edge}\Extensions\bbobopahenonfdgjgaleledndnnfhooj` with `REG_SZ update_url=https://clients2.google.com/service/update2/crx` (live-watched by Chrome/Edge; the browser prompts the user to enable the store extension)
 - **Default Firefox extension ID**: `firefox-integration@abdownloadmanager.com`
 - **Default manifest dir**: `%USERPROFILE%\.abdm\native_messaging`
   - Chromium manifest: `<base_dir>\chrome\com.abdownloadmanager.json`

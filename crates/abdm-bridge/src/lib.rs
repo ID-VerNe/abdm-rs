@@ -37,9 +37,19 @@ pub const NATIVE_MESSAGING_HOST_NAME: &str = "com.abdownloadmanager";
 /// Native Messaging host description matching AB Download Manager's `displayName`.
 pub const NATIVE_MESSAGING_DESCRIPTION: &str = "AB Download Manager";
 
+/// Official Chrome Web Store extension ID.
+pub const DEFAULT_CHROME_EXTENSION_ID: &str = "bbobopahenonfdgjgaleledndnnfhooj";
+
 /// Official Chrome extension origin (`chrome-extension://<id>/`).
 pub const DEFAULT_CHROME_EXTENSION_ORIGIN: &str =
     "chrome-extension://bbobopahenonfdgjgaleledndnnfhooj/";
+
+/// Chrome Web Store update endpoint used by Windows external-extension registry entries.
+pub const CHROME_WEB_STORE_UPDATE_URL: &str = "https://clients2.google.com/service/update2/crx";
+
+/// Chrome Web Store listing for the official browser integration extension.
+pub const CHROME_WEB_STORE_DETAIL_URL: &str =
+    "https://chromewebstore.google.com/detail/bbobopahenonfdgjgaleledndnnfhooj";
 
 /// Official Firefox extension ID.
 pub const DEFAULT_FIREFOX_EXTENSION_ID: &str = "firefox-integration@abdownloadmanager.com";

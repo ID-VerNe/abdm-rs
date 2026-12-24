@@ -18,7 +18,7 @@ use super::widgets::{
 };
 use super::{AbdmApp, ToastKind};
 use crate::i18n::LanguagePref;
-use crate::native_host::query_all_manifest_statuses;
+use crate::native_host::{query_all_extension_statuses, query_all_manifest_statuses};
 use crate::theme::ThemePreference;
 
 struct AppApplyBackend<'a> {
@@ -85,6 +85,7 @@ pub(super) struct SettingsDraft {
     pub speed_limit_kbps: u64,
     pub custom_extension_id: String,
     pub manifest_statuses: Vec<ManifestStatus>,
+    pub extension_statuses: Vec<abdm_bridge::native_messaging::ExtensionRegistrationStatus>,
     pub deeplink_registered: bool,
     pub feedback: Option<(bool, String)>,
     pub check_update_requested: bool,
@@ -112,6 +113,13 @@ impl AbdmApp {
             Ok(statuses) => statuses,
             Err(e) => {
                 tracing::warn!("Failed to query browser native-messaging manifest status: {e}");
+                Vec::new()
+            }
+        };
+        let extension_statuses = match query_all_extension_statuses() {
+            Ok(statuses) => statuses,
+            Err(e) => {
+                tracing::warn!("Failed to query browser extension registration status: {e}");
                 Vec::new()
             }
         };
@@ -150,6 +158,7 @@ impl AbdmApp {
             speed_limit_kbps,
             custom_extension_id: String::new(),
             manifest_statuses,
+            extension_statuses,
             deeplink_registered,
             feedback: None,
             check_update_requested: false,
@@ -492,6 +501,7 @@ mod tests {
             speed_limit_kbps,
             custom_extension_id: String::new(),
             manifest_statuses: Vec::new(),
+            extension_statuses: Vec::new(),
             deeplink_registered: false,
             feedback: None,
             check_update_requested: false,

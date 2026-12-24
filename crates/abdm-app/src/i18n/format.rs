@@ -248,6 +248,39 @@ impl Strings {
         }
     }
 
+    pub fn fmt_browser_extension_submitted(&self, target: &str) -> String {
+        match self.locale {
+            Locale::En => format!(
+                "{target} extension install submitted. Click \"Enable extension\" when {target} prompts; restart {target} if no prompt appears."
+            ),
+            Locale::ZhCn => format!(
+                "已提交 {target} 扩展安装。请在 {target} 弹窗中点击“启用扩展程序”；若未弹出，请重启 {target} 后再查看扩展页。"
+            ),
+        }
+    }
+
+    pub fn fmt_browser_extension_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => {
+                format!("Browser extension setup failed: {err}. Check registry permissions and retry.")
+            }
+            Locale::ZhCn => {
+                format!("浏览器扩展安装失败：{err}。请检查注册表权限后重试。")
+            }
+        }
+    }
+
+    pub fn fmt_browser_extension_status(&self, browser: &str, registered: bool) -> String {
+        match (self.locale, registered) {
+            (Locale::En, true) => {
+                format!("{browser}: Extension install submitted, awaiting enable in browser")
+            }
+            (Locale::En, false) => format!("{browser}: Extension not submitted"),
+            (Locale::ZhCn, true) => format!("{browser}：已提交扩展安装，等待浏览器中启用"),
+            (Locale::ZhCn, false) => format!("{browser}：未提交扩展安装"),
+        }
+    }
+
     pub fn fmt_native_host_installed(&self, target: &str) -> String {
         match self.locale {
             Locale::En => format!("{target} Native Messaging host registered."),

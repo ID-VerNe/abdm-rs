@@ -2,11 +2,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abdm_bridge::client::{BridgeClient, HttpBackendAdapter};
+use abdm_bridge::native_messaging::extension_install::{
+    install_store_extension, query_official_store_extension, uninstall_store_extension,
+    ExtensionRegistrationStatus,
+};
 use abdm_bridge::native_messaging::manifest::{
     default_manifest_base_dir, install_manifests, query_manifest_status, uninstall_manifests,
     Browser, ManifestConfig, ManifestStatus,
 };
 use abdm_bridge::native_messaging::NativeMessagingHost;
+use abdm_bridge::DEFAULT_CHROME_EXTENSION_ID;
 use anyhow::{Context, Result};
 
 use crate::cli::BrowserTarget;
@@ -116,6 +121,43 @@ pub fn query_all_manifest_statuses() -> Result<Vec<ManifestStatus>> {
     Ok(statuses)
 }
 
+/// One-click extension setup: registers the native host and submits the
+/// official Chrome Web Store extension to Chrome/Edge via HKCU external
+/// extension registration. Chrome/Edge then prompt the user to enable it.
+pub fn install_browser_extension(
+    browsers: Vec<Browser>,
+    extra_extension_id: Option<&str>,
+) -> Result<Vec<ExtensionRegistrationStatus>> {
+    if browsers.is_empty() {
+        anyhow::bail!("no browsers specified");
+    }
+    if let Some(unsupported) = browsers
+        .iter()
+        .find(|b| !matches!(b, Browser::Chrome | Browser::Edge))
+    {
+        anyhow::bail!(
+            "{} does not support Chrome Web Store extension registration",
+            unsupported.display_name()
+        );
+    }
+    install_native_messaging(browsers.clone(), extra_extension_id)?;
+    install_store_extension(&browsers, DEFAULT_CHROME_EXTENSION_ID).map_err(Into::into)
+}
+
+/// Removes the HKCU Chrome Web Store external-extension registration for
+/// Chrome and Edge without touching native host registration.
+pub fn uninstall_browser_extension_registration() -> Result<()> {
+    uninstall_store_extension(
+        &[Browser::Chrome, Browser::Edge],
+        DEFAULT_CHROME_EXTENSION_ID,
+    )
+    .map_err(Into::into)
+}
+
+pub fn query_all_extension_statuses() -> Result<Vec<ExtensionRegistrationStatus>> {
+    query_official_store_extension(&[Browser::Chrome, Browser::Edge]).map_err(Into::into)
+}
+
 pub async fn run_native_messaging_host(port: u16) -> Result<()> {
     let client = BridgeClient::new(port)?;
     let adapter = Arc::new(HttpBackendAdapter::new(client));
@@ -167,5 +209,12 @@ mod tests {
             &firefox_manifest
         )
         .unwrap());
+    }
+
+    #[test]
+    fn one_click_extension_rejects_unsupported_browsers_before_touching_registry() {
+        for browsers in [vec![], vec![Browser::Firefox], vec![Browser::Chrome, Browser::Brave]] {
+            assert!(install_browser_extension(browsers, None).is_err());
+        }
     }
 }

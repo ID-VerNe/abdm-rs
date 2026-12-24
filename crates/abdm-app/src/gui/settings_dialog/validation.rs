@@ -214,6 +214,7 @@ mod tests {
             speed_limit_kbps: 0,
             custom_extension_id: String::new(),
             manifest_statuses: Vec::new(),
+            extension_statuses: Vec::new(),
             deeplink_registered: false,
             feedback: None,
             check_update_requested: false,
