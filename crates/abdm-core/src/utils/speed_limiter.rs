@@ -86,6 +86,50 @@ impl SpeedLimiter {
         evaluate_state(&mut st, now_ns, byte_count)
     }
 
+    /// Refunds previously acquired bytes at an explicit timestamp (for deterministic unit tests).
+    pub fn refund_at(&self, now_ns: i128, byte_count: u64) {
+        if byte_count == 0 {
+            return;
+        }
+        let wake = {
+            let mut st = self.inner.lock();
+            if st.bytes_per_second == 0 {
+                return;
+            }
+            let bps = st.bytes_per_second as i128;
+            let refund_ns = (byte_count as i128) * 1_000_000_000 / bps;
+            let before = st.allocated_until_ns;
+            st.allocated_until_ns = (before - refund_ns).max(now_ns);
+            st.allocated_until_ns < before
+        };
+        if wake {
+            self.notify.notify_waiters();
+        }
+    }
+
+    /// Refunds previously acquired bytes that were not actually consumed (e.g. a secondary
+    /// limiter granted fewer bytes or the waiting future was cancelled).
+    pub fn refund(&self, byte_count: usize) {
+        if byte_count == 0 {
+            return;
+        }
+        let wake = {
+            let mut st = self.inner.lock();
+            if st.bytes_per_second == 0 {
+                return;
+            }
+            let now_ns = st.epoch.elapsed().as_nanos() as i128;
+            let bps = st.bytes_per_second as i128;
+            let refund_ns = (byte_count as i128) * 1_000_000_000 / bps;
+            let before = st.allocated_until_ns;
+            st.allocated_until_ns = (before - refund_ns).max(now_ns);
+            st.allocated_until_ns < before
+        };
+        if wake {
+            self.notify.notify_waiters();
+        }
+    }
+
     /// Acquires up to `byte_count` bytes, sleeping asynchronously if needed.
     pub async fn acquire(&self, byte_count: usize) -> usize {
         if byte_count == 0 {
@@ -157,4 +201,31 @@ fn evaluate_state(st: &mut ThrottlerState, now_ns: i128, byte_count: u64) -> Thr
     }
 
     ThrottleDecision::WaitNanos(min_wait_ns as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refund_restores_allocated_budget_without_going_before_now() {
+        let limiter = SpeedLimiter::with_tuning(1000, 100, 1000);
+        // Consume full burst (1000 bytes at 1000 B/s -> allocated_until_ns = 1s)
+        assert_eq!(limiter.evaluate_at(0, 1000), ThrottleDecision::Allow(1000));
+        // Immediate next request must wait
+        assert!(matches!(
+            limiter.evaluate_at(0, 200),
+            ThrottleDecision::WaitNanos(_)
+        ));
+        // Refund 500 bytes -> should now allow 500 bytes immediately
+        limiter.refund_at(0, 500);
+        assert_eq!(limiter.evaluate_at(0, 500), ThrottleDecision::Allow(500));
+        // Over-refunding must clamp to `now_ns` rather than banking negative time
+        limiter.refund_at(0, 5000);
+        assert_eq!(limiter.evaluate_at(0, 1000), ThrottleDecision::Allow(1000));
+        assert!(matches!(
+            limiter.evaluate_at(0, 100),
+            ThrottleDecision::WaitNanos(_)
+        ));
+    }
 }

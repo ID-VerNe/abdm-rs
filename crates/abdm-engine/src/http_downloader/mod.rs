@@ -137,11 +137,19 @@ impl HttpDownloadJob {
         save_lock: &AsyncMutex<()>,
         item: &RwLock<HttpDownloadItem>,
         parts: &RwLock<Vec<Arc<RangedPartState>>>,
-        dest: &RwLock<SimpleDownloadDestination>,
+        dest: &Arc<RwLock<SimpleDownloadDestination>>,
         id: DownloadId,
     ) -> EngineResult<()> {
-        if let Err(e) = dest.read().flush() {
-            tracing::warn!(download_id = id, "Failed to flush download file before saving state: {e}");
+        let dest_clone = Arc::clone(dest);
+        let flush_res = tokio::task::spawn_blocking(move || dest_clone.read().flush()).await;
+        match flush_res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(download_id = id, "Failed to flush download file before saving state: {e}");
+            }
+            Err(e) => {
+                tracing::warn!(download_id = id, "Flush task panicked before saving state: {e}");
+            }
         }
         let item_snap = DownloadItem::Http(item.read().clone());
         let parts_snap = Parts::Ranged {
@@ -287,8 +295,13 @@ impl HttpDownloadJob {
                 })
             };
 
+            let if_range = item
+                .read()
+                .server_etag
+                .clone()
+                .or_else(|| probe_info.last_modified.clone());
             let download_res = run_part_pool(
-                &item, &ctx, &client, &destination, &parts, concurrent_ok, strict,
+                &item, &ctx, &client, &destination, &parts, concurrent_ok, strict, if_range,
                 &job_limiter, &cancel, retry_base_delay, &split_count,
             )
             .await;
@@ -343,10 +356,11 @@ impl HttpDownloadJob {
         ctx: &JobContext,
         save_lock: &AsyncMutex<()>,
         parts: &RwLock<Vec<Arc<RangedPartState>>>,
-        dest: &RwLock<SimpleDownloadDestination>,
+        dest: &Arc<RwLock<SimpleDownloadDestination>>,
         id: DownloadId,
     ) {
-        dest.read().close_handle();
+        let dest_clone = Arc::clone(dest);
+        let _ = tokio::task::spawn_blocking(move || dest_clone.read().close_handle()).await;
         mark_job_paused(
             status,
             is_active,
@@ -372,10 +386,11 @@ impl HttpDownloadJob {
         ctx: &JobContext,
         save_lock: &AsyncMutex<()>,
         parts: &RwLock<Vec<Arc<RangedPartState>>>,
-        dest: &RwLock<SimpleDownloadDestination>,
+        dest: &Arc<RwLock<SimpleDownloadDestination>>,
         id: DownloadId,
     ) {
-        dest.read().close_handle();
+        let dest_clone = Arc::clone(dest);
+        let _ = tokio::task::spawn_blocking(move || dest_clone.read().close_handle()).await;
         mark_job_failed(
             err,
             status,
@@ -433,7 +448,13 @@ impl HttpDownloadJob {
 
         *status.write() = DownloadJobStatus::Finished;
         is_active.store(false, Ordering::Release);
-        let _ = Self::persist_state_inner(ctx, save_lock, item, parts, dest, id).await;
+        if let Err(e) = Self::persist_state_inner(ctx, save_lock, item, parts, dest, id).await {
+            tracing::error!(
+                download_id = id,
+                error = %e,
+                "Failed to persist completed download state"
+            );
+        }
         let _ = ctx
             .event_tx
             .send(JobEvent::Completed(DownloadItem::Http(item.read().clone())));
@@ -554,7 +575,8 @@ impl DownloadJob for HttpDownloadJob {
                 it.status = DownloadStatus::Paused;
             }
         }
-        self.destination.read().close_handle();
+        let dest_clone = Arc::clone(&self.destination);
+        let _ = tokio::task::spawn_blocking(move || dest_clone.read().close_handle()).await;
         let _ = self.save_state().await;
         Ok(())
     }

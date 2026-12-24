@@ -69,7 +69,24 @@ pub fn incomplete_file_path(output_file: &Path, download_id: DownloadId) -> Path
 }
 
 /// Atomically move `from` to `to`, replacing `to` if it already exists on Windows.
+///
+/// On platforms/filesystems where `rename(from, to)` fails because `to` already exists,
+/// backs up `to` to a sibling temp file before renaming `from` into place, then removes
+/// the backup on success or restores it if the replacement rename fails.
 pub fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
+    atomic_replace_with(from, to, |src, dst| fs::rename(src, dst))
+}
+
+fn backup_path_for(to: &Path) -> PathBuf {
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let suffix = format!(".abdm.bak.{}", &nonce[..8]);
+    temp_path_with_suffix(to, &suffix, "target")
+}
+
+fn atomic_replace_with<F>(from: &Path, to: &Path, mut rename_fn: F) -> io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> io::Result<()>,
+{
     if let Some(parent) = to.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -77,24 +94,49 @@ pub fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
     let mut last_err = None;
     for attempt in 0..5 {
-        match fs::rename(from, to) {
+        match rename_fn(from, to) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                // If target exists on older Windows semantics, remove and retry rename.
+                // If target exists on older Windows semantics, back it up before replacing
+                // so a failed second rename can restore the original file.
                 if to.exists() {
-                    if let Err(remove_err) = fs::remove_file(to) {
-                        if remove_err.kind() != std::io::ErrorKind::NotFound {
+                    let backup = backup_path_for(to);
+                    match fs::rename(to, &backup) {
+                        Ok(()) => match rename_fn(from, to) {
+                            Ok(()) => {
+                                if let Err(remove_err) = fs::remove_file(&backup) {
+                                    if remove_err.kind() != io::ErrorKind::NotFound {
+                                        tracing::warn!(
+                                            path = %backup.display(),
+                                            "Failed to remove backup after atomic replace: {remove_err}"
+                                        );
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            Err(replace_err) => {
+                                if let Err(restore_err) = fs::rename(&backup, to) {
+                                    tracing::error!(
+                                        backup = %backup.display(),
+                                        target = %to.display(),
+                                        "Failed to restore backup after failed atomic replace: {restore_err}"
+                                    );
+                                }
+                                last_err = Some(replace_err);
+                            }
+                        },
+                        Err(backup_err) => {
                             tracing::warn!(
                                 path = %to.display(),
-                                "Failed to remove existing target during atomic replace: {remove_err}"
+                                backup = %backup.display(),
+                                "Failed to back up existing target during atomic replace: {backup_err}"
                             );
+                            last_err = Some(e);
                         }
                     }
-                    if fs::rename(from, to).is_ok() {
-                        return Ok(());
-                    }
+                } else {
+                    last_err = Some(e);
                 }
-                last_err = Some(e);
                 if attempt < 4 {
                     std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1)));
                 }
@@ -228,15 +270,44 @@ impl SimpleDownloadDestination {
         on_progress(Some(0));
 
         if expected < 0 {
-            let f = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&target)
-                .map_err(|e| EngineError::PrepareDestinationFailed(e.to_string()))?;
-            f.set_len(0)
-                .map_err(|e| EngineError::PrepareDestinationFailed(e.to_string()))?;
+            let f = if self.append_incomplete_ext {
+                let f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&target)
+                    .map_err(|e| EngineError::PrepareDestinationFailed(e.to_string()))?;
+                f.set_len(0)
+                    .map_err(|e| EngineError::PrepareDestinationFailed(e.to_string()))?;
+                f
+            } else {
+                match OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        let existing_len = fs::metadata(&target).map(|m| m.len()).unwrap_or(1);
+                        if existing_len > 0 {
+                            return Err(EngineError::PrepareDestinationFailed(format!(
+                                "refusing to truncate existing non-empty file '{}' for unknown-size download",
+                                target.display()
+                            )));
+                        }
+                        OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open(&target)
+                            .map_err(|e| EngineError::PrepareDestinationFailed(e.to_string()))?
+                    }
+                    Err(e) => {
+                        return Err(EngineError::PrepareDestinationFailed(e.to_string()));
+                    }
+                }
+            };
             *self.file_handle.lock() = Some(Arc::new(f));
             on_progress(Some(100));
             return Ok(());
@@ -656,5 +727,86 @@ mod tests {
         if cfg!(windows) {
             assert!(inc.to_string_lossy().encode_utf16().count() <= WINDOWS_MAX_FULL_PATH_LEN);
         }
+    }
+
+    #[test]
+    fn atomic_replace_restores_backup_when_replacement_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("new.part");
+        let dst = dir.path().join("target.bin");
+        fs::write(&src, b"new-data").unwrap();
+        fs::write(&dst, b"old-data").unwrap();
+
+        let res = atomic_replace_with(&src, &dst, |_from, _to| {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "simulated failure"))
+        });
+        assert!(res.is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"old-data");
+        assert_eq!(fs::read(&src).unwrap(), b"new-data");
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entries.len(), 2, "backup file must be restored and not left behind");
+    }
+
+    #[test]
+    fn atomic_replace_succeeds_via_backup_fallback_and_cleans_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("new.part");
+        let dst = dir.path().join("target.bin");
+        fs::write(&src, b"new-data").unwrap();
+        fs::write(&dst, b"old-data").unwrap();
+
+        let mut calls = 0usize;
+        let res = atomic_replace_with(&src, &dst, |from, to| {
+            calls += 1;
+            if calls == 1 {
+                Err(io::Error::new(io::ErrorKind::AlreadyExists, "simulate legacy windows"))
+            } else {
+                fs::rename(from, to)
+            }
+        });
+        assert!(res.is_ok());
+        assert_eq!(fs::read(&dst).unwrap(), b"new-data");
+        assert!(!src.exists());
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entries.len(), 1, "backup file must be deleted after successful replace");
+    }
+
+    #[test]
+    fn prepare_file_unknown_size_refuses_to_truncate_existing_final_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("existing.bin");
+        fs::write(&output, b"important-existing-content").unwrap();
+
+        let dest = SimpleDownloadDestination::new(output.clone(), 1, false, false);
+        dest.set_expected_size(-1);
+
+        let res = dest.prepare_file(|_| {});
+        assert!(res.is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"important-existing-content");
+    }
+
+    #[test]
+    fn prepare_file_unknown_size_allows_new_file_and_incomplete_part_truncate() {
+        let dir = tempfile::tempdir().unwrap();
+        let new_output = dir.path().join("fresh.bin");
+        let dest_fresh = SimpleDownloadDestination::new(new_output.clone(), 2, false, false);
+        dest_fresh.set_expected_size(-1);
+        assert!(dest_fresh.prepare_file(|_| {}).is_ok());
+        assert!(new_output.exists());
+        dest_fresh.close_handle();
+
+        let part_output = dir.path().join("with_part.bin");
+        let part_path = incomplete_file_path(&part_output, 3);
+        fs::write(&part_path, b"stale-partial").unwrap();
+        let dest_part = SimpleDownloadDestination::new(part_output, 3, true, false);
+        dest_part.set_expected_size(-1);
+        assert!(dest_part.prepare_file(|_| {}).is_ok());
+        assert_eq!(fs::read(&part_path).unwrap().len(), 0);
     }
 }

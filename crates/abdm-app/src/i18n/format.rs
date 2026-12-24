@@ -248,6 +248,13 @@ impl Strings {
         }
     }
 
+    pub fn fmt_delete_unfinished_temp_warning(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Temporary files for unfinished downloads will also be deleted.",
+            Locale::ZhCn => "未完成任务的本地临时文件将被一并删除。",
+        }
+    }
+
     pub fn fmt_browser_extension_submitted(&self, target: &str) -> String {
         match self.locale {
             Locale::En => format!(

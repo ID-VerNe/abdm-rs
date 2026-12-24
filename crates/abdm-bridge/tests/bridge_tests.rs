@@ -478,3 +478,163 @@ async fn end_to_end_native_messaging_forwards_to_live_http_bridge() {
 
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn rejects_non_json_content_type_on_mutating_endpoints() {
+    let backend = Arc::new(RecordingBackend::default());
+    let handle = IntegrationServer::new(backend.clone(), IntegrationSettings::new(0))
+        .start()
+        .await
+        .unwrap();
+    let base = format!("http://127.0.0.1:{}", handle.port());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let add_body = r#"{"items":[{"type":"http","link":"https://example.com/a.bin"}]}"#;
+    let resp = http
+        .post(format!("{base}/add"))
+        .header("content-type", "text/plain")
+        .body(add_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 415);
+
+    let resp = http
+        .post(format!("{base}/add"))
+        .body(add_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 415);
+
+    let headless_body = r#"{"downloadSource":{"type":"http","link":"https://example.com/b.bin"}}"#;
+    let resp = http
+        .post(format!("{base}/start-headless-download"))
+        .header("content-type", "text/plain")
+        .body(headless_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 415);
+
+    assert!(backend.ui_adds.lock().unwrap().is_empty());
+    assert!(backend.headless_adds.lock().unwrap().is_empty());
+
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cors_allows_extensions_and_loopback_and_rejects_third_party_origins() {
+    let backend = Arc::new(RecordingBackend::default());
+    let handle = IntegrationServer::new(backend, IntegrationSettings::new(0))
+        .start()
+        .await
+        .unwrap();
+    let base = format!("http://127.0.0.1:{}", handle.port());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Disallowed third-party origins receive no Access-Control-Allow-Origin header.
+    for origin in [
+        "https://evil.example.com",
+        "http://127.0.0.1.evil.com",
+        "http://localhost.evil.com:8080",
+    ] {
+        let resp = http
+            .get(format!("{base}/queues"))
+            .header("origin", origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(
+            !resp.headers().contains_key("access-control-allow-origin"),
+            "unexpected ACAO header for disallowed origin {origin}"
+        );
+    }
+
+    // Extension and loopback origins are allowed.
+    for origin in [
+        "chrome-extension://bbobopahenonfdgjgaleledndnnfhooj",
+        "moz-extension://12345678-1234-1234-1234-1234567890ab",
+        "safari-web-extension://abcdef",
+        "extension://some-id",
+        "http://127.0.0.1",
+        "http://127.0.0.1:15151",
+        "http://localhost:3000",
+    ] {
+        let resp = http
+            .get(format!("{base}/queues"))
+            .header("origin", origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(origin),
+            "expected ACAO echo for allowed origin {origin}"
+        );
+    }
+
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn api_token_enforced_when_configured() {
+    let backend = Arc::new(RecordingBackend::default());
+    let settings = IntegrationSettings::new(0).with_api_token("secret-token-42");
+    let handle = IntegrationServer::new(backend, settings)
+        .start()
+        .await
+        .unwrap();
+    let base = format!("http://127.0.0.1:{}", handle.port());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Missing token -> 401
+    let resp = http.get(format!("{base}/queues")).send().await.unwrap();
+    assert_eq!(resp.status(), 401);
+    let resp = http.post(format!("{base}/ping")).send().await.unwrap();
+    assert_eq!(resp.status(), 401);
+
+    // Wrong token -> 401
+    let resp = http
+        .post(format!("{base}/ping"))
+        .header(API_KEY_HEADER, "wrong-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+
+    // Valid X-Api-Key -> 200
+    let resp = http
+        .post(format!("{base}/ping"))
+        .header(API_KEY_HEADER, "secret-token-42")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // Valid Authorization: Bearer -> 200
+    let resp = http
+        .get(format!("{base}/queues"))
+        .header("authorization", "Bearer secret-token-42")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // Valid token + valid JSON on /add -> 200
+    let resp = http
+        .post(format!("{base}/add"))
+        .header("authorization", "Bearer secret-token-42")
+        .header("content-type", "application/json")
+        .body(r#"{"items":[{"type":"http","link":"https://example.com/ok.bin"}]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    handle.shutdown().await.unwrap();
+}

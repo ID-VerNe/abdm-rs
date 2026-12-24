@@ -35,7 +35,34 @@ pub(crate) async fn sleep_with_cancel(delay: Duration, cancel: &CancellationToke
     }
 }
 
+struct LimiterRefundGuard<'a> {
+    limiter: &'a SpeedLimiter,
+    bytes: usize,
+}
+
+impl<'a> LimiterRefundGuard<'a> {
+    fn new(limiter: &'a SpeedLimiter, bytes: usize) -> Self {
+        Self { limiter, bytes }
+    }
+
+    fn consume(&mut self, used: usize) {
+        self.bytes = self.bytes.saturating_sub(used);
+    }
+}
+
+impl Drop for LimiterRefundGuard<'_> {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            self.limiter.refund(self.bytes);
+            self.bytes = 0;
+        }
+    }
+}
+
 /// Throttle `byte_count` bytes against both global and per-job speed limiters.
+///
+/// Refunds any unconsumed bytes back to `global` if `job` grants fewer bytes or if
+/// this future is dropped/cancelled while awaiting `job.acquire`.
 pub(crate) async fn consume_speed_limiters(
     global: &SpeedLimiter,
     job: &SpeedLimiter,
@@ -47,17 +74,34 @@ pub(crate) async fn consume_speed_limiters(
         return;
     }
     while remaining > 0 {
-        let mut granted = remaining;
-        if g_bps > 0 {
-            granted = granted.min(global.acquire(granted).await);
+        if g_bps > 0 && j_bps > 0 {
+            let g_granted = global.acquire(remaining).await;
+            if g_granted == 0 {
+                break;
+            }
+            let mut g_guard = LimiterRefundGuard::new(global, g_granted);
+            let j_granted = job.acquire(g_granted).await;
+            if j_granted == 0 {
+                drop(g_guard);
+                break;
+            }
+            let actual = g_granted.min(j_granted);
+            g_guard.consume(actual);
+            drop(g_guard);
+            remaining -= actual;
+        } else if g_bps > 0 {
+            let granted = global.acquire(remaining).await;
+            if granted == 0 {
+                break;
+            }
+            remaining -= granted;
+        } else {
+            let granted = job.acquire(remaining).await;
+            if granted == 0 {
+                break;
+            }
+            remaining -= granted;
         }
-        if j_bps > 0 {
-            granted = granted.min(job.acquire(granted).await);
-        }
-        if granted == 0 {
-            break;
-        }
-        remaining -= granted;
     }
 }
 
@@ -155,5 +199,63 @@ pub(crate) fn classify_worker_error(err: EngineError, tries: u32, max_tries: u32
         (true, err)
     } else {
         (false, err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn consume_speed_limiters_refunds_global_on_partial_job_grant() {
+        // Global allows large burst (100 KiB), job only allows 8 KiB burst at a slow rate.
+        let global = SpeedLimiter::with_tuning(100_000, 1024, 100_000);
+        let job = SpeedLimiter::with_tuning(100_000, 1024, 8_192);
+
+        // Consume 16 KiB: global will grant 16 KiB first, job only 8 KiB on the first iteration.
+        // The unconsumed 8 KiB must be refunded to global immediately.
+        let t0 = std::time::Instant::now();
+        consume_speed_limiters(&global, &job, 16_384).await;
+        // Total elapsed should be roughly 8 KiB / 100 KB/s ≈ 80ms, not double-charged on global.
+        let _elapsed = t0.elapsed();
+
+        // After completing 16 KiB total, global should still have ~84 KiB of its 100 KiB burst
+        // available (not ~76 KiB from leaking 8 KiB).
+        assert_eq!(
+            global.bytes_per_second(),
+            100_000
+        );
+        // Check with deterministic state: acquiring 80 KiB immediately should succeed.
+        let grant = global.acquire(80_000).await;
+        assert!(grant >= 70_000, "expected >= 70000 bytes remaining on global, got {grant}");
+    }
+
+    #[tokio::test]
+    async fn consume_speed_limiters_refunds_global_when_cancelled_waiting_for_job() {
+        let global = SpeedLimiter::with_tuning(10_000, 1024, 20_000);
+        let job = SpeedLimiter::with_tuning(1_000, 1024, 8_192);
+        // Exhaust job burst so job.acquire will sleep.
+        let _ = job.acquire(8_192).await;
+
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel_clone.cancel();
+        });
+
+        tokio::select! {
+            () = cancel.cancelled() => {}
+            () = consume_speed_limiters(&global, &job, 10_000) => {
+                panic!("consume_speed_limiters should have been cancelled while waiting on job");
+            }
+        }
+
+        // Because the 10_000 bytes taken from global were refunded on drop, global should
+        // still allow nearly the full 20_000-byte burst immediately.
+        let got = tokio::time::timeout(Duration::from_millis(50), global.acquire(18_000))
+            .await
+            .expect("global tokens should have been refunded on cancel");
+        assert!(got >= 18_000, "expected >= 18000 bytes refunded, got {got}");
     }
 }

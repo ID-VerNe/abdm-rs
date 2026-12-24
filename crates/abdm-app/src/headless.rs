@@ -80,6 +80,7 @@ pub async fn run_headless_download(args: DownloadArgs) -> Result<()> {
         password: None,
         download_page: args.referer.clone(),
         user_agent: user_agent.clone(),
+        if_range: None,
     };
 
     let probe_info = manager.probe_url(&probe_creds).await.ok();

@@ -691,6 +691,22 @@ fn content_disposition_and_url_filename_extraction() {
         Some("文件.zip")
     );
     assert_eq!(extract_file_name_from_url("https://example.com/"), None);
+
+    // Plain `filename=` must NOT perform percent-decoding (RFC 6266).
+    assert_eq!(
+        extract_file_name_from_content_disposition(
+            r#"attachment; filename="report%20100%25.pdf""#
+        )
+        .as_deref(),
+        Some("report%20100%25.pdf")
+    );
+    assert_eq!(
+        extract_file_name_from_content_disposition(
+            r#"attachment; filename="=?UTF-8?Q?a=2520b.txt?=""#
+        )
+        .as_deref(),
+        Some("a%20b.txt")
+    );
 }
 
 #[test]
@@ -714,6 +730,20 @@ fn sanitize_windows_filename_handles_illegal_and_reserved_names() {
     let sanitized = sanitize_windows_filename(&long_name);
     assert!(sanitized.ends_with(".zip"));
     assert!(sanitized.encode_utf16().count() <= 255);
+
+    // DEL (0x7F), C1 controls (0x80..=0x9F), and Unicode bidi controls must be replaced.
+    assert_eq!(sanitize_windows_filename("foo\x7fbar.txt"), "foo_bar.txt");
+    assert_eq!(sanitize_windows_filename("foo\u{0085}bar.txt"), "foo_bar.txt");
+    assert_eq!(
+        sanitize_windows_filename("invoice\u{202E}fdp.exe"),
+        "invoice_fdp.exe"
+    );
+    assert_eq!(
+        sanitize_windows_filename("a\u{200E}b\u{200F}c\u{202A}d\u{2066}e\u{2069}f.bin"),
+        "a_b_c_d_e_f.bin"
+    );
+    assert!(!is_valid_windows_filename("invoice\u{202E}fdp.exe"));
+    assert!(!is_valid_windows_filename("foo\x7fbar.txt"));
 }
 
 // ---------------------------------------------------------------------------

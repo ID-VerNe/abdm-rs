@@ -117,6 +117,7 @@ pub(super) async fn run_part_pool(
     parts: &Arc<RwLock<Vec<Arc<RangedPartState>>>>,
     supports_concurrent: bool,
     strict_mode: bool,
+    if_range: Option<String>,
     job_limiter: &SpeedLimiter,
     cancel: &CancellationToken,
     retry_base_delay: Duration,
@@ -149,8 +150,13 @@ pub(super) async fn run_part_pool(
             };
 
             let part_id = worker.snapshot_part().get_id();
-            let download_id = item.read().id;
-            let creds = RequestCredentials::from_http_creds(&item.read().credentials());
+            let (download_id, mut creds, expected_total_length) = {
+                let it = item.read();
+                let c = RequestCredentials::from_http_creds(&it.credentials());
+                let len = (it.content_length >= 0).then_some(it.content_length);
+                (it.id, c, len)
+            };
+            creds.if_range = if_range.clone();
             let client = client.clone();
             let dest = Arc::clone(destination);
             let global_limiter = ctx.global_speed_limiter.clone();
@@ -168,6 +174,7 @@ pub(super) async fn run_part_pool(
                     dest,
                     supports_concurrent,
                     strict_mode,
+                    expected_total_length,
                     global_limiter,
                     job_limiter,
                     token,

@@ -137,8 +137,7 @@ pub fn extract_file_name_from_content_disposition(header_value: &str) -> Option<
             .or_else(|| caps.name("unquoted"))
             .map(|m| m.as_str())?;
         let unescaped = raw.replace(r#"\""#, "\"").replace(r"\\", "\\");
-        let mime_decoded = decode_mime_words(&unescaped);
-        let final_name = decode_rfc5987_percent_encoding(&mime_decoded).unwrap_or(mime_decoded);
+        let final_name = decode_mime_words(&unescaped);
         if !final_name.is_empty() {
             return Some(final_name);
         }
@@ -165,7 +164,8 @@ pub fn extract_file_name_from_url(url_str: &str) -> Option<String> {
 /// Sanitizes an arbitrary filename so it is safe on Windows NTFS/FAT filesystems.
 ///
 /// - Strips directory traversal path components (`/` or `\`), keeping the basename.
-/// - Replaces `<>:"/\|?*` and ASCII control characters (`0x00..=0x1F`) with `_`.
+/// - Replaces `<>:"/\|?*`, ASCII/C1 control characters (`0x00..=0x1F`, `0x7F`, `0x80..=0x9F`),
+///   and Unicode bidi control characters (`U+200E`, `U+200F`, `U+202A..=U+202E`, `U+2066..=U+2069`) with `_`.
 /// - Trims leading/trailing whitespace and trailing dots.
 /// - Prefixes Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`).
 /// - Truncates long names to 255 UTF-16 code units while preserving the extension.
@@ -181,7 +181,10 @@ pub fn sanitize_windows_filename(name: &str) -> String {
         .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if (c as u32) <= 0x1F => '_',
+            c if (c as u32) <= 0x1F || (c as u32) == 0x7F || (0x80..=0x9F).contains(&(c as u32)) => {
+                '_'
+            }
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '_',
             c => c,
         })
         .collect();

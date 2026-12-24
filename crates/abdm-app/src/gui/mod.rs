@@ -44,7 +44,7 @@ use crate::theme::{
     apply_theme, configure_windows_fonts, AppThemeKind, ThemePalette, ThemePreference,
 };
 use crate::updater;
-use crate::view_model::{filter_and_sort_rows, SidebarFilter, SortColumn, SortOrder};
+use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::{AddDialogState, AddDialogWindowMeta};
 use category_dialog::CategoryDialogState;
 use delete_confirm::DeleteConfirmState;
@@ -52,6 +52,7 @@ use progress_dialog::ProgressWindowMeta;
 use queue_dialog::QueueDialogState;
 use selection::SelectionState;
 use settings_dialog::{SettingsDraft, SettingsTab};
+use state::{DeleteBatchResult, RowsCache};
 use widgets::build_http_config;
 
 const MUTEX_NAME: &str = "ABDM-rs-SingleInstance";
@@ -125,6 +126,8 @@ pub struct AbdmApp {
     backend: Arc<AppIntegrationBackend>,
     running_queues: HashSet<i64>,
     queue_start_rx: mpsc::UnboundedReceiver<i64>,
+    delete_result_tx: mpsc::UnboundedSender<DeleteBatchResult>,
+    delete_result_rx: mpsc::UnboundedReceiver<DeleteBatchResult>,
     // Drop order matters: close the wake channel before releasing the mutex
     // so a new primary can never inherit an event still watched by this app.
     _wake_listener: Option<WakeListener>,
@@ -147,6 +150,7 @@ pub struct AbdmApp {
     selection: SelectionState,
     scroll_to_selected: bool,
     snapshot: MonitorSnapshot,
+    rows_cache: RowsCache,
     open_progress_windows: HashSet<DownloadId>,
     pending_progress_opens: HashMap<DownloadId, std::time::Instant>,
     progress_window_meta: ProgressWindowMeta,
@@ -309,6 +313,7 @@ impl AbdmApp {
         });
 
         let (queue_start_tx, queue_start_rx) = mpsc::unbounded_channel();
+        let (delete_result_tx, delete_result_rx) = mpsc::unbounded_channel();
         let active_bridge_port = Arc::new(AtomicU16::new(0));
         let backend = Arc::new(
             AppIntegrationBackend::new(
@@ -366,6 +371,8 @@ impl AbdmApp {
             backend,
             running_queues: HashSet::new(),
             queue_start_rx,
+            delete_result_tx,
+            delete_result_rx,
             _wake_listener: wake_listener,
             wake_pending,
             _single_instance: single_instance,
@@ -385,6 +392,7 @@ impl AbdmApp {
             selection: SelectionState::default(),
             scroll_to_selected: false,
             snapshot: MonitorSnapshot::default(),
+            rows_cache: RowsCache::default(),
             open_progress_windows: HashSet::new(),
             pending_progress_opens: HashMap::new(),
             progress_window_meta: ProgressWindowMeta::default(),
@@ -601,13 +609,16 @@ impl eframe::App for AbdmApp {
             self.snapshot = mon.snapshot();
         }
         self.handle_incoming_events(ctx);
+        self.handle_delete_results(ctx);
         self.tick_queues();
         self.update_keep_awake();
         self.tick_update_scheduler(ctx);
 
-        let rows = self.build_rows();
-        let filtered =
-            filter_and_sort_rows(&rows, &self.filter, &self.search, self.sort_col, self.sort_order);
+        let (rows, filtered_indices) = self.get_or_rebuild_rows();
+        let filtered: Vec<&crate::view_model::RowSummary> = filtered_indices
+            .iter()
+            .map(|&idx| &rows[idx])
+            .collect();
         let visible_ids: Vec<DownloadId> = filtered.iter().map(|row| row.id).collect();
         self.selection.retain_visible(&visible_ids);
 

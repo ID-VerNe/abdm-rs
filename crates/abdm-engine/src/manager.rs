@@ -443,11 +443,12 @@ impl DownloadManager {
             .filter(|j| j.status().is_active())
             .cloned()
             .collect();
-        for job in active_jobs {
+        futures_util::future::join_all(active_jobs.into_iter().map(|job| async move {
             if let Err(e) = job.pause().await {
                 tracing::warn!(download_id = job.id(), "Failed to pause download: {e}");
             }
-        }
+        }))
+        .await;
         Ok(())
     }
 
@@ -462,13 +463,27 @@ impl DownloadManager {
             return Ok(());
         };
 
-        let remove_output = if item.status() == DownloadStatus::Completed {
-            also_remove_file
-        } else {
-            true
-        };
-
         let existing_job = self.jobs.read().get(&id).cloned();
+        if !also_remove_file {
+            if let Some(j) = existing_job.as_ref() {
+                // Ensure any in-flight completion finishes transitioning to `Finished`
+                // before we decide whether to delete the output file.
+                let _ = j.pause().await;
+            }
+        }
+        let mem_completed = existing_job
+            .as_ref()
+            .map(|j| {
+                j.status() == DownloadJobStatus::Finished
+                    || j.download_item().status() == DownloadStatus::Completed
+            })
+            .unwrap_or(false);
+
+        let remove_output = should_remove_output_file(
+            item.status(),
+            mem_completed,
+            also_remove_file,
+        );
         let job = match existing_job {
             Some(j) => j,
             None => {
@@ -736,6 +751,18 @@ fn pick_unique_name(
     }
 }
 
+fn should_remove_output_file(
+    persisted_status: DownloadStatus,
+    mem_completed: bool,
+    also_remove_file: bool,
+) -> bool {
+    if mem_completed || persisted_status == DownloadStatus::Completed {
+        also_remove_file
+    } else {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -821,5 +848,159 @@ mod tests {
             numbered.file_name().unwrap().to_str().unwrap(),
             "overflow_1.bin"
         );
+    }
+
+    struct StubJob {
+        item: DownloadItem,
+        status: DownloadJobStatus,
+        pause_barrier: Option<Arc<tokio::sync::Barrier>>,
+        removed_with_file: Arc<std::sync::Mutex<Option<bool>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl DownloadJob for StubJob {
+        fn id(&self) -> DownloadId {
+            self.item.id()
+        }
+        fn download_item(&self) -> DownloadItem {
+            self.item.clone()
+        }
+        fn status(&self) -> DownloadJobStatus {
+            self.status.clone()
+        }
+        fn downloaded_bytes(&self) -> i64 {
+            0
+        }
+        fn progress_snapshot(&self) -> JobProgressSnapshot {
+            JobProgressSnapshot {
+                item: self.item.clone(),
+                status: self.status.clone(),
+                downloaded_bytes: 0,
+                support_resume: None,
+                parts: Vec::new(),
+                is_hls: false,
+                duration: None,
+                total_segments: 0,
+                completed_segments: 0,
+            }
+        }
+        fn output_file(&self) -> PathBuf {
+            self.item.file_path()
+        }
+        async fn boot(&self) -> EngineResult<()> {
+            Ok(())
+        }
+        async fn resume(&self) -> EngineResult<()> {
+            Ok(())
+        }
+        async fn pause(&self) -> EngineResult<()> {
+            if let Some(ref barrier) = self.pause_barrier {
+                barrier.wait().await;
+            }
+            Ok(())
+        }
+        async fn reset(&self) -> EngineResult<()> {
+            Ok(())
+        }
+        async fn on_removed(&self, remove_output_file: bool) {
+            *self.removed_with_file.lock().unwrap() = Some(remove_output_file);
+        }
+        fn reload_settings(&self) {}
+        async fn update_item(
+            &self,
+            _updater: Box<dyn for<'a> FnOnce(&'a mut DownloadItem) + Send>,
+            _extra_config: Option<DownloadJobExtraConfig>,
+        ) -> EngineResult<DownloadItem> {
+            Ok(self.item.clone())
+        }
+        async fn apply_extra_config(
+            &self,
+            _extra_config: DownloadJobExtraConfig,
+        ) -> EngineResult<()> {
+            Ok(())
+        }
+        fn current_parts(&self) -> abdm_core::Parts {
+            abdm_core::Parts::Ranged { list: Vec::new() }
+        }
+        async fn save_state(&self) -> EngineResult<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn should_remove_output_file_respects_mem_completed_over_stale_persisted_status() {
+        assert!(!should_remove_output_file(
+            DownloadStatus::Downloading,
+            true,
+            false
+        ));
+        assert!(should_remove_output_file(
+            DownloadStatus::Downloading,
+            true,
+            true
+        ));
+        assert!(should_remove_output_file(
+            DownloadStatus::Downloading,
+            false,
+            false
+        ));
+        assert!(!should_remove_output_file(
+            DownloadStatus::Completed,
+            false,
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn remove_inner_preserves_file_when_job_is_finished_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: StoragePaths::new(dir.path().join("store")),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let mut item = http_item(1, dir.path(), "done.bin");
+        item.set_status(DownloadStatus::Downloading); // stale persisted status
+        manager.download_storage.add(&item).await.unwrap();
+
+        let removed_with_file = Arc::new(std::sync::Mutex::new(None));
+        let stub = Arc::new(StubJob {
+            item: item.clone(),
+            status: DownloadJobStatus::Finished,
+            pause_barrier: None,
+            removed_with_file: Arc::clone(&removed_with_file),
+        });
+        manager.jobs.write().insert(1, stub);
+
+        manager.remove(1, false).await.unwrap();
+        assert_eq!(*removed_with_file.lock().unwrap(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn pause_all_runs_jobs_concurrently() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: StoragePaths::new(dir.path().join("store")),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // A barrier of 2 will deadlock/timeout if pause_all runs sequentially.
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        for id in [1, 2] {
+            let item = http_item(id, dir.path(), &format!("f{id}.bin"));
+            let stub = Arc::new(StubJob {
+                item,
+                status: DownloadJobStatus::Downloading,
+                pause_barrier: Some(Arc::clone(&barrier)),
+                removed_with_file: Arc::new(std::sync::Mutex::new(None)),
+            });
+            manager.jobs.write().insert(id, stub);
+        }
+
+        let res = tokio::time::timeout(Duration::from_secs(2), manager.pause_all()).await;
+        assert!(res.is_ok(), "pause_all must pause active jobs concurrently");
+        assert!(res.unwrap().is_ok());
     }
 }

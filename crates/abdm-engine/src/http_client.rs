@@ -11,7 +11,10 @@ use abdm_core::{
 };
 use base64::Engine as _;
 use parking_lot::RwLock;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, RANGE, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, IF_RANGE, RANGE,
+    USER_AGENT,
+};
 use reqwest::{Client, Method, Response};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +33,8 @@ pub struct RequestCredentials {
     pub password: Option<String>,
     pub download_page: Option<String>,
     pub user_agent: Option<String>,
+    /// Optional ETag or HTTP-date sent as `If-Range` on ranged requests.
+    pub if_range: Option<String>,
 }
 
 impl RequestCredentials {
@@ -48,6 +53,7 @@ impl RequestCredentials {
             password: c.password.clone(),
             download_page: c.download_page.clone(),
             user_agent: c.user_agent.clone(),
+            if_range: None,
         }
     }
 
@@ -59,10 +65,15 @@ impl RequestCredentials {
             password: c.password.clone(),
             download_page: c.download_page.clone(),
             user_agent: c.user_agent.clone(),
+            if_range: None,
         }
     }
 
     pub fn from_download_item(item: &abdm_core::DownloadItem) -> Self {
+        let if_range = match item {
+            abdm_core::DownloadItem::Http(h) => h.server_etag.clone(),
+            _ => None,
+        };
         Self {
             link: item.link().to_string(),
             headers: item.headers().cloned(),
@@ -70,6 +81,7 @@ impl RequestCredentials {
             password: item.password().map(ToString::to_string),
             download_page: item.download_page().map(ToString::to_string),
             user_agent: item.user_agent().map(ToString::to_string),
+            if_range,
         }
     }
 }
@@ -375,6 +387,14 @@ impl HttpDownloaderClient {
             };
             if let Ok(v) = HeaderValue::from_str(&range_str) {
                 headers.insert(RANGE, v);
+            }
+            if !headers.contains_key(IF_RANGE) {
+                if let Some(ir) = creds.if_range.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    if let Ok(v) = HeaderValue::from_str(ir) {
+                        headers.insert(IF_RANGE, v);
+                    }
+                }
             }
         }
 
@@ -811,5 +831,20 @@ mod tests {
 
         target_task.abort();
         proxy_task.abort();
+    }
+
+    #[test]
+    fn build_headers_includes_if_range_only_when_range_present() {
+        let client = HttpDownloaderClient::new(HttpClientConfig::default()).unwrap();
+        let mut creds = RequestCredentials::new("https://example.test/file.bin");
+        creds.if_range = Some("\"etag-123\"".to_string());
+
+        let no_range = client.build_headers(&creds, None);
+        assert!(no_range.get(RANGE).is_none());
+        assert!(no_range.get(IF_RANGE).is_none());
+
+        let with_range = client.build_headers(&creds, Some((100, Some(199))));
+        assert_eq!(with_range.get(RANGE).unwrap(), "bytes=100-199");
+        assert_eq!(with_range.get(IF_RANGE).unwrap(), "\"etag-123\"");
     }
 }

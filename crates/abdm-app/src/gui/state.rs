@@ -1,15 +1,280 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use abdm_core::{DownloadId, DownloadJobStatus, QueueModel};
+use abdm_core::{Category, DownloadId, DownloadJobStatus, QueueModel};
 use abdm_engine::MonitorSnapshot;
 use abdm_win::keep_awake::KeepAwakeGuard;
+use parking_lot::RwLock;
 
 use super::delete_confirm::{DeleteConfirmState, DeleteTarget};
+use super::selection::SelectionState;
 use super::widgets::{map_job_status, RowAction};
 use super::{AbdmApp, ToastKind};
 use crate::backend::UiIncomingEvent;
-use crate::view_model::{RowStatusKind, RowSummary};
+use crate::view_model::{
+    filter_and_sort_rows, RowStatusKind, RowSummary, SidebarFilter, SortColumn, SortOrder,
+};
+
+pub(super) struct DeleteResult {
+    pub id: DownloadId,
+    pub name: String,
+    pub result: Result<(), String>,
+}
+
+pub(super) struct DeleteBatchResult {
+    pub results: Vec<DeleteResult>,
+}
+
+pub(super) fn should_block_main_shortcuts(
+    has_delete_confirm: bool,
+    has_category_dialog: bool,
+    has_queue_dialog: bool,
+    has_settings_dialog: bool,
+    has_add_dialog: bool,
+    wants_keyboard_input: bool,
+) -> bool {
+    has_delete_confirm
+        || has_category_dialog
+        || has_queue_dialog
+        || has_settings_dialog
+        || has_add_dialog
+        || wants_keyboard_input
+}
+
+fn hash_job_status(status: &DownloadJobStatus, hasher: &mut DefaultHasher) {
+    match status {
+        DownloadJobStatus::Downloading => 0u8.hash(hasher),
+        DownloadJobStatus::Retrying {
+            time_until_retry_ms,
+        } => {
+            1u8.hash(hasher);
+            time_until_retry_ms.hash(hasher);
+        }
+        DownloadJobStatus::Resuming => 2u8.hash(hasher),
+        DownloadJobStatus::PreparingFile { percent } => {
+            3u8.hash(hasher);
+            percent.hash(hasher);
+        }
+        DownloadJobStatus::Canceled { reason, is_normal } => {
+            4u8.hash(hasher);
+            reason.hash(hasher);
+            is_normal.hash(hasher);
+        }
+        DownloadJobStatus::Idle => 5u8.hash(hasher),
+        DownloadJobStatus::Finished => 6u8.hash(hasher),
+    }
+}
+
+pub(super) fn compute_rows_fingerprint(
+    snapshot: &MonitorSnapshot,
+    cats: &[Category],
+    item_cats: &HashMap<DownloadId, i64>,
+    queues: &[QueueModel],
+    none_label: &str,
+    use_average_speed: bool,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    none_label.hash(&mut hasher);
+    use_average_speed.hash(&mut hasher);
+
+    snapshot.active.len().hash(&mut hasher);
+    for a in &snapshot.active {
+        a.id.hash(&mut hasher);
+        a.name.hash(&mut hasher);
+        a.download_link.hash(&mut hasher);
+        a.folder.hash(&mut hasher);
+        a.content_length.hash(&mut hasher);
+        a.percent.hash(&mut hasher);
+        a.speed.hash(&mut hasher);
+        a.average_speed.hash(&mut hasher);
+        a.remaining_time.hash(&mut hasher);
+        hash_job_status(&a.status, &mut hasher);
+        a.is_waiting.hash(&mut hasher);
+        a.progress.hash(&mut hasher);
+        a.date_added.hash(&mut hasher);
+    }
+
+    snapshot.completed.len().hash(&mut hasher);
+    for c in &snapshot.completed {
+        c.id.hash(&mut hasher);
+        c.name.hash(&mut hasher);
+        c.download_link.hash(&mut hasher);
+        c.folder.hash(&mut hasher);
+        c.content_length.hash(&mut hasher);
+        c.date_added.hash(&mut hasher);
+    }
+
+    cats.len().hash(&mut hasher);
+    for cat in cats {
+        cat.id.hash(&mut hasher);
+        cat.name.hash(&mut hasher);
+    }
+
+    // Order-independent hash for item_categories so iteration order never causes churn.
+    item_cats.len().hash(&mut hasher);
+    let mut ic_acc: u64 = 0;
+    for (&id, &cid) in item_cats {
+        let mut entry = DefaultHasher::new();
+        id.hash(&mut entry);
+        cid.hash(&mut entry);
+        ic_acc = ic_acc.wrapping_add(entry.finish());
+    }
+    ic_acc.hash(&mut hasher);
+
+    queues.len().hash(&mut hasher);
+    for q in queues {
+        q.id.hash(&mut hasher);
+        q.queue_items.hash(&mut hasher);
+    }
+
+    hasher.finish()
+}
+
+pub(super) struct RowsCache {
+    dirty: bool,
+    rows_key: Option<u64>,
+    filter: SidebarFilter,
+    search: String,
+    sort_col: SortColumn,
+    sort_order: SortOrder,
+    rows: Arc<Vec<RowSummary>>,
+    filtered_indices: Arc<Vec<usize>>,
+    #[cfg(test)]
+    pub rows_rebuilds: u64,
+    #[cfg(test)]
+    pub filter_rebuilds: u64,
+}
+
+impl Default for RowsCache {
+    fn default() -> Self {
+        Self {
+            dirty: true,
+            rows_key: None,
+            filter: SidebarFilter::All,
+            search: String::new(),
+            sort_col: SortColumn::DateAdded,
+            sort_order: SortOrder::Desc,
+            rows: Arc::new(Vec::new()),
+            filtered_indices: Arc::new(Vec::new()),
+            #[cfg(test)]
+            rows_rebuilds: 0,
+            #[cfg(test)]
+            filter_rebuilds: 0,
+        }
+    }
+}
+
+impl RowsCache {
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn get_or_rebuild(
+        &mut self,
+        rows_key: u64,
+        filter: &SidebarFilter,
+        search: &str,
+        sort_col: SortColumn,
+        sort_order: SortOrder,
+        build: impl FnOnce() -> Vec<RowSummary>,
+    ) -> (Arc<Vec<RowSummary>>, Arc<Vec<usize>>) {
+        let rows_changed = self.dirty || self.rows_key != Some(rows_key);
+        if rows_changed {
+            self.rows = Arc::new(build());
+            self.rows_key = Some(rows_key);
+            self.dirty = false;
+            #[cfg(test)]
+            {
+                self.rows_rebuilds += 1;
+            }
+        }
+
+        let view_changed = rows_changed
+            || self.filter != *filter
+            || self.search != search
+            || self.sort_col != sort_col
+            || self.sort_order != sort_order;
+        if view_changed {
+            let filtered = filter_and_sort_rows(&self.rows, filter, search, sort_col, sort_order);
+            let id_to_idx: HashMap<DownloadId, usize> = self
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.id, i))
+                .collect();
+            let indices: Vec<usize> = filtered
+                .iter()
+                .filter_map(|r| id_to_idx.get(&r.id).copied())
+                .collect();
+            self.filtered_indices = Arc::new(indices);
+            self.filter = filter.clone();
+            self.search.clear();
+            self.search.push_str(search);
+            self.sort_col = sort_col;
+            self.sort_order = sort_order;
+            #[cfg(test)]
+            {
+                self.filter_rebuilds += 1;
+            }
+        }
+
+        (Arc::clone(&self.rows), Arc::clone(&self.filtered_indices))
+    }
+}
+
+pub(super) fn apply_delete_outcomes(
+    snapshot: &mut MonitorSnapshot,
+    open_progress_windows: &mut HashSet<DownloadId>,
+    pending_progress_opens: &mut HashMap<DownloadId, std::time::Instant>,
+    selection: &mut SelectionState,
+    item_categories: &RwLock<HashMap<DownloadId, i64>>,
+    categories: &RwLock<Vec<Category>>,
+    results: &[DeleteResult],
+) -> (usize, bool, Option<String>) {
+    let mut removed = 0usize;
+    let mut cat_changed = false;
+    let mut first_error: Option<String> = None;
+
+    for res in results {
+        match &res.result {
+            Ok(()) => {
+                removed += 1;
+                let id = res.id;
+                snapshot.active.retain(|a| a.id != id);
+                snapshot.completed.retain(|c| c.id != id);
+                snapshot.active_count = snapshot
+                    .active
+                    .iter()
+                    .filter(|a| a.status.is_active())
+                    .count();
+                open_progress_windows.remove(&id);
+                pending_progress_opens.remove(&id);
+                if selection.contains(id) {
+                    selection.remove(id);
+                }
+                item_categories.write().remove(&id);
+                let mut cats = categories.write();
+                for cat in cats.iter_mut() {
+                    let before = cat.items.len();
+                    cat.remove_item(id);
+                    if cat.items.len() != before {
+                        cat_changed = true;
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(download_id = res.id, "Failed to remove download: {err}");
+                if first_error.is_none() {
+                    first_error = Some(err.clone());
+                }
+            }
+        }
+    }
+
+    (removed, cat_changed, first_error)
+}
 
 /// Projects the monitor snapshot into table rows. Pure so ordering, fallback
 /// category labels, speed selection and error mapping are unit-testable without
@@ -173,20 +438,103 @@ pub(super) fn next_row_selection(current: Option<usize>, len: usize, up: bool) -
 }
 
 impl AbdmApp {
-    pub(super) fn build_rows(&self) -> Vec<RowSummary> {
-        let cats = self.categories.read();
-        let cat_names: HashMap<i64, String> = cats.iter().map(|c| (c.id, c.name.clone())).collect();
-        let item_cats = self.item_categories.read();
+    pub(super) fn get_or_rebuild_rows(&mut self) -> (Arc<Vec<RowSummary>>, Arc<Vec<usize>>) {
         let qm = self.manager.queue_manager();
-
-        build_rows_from_snapshot(
+        let queues = qm.get_all();
+        let cats = self.categories.read();
+        let item_cats = self.item_categories.read();
+        let rows_key = compute_rows_fingerprint(
             &self.snapshot,
-            &cat_names,
+            &cats,
             &item_cats,
+            &queues,
             self.strings.common.none,
             self.settings.use_average_speed,
-            &|id| qm.find_item_in_queue(id),
+        );
+        let cat_names_ref = &*cats;
+        let item_cats_ref = &*item_cats;
+        let snapshot = &self.snapshot;
+        let none_label = self.strings.common.none;
+        let use_average_speed = self.settings.use_average_speed;
+
+        self.rows_cache.get_or_rebuild(
+            rows_key,
+            &self.filter,
+            &self.search,
+            self.sort_col,
+            self.sort_order,
+            || {
+                let cat_names: HashMap<i64, String> = cat_names_ref
+                    .iter()
+                    .map(|c| (c.id, c.name.clone()))
+                    .collect();
+                build_rows_from_snapshot(
+                    snapshot,
+                    &cat_names,
+                    item_cats_ref,
+                    none_label,
+                    use_average_speed,
+                    &|id| qm.find_item_in_queue(id),
+                )
+            },
         )
+    }
+
+    pub(super) fn handle_delete_results(&mut self, ctx: &egui::Context) {
+        let s = self.strings;
+        let mut any_removed = false;
+        let mut any_cat_changed = false;
+        let mut first_error: Option<String> = None;
+        let mut total_removed = 0usize;
+        let mut total_batches_single_name: Option<String> = None;
+        let mut total_targets = 0usize;
+
+        while let Ok(batch) = self.delete_result_rx.try_recv() {
+            total_targets += batch.results.len();
+            if total_targets == 1 {
+                total_batches_single_name = batch.results.first().map(|r| r.name.clone());
+            }
+            let (removed, cat_changed, batch_err) = apply_delete_outcomes(
+                &mut self.snapshot,
+                &mut self.open_progress_windows,
+                &mut self.pending_progress_opens,
+                &mut self.selection,
+                &self.item_categories,
+                &self.categories,
+                &batch.results,
+            );
+            total_removed += removed;
+            if removed > 0 {
+                any_removed = true;
+            }
+            if cat_changed {
+                any_cat_changed = true;
+            }
+            if first_error.is_none() {
+                first_error = batch_err;
+            }
+        }
+
+        if total_targets == 0 {
+            return;
+        }
+        if any_cat_changed {
+            self.persist_categories();
+        }
+        if any_removed {
+            self.rows_cache.mark_dirty();
+            self.refresh_snapshot_now();
+        }
+        ctx.request_repaint();
+        if let Some(err) = first_error {
+            self.set_toast(ToastKind::Error, err);
+        } else if total_targets == 1 {
+            if let Some(name) = total_batches_single_name {
+                self.set_toast(ToastKind::Success, s.fmt_removed_item(&name));
+            }
+        } else if total_removed > 0 {
+            self.set_toast(ToastKind::Success, s.fmt_removed_items(total_removed));
+        }
     }
 
     pub(super) fn tick_queues(&mut self) {
@@ -303,11 +651,14 @@ impl AbdmApp {
             return;
         }
 
-        let any_dialog_open = self.delete_confirm.is_some()
-            || self.category_dialog.is_some()
-            || self.queue_dialog.is_some()
-            || self.settings_dialog.is_some();
-        if any_dialog_open || ctx.wants_keyboard_input() {
+        if should_block_main_shortcuts(
+            self.delete_confirm.is_some(),
+            self.category_dialog.is_some(),
+            self.queue_dialog.is_some(),
+            self.settings_dialog.is_some(),
+            self.add_dialog.is_some(),
+            ctx.wants_keyboard_input(),
+        ) {
             return;
         }
 
@@ -445,64 +796,31 @@ impl AbdmApp {
         targets: &[DeleteTarget],
         also_delete_file: bool,
     ) {
-        let s = self.strings;
-        let mut removed = 0usize;
-        let mut first_error: Option<String> = None;
-        for target in targets {
-            self.remove_item_from_local_state(target.id);
-            let delete_local_file = also_delete_file && target.is_finished;
-            match self.rt.block_on(self.manager.remove(target.id, delete_local_file)) {
-                Ok(()) => removed += 1,
-                Err(e) => {
-                    tracing::warn!(download_id = target.id, "Failed to remove download: {e}");
-                    if first_error.is_none() {
-                        first_error = Some(format!("{e}"));
-                    }
-                }
-            }
-        }
-        self.refresh_snapshot_now();
-        ctx.request_repaint();
-        if let Some(err) = first_error {
-            self.set_toast(ToastKind::Error, err);
-        } else if targets.len() == 1 {
-            if let Some(target) = targets.first() {
-                self.set_toast(ToastKind::Success, s.fmt_removed_item(&target.name));
-            }
-        } else if removed > 0 {
-            self.set_toast(ToastKind::Success, s.fmt_removed_items(removed));
-        }
-    }
-
-    fn remove_item_from_local_state(&mut self, id: DownloadId) {
-        self.snapshot.active.retain(|a| a.id != id);
-        self.snapshot.completed.retain(|c| c.id != id);
-        self.snapshot.active_count = self
-            .snapshot
-            .active
+        let mgr = Arc::clone(&self.manager);
+        let tx = self.delete_result_tx.clone();
+        let egui_ctx = ctx.clone();
+        let tasks: Vec<(DownloadId, String, bool)> = targets
             .iter()
-            .filter(|a| a.status.is_active())
-            .count();
-        self.open_progress_windows.remove(&id);
-        self.pending_progress_opens.remove(&id);
-        if self.selection.contains(id) {
-            self.selection.remove(id);
-        }
-        self.item_categories.write().remove(&id);
-        let mut cat_changed = false;
-        {
-            let mut cats = self.categories.write();
-            for cat in cats.iter_mut() {
-                let before = cat.items.len();
-                cat.remove_item(id);
-                if cat.items.len() != before {
-                    cat_changed = true;
-                }
+            .map(|target| {
+                (
+                    target.id,
+                    target.name.clone(),
+                    also_delete_file && target.is_finished,
+                )
+            })
+            .collect();
+        self.rt.spawn(async move {
+            let mut results = Vec::with_capacity(tasks.len());
+            for (id, name, delete_local_file) in tasks {
+                let result = mgr
+                    .remove(id, delete_local_file)
+                    .await
+                    .map_err(|e| format!("{e}"));
+                results.push(DeleteResult { id, name, result });
             }
-        }
-        if cat_changed {
-            self.persist_categories();
-        }
+            let _ = tx.send(DeleteBatchResult { results });
+            egui_ctx.request_repaint();
+        });
     }
 }
 
@@ -761,5 +1079,179 @@ mod tests {
         // Out-of-range current index clamps instead of panicking.
         assert_eq!(next_row_selection(Some(99), 3, true), Some(2));
         assert_eq!(next_row_selection(Some(99), 3, false), Some(2));
+    }
+
+    #[test]
+    fn failed_delete_preserves_local_state_and_categories() {
+        let mut snapshot = MonitorSnapshot {
+            active: vec![active_item(1, DownloadJobStatus::Downloading)],
+            completed: vec![completed_item(2)],
+            active_count: 1,
+            ..Default::default()
+        };
+        let mut open_progress = HashSet::from([1, 2]);
+        let mut pending_progress = HashMap::new();
+        let mut selection = SelectionState::default();
+        selection.select_all_visible(&[1, 2]);
+
+        let mut cat = Category {
+            id: 10,
+            name: "Video".into(),
+            icon: String::new(),
+            path: r"C:\Downloads".into(),
+            use_path: true,
+            accepted_file_types: vec![],
+            accepted_url_patterns: vec![],
+            items: vec![],
+        };
+        cat.add_item(1);
+        cat.add_item(2);
+        let categories = RwLock::new(vec![cat]);
+        let item_categories = RwLock::new(HashMap::from([(1, 10), (2, 10)]));
+
+        let results = vec![
+            DeleteResult {
+                id: 1,
+                name: "item-1.bin".into(),
+                result: Err("io error".into()),
+            },
+            DeleteResult {
+                id: 2,
+                name: "done-2.bin".into(),
+                result: Ok(()),
+            },
+        ];
+
+        let (removed, cat_changed, first_error) = apply_delete_outcomes(
+            &mut snapshot,
+            &mut open_progress,
+            &mut pending_progress,
+            &mut selection,
+            &item_categories,
+            &categories,
+            &results,
+        );
+
+        assert_eq!(removed, 1);
+        assert!(cat_changed);
+        assert_eq!(first_error.as_deref(), Some("io error"));
+        // Item 1 failed backend removal, so local state and category stay intact.
+        assert_eq!(snapshot.active.len(), 1);
+        assert_eq!(snapshot.active[0].id, 1);
+        assert!(open_progress.contains(&1));
+        assert!(selection.contains(1));
+        assert_eq!(item_categories.read().get(&1).copied(), Some(10));
+        assert!(categories.read()[0].items.contains(&1));
+        // Item 2 succeeded, so local state and category are removed.
+        assert!(snapshot.completed.is_empty());
+        assert!(!open_progress.contains(&2));
+        assert!(!selection.contains(2));
+        assert_eq!(item_categories.read().get(&2), None);
+        assert!(!categories.read()[0].items.contains(&2));
+    }
+
+    #[test]
+    fn rows_cache_reuses_rows_and_filtered_indices_when_unchanged() {
+        let mut cache = RowsCache::default();
+        let snapshot = MonitorSnapshot {
+            active: vec![active_item(1, DownloadJobStatus::Downloading)],
+            completed: vec![completed_item(2)],
+            active_count: 1,
+            ..Default::default()
+        };
+        let cats = vec![Category {
+            id: 10,
+            name: "Video".into(),
+            icon: String::new(),
+            path: r"C:\Downloads".into(),
+            use_path: true,
+            accepted_file_types: vec![],
+            accepted_url_patterns: vec![],
+            items: vec![],
+        }];
+        let item_cats = HashMap::from([(1, 10)]);
+        let key1 = compute_rows_fingerprint(&snapshot, &cats, &item_cats, &[], "None", false);
+
+        let (rows1, idx1) = cache.get_or_rebuild(
+            key1,
+            &SidebarFilter::All,
+            "",
+            SortColumn::DateAdded,
+            SortOrder::Desc,
+            || {
+                build_rows_from_snapshot(&snapshot, &HashMap::new(), &item_cats, "None", false, &|_| {
+                    None
+                })
+            },
+        );
+        assert_eq!(cache.rows_rebuilds, 1);
+        assert_eq!(cache.filter_rebuilds, 1);
+        assert_eq!(rows1.len(), 2);
+        assert_eq!(idx1.len(), 2);
+
+        // Identical key and view parameters: neither rows nor filter rebuilds.
+        let (rows2, idx2) = cache.get_or_rebuild(
+            key1,
+            &SidebarFilter::All,
+            "",
+            SortColumn::DateAdded,
+            SortOrder::Desc,
+            || panic!("rows should be served from cache"),
+        );
+        assert_eq!(cache.rows_rebuilds, 1);
+        assert_eq!(cache.filter_rebuilds, 1);
+        assert!(Arc::ptr_eq(&rows1, &rows2));
+        assert!(Arc::ptr_eq(&idx1, &idx2));
+
+        // Changing search only re-runs filtering, not row building.
+        let (rows3, idx3) = cache.get_or_rebuild(
+            key1,
+            &SidebarFilter::All,
+            "done-2",
+            SortColumn::DateAdded,
+            SortOrder::Desc,
+            || panic!("rows should not rebuild on search change"),
+        );
+        assert_eq!(cache.rows_rebuilds, 1);
+        assert_eq!(cache.filter_rebuilds, 2);
+        assert!(Arc::ptr_eq(&rows1, &rows3));
+        assert_eq!(idx3.len(), 1);
+        assert_eq!(rows3[idx3[0]].id, 2);
+
+        // Changing snapshot fingerprint rebuilds both.
+        let mut snap2 = snapshot.clone();
+        snap2.active[0].speed = 999;
+        let key2 = compute_rows_fingerprint(&snap2, &cats, &item_cats, &[], "None", false);
+        assert_ne!(key1, key2);
+        let (_rows4, _idx4) = cache.get_or_rebuild(
+            key2,
+            &SidebarFilter::All,
+            "done-2",
+            SortColumn::DateAdded,
+            SortOrder::Desc,
+            || {
+                build_rows_from_snapshot(&snap2, &HashMap::new(), &item_cats, "None", false, &|_| {
+                    None
+                })
+            },
+        );
+        assert_eq!(cache.rows_rebuilds, 2);
+        assert_eq!(cache.filter_rebuilds, 3);
+    }
+
+    #[test]
+    fn main_shortcuts_blocked_when_add_dialog_open() {
+        assert!(!should_block_main_shortcuts(
+            false, false, false, false, false, false
+        ));
+        assert!(should_block_main_shortcuts(
+            false, false, false, false, true, false
+        ));
+        assert!(should_block_main_shortcuts(
+            true, false, false, false, false, false
+        ));
+        assert!(should_block_main_shortcuts(
+            false, false, false, false, false, true
+        ));
     }
 }

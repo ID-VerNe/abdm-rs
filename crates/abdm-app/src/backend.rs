@@ -224,6 +224,72 @@ impl AppIntegrationBackend {
         (name, folder, cat_id)
     }
 
+    fn resolve_canonical_with_missing_tail(path: &std::path::Path) -> std::path::PathBuf {
+        let mut current = path.to_path_buf();
+        let mut tail = Vec::new();
+        while !current.exists() {
+            let Some(name) = current.file_name() else {
+                break;
+            };
+            tail.push(name.to_os_string());
+            if !current.pop() {
+                break;
+            }
+        }
+        let mut resolved = std::fs::canonicalize(&current).unwrap_or(current);
+        for part in tail.into_iter().rev() {
+            resolved.push(part);
+        }
+        resolved
+    }
+
+    fn validate_headless_folder(&self, raw_folder: &str) -> BridgeResult<()> {
+        let expanded = expand_path_vars(raw_folder);
+        let candidate_path = std::path::Path::new(&expanded);
+        if !candidate_path.is_absolute() {
+            return Err(BridgeError::Backend(format!(
+                "headless download folder must be an absolute path: '{raw_folder}'"
+            )));
+        }
+        if candidate_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(BridgeError::Backend(format!(
+                "headless download folder must not contain parent traversal ('..'): '{raw_folder}'"
+            )));
+        }
+
+        let canonical_candidate = Self::resolve_canonical_with_missing_tail(candidate_path);
+
+        let mut allowed_roots = vec![expand_path_vars(&self.default_folder.read())];
+        for cat in self.categories.read().iter() {
+            if let Some(p) = cat.get_download_path() {
+                let expanded_root = expand_path_vars(p);
+                if !expanded_root.is_empty() {
+                    allowed_roots.push(expanded_root);
+                }
+            }
+        }
+
+        let allowed = allowed_roots.iter().any(|root_str| {
+            let root_path = std::path::Path::new(root_str);
+            if !root_path.is_absolute() {
+                return false;
+            }
+            let canonical_root = Self::resolve_canonical_with_missing_tail(root_path);
+            canonical_candidate.starts_with(&canonical_root)
+        });
+
+        if !allowed {
+            return Err(BridgeError::Backend(format!(
+                "headless download folder '{raw_folder}' is outside allowed download directories"
+            )));
+        }
+
+        Ok(())
+    }
+
     async fn create_download_from_prefill(
         &self,
         prefill: &AddDownloadPrefill,
@@ -349,6 +415,15 @@ impl IntegrationBackend for AppIntegrationBackend {
     }
 
     async fn add_download_headless(&self, task: NewDownloadTask) -> BridgeResult<i64> {
+        if let Some(folder) = task
+            .folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.validate_headless_folder(folder)?;
+        }
+
         let mut prefill = AddDownloadPrefill::from_bridge_cred(&task.download_source);
         prefill.folder = task.folder;
         prefill.suggested_name = task.name.or(prefill.suggested_name);
@@ -488,7 +563,13 @@ mod tests {
                 download_source: DownloadCredentialsFromIntegration::http(
                     "https://example.com/movie.mp4",
                 ),
-                folder: Some(tmp.path().join("custom").to_string_lossy().into_owned()),
+                folder: Some(
+                    tmp.path()
+                        .join("downloads")
+                        .join("custom")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
                 name: Some("movie.mp4".into()),
                 queue_id: Some(queues[0].id),
                 category_id: None,
@@ -498,6 +579,37 @@ mod tests {
             .await
             .unwrap();
         assert!(id >= 0);
+
+        // Reject relative, parent-traversal, and out-of-root folders in headless endpoint.
+        for bad_folder in [
+            "relative/path".to_string(),
+            tmp.path()
+                .join("downloads")
+                .join("..")
+                .join("escape")
+                .to_string_lossy()
+                .into_owned(),
+            tmp.path().join("outside").to_string_lossy().into_owned(),
+        ] {
+            let err = backend
+                .add_download_headless(NewDownloadTask {
+                    download_source: DownloadCredentialsFromIntegration::http(
+                        "https://example.com/evil.bin",
+                    ),
+                    folder: Some(bad_folder.clone()),
+                    name: Some("evil.bin".into()),
+                    queue_id: None,
+                    category_id: None,
+                    start_download: false,
+                    start_queue: false,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, BridgeError::Backend(_)),
+                "expected rejection for '{bad_folder}', got {err:?}"
+            );
+        }
 
         let silent_req = AddDownloadsFromIntegration {
             items: vec![DownloadCredentialsFromIntegration::hls(

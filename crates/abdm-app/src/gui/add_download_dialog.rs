@@ -821,6 +821,7 @@ impl AbdmApp {
             download_page: (!state.download_page.trim().is_empty())
                 .then(|| state.download_page.trim().to_string()),
             user_agent: None,
+            if_range: None,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let mgr = Arc::clone(&self.manager);

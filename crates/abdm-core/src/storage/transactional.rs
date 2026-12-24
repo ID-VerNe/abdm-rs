@@ -22,6 +22,10 @@ impl TransactionalFileSaver {
         Self { pretty: false }
     }
 
+    /// Synchronously writes `text` to `file` via a temp file and atomic rename.
+    ///
+    /// Performs blocking disk I/O and retry sleeps; invoke from a blocking thread
+    /// (e.g. `tokio::task::spawn_blocking`) when called from async code.
     pub fn write_text(&self, file: &Path, text: &str) -> Result<()> {
         if let Some(parent) = file.parent() {
             if !parent.as_os_str().is_empty() {
@@ -89,25 +93,89 @@ impl TransactionalFileSaver {
     }
 }
 
+const RENAME_BACKOFF_MS: [u64; 5] = [20, 40, 80, 120, 200];
+
+/// Atomically renames `from` to `to` with bounded retry backoff for transient
+/// Windows AV/indexer sharing violations. Must be run on a blocking thread.
 fn rename_atomic_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_atomic_with_retry_impl(from, to, &RENAME_BACKOFF_MS, |src, dst| fs::rename(src, dst))
+}
+
+fn rename_atomic_with_retry_impl<F>(
+    from: &Path,
+    to: &Path,
+    backoff_ms: &[u64],
+    mut rename_fn: F,
+) -> std::io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let total_attempts = backoff_ms.len() + 1;
     let mut last_err = None;
-    for attempt in 0..4 {
-        match fs::rename(from, to) {
+    for attempt in 0..total_attempts {
+        match rename_fn(from, to) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 // On Windows, brief sharing violations can occur when AV/indexers inspect the file.
-                if attempt < 3 {
+                if let Some(&delay_ms) = backoff_ms.get(attempt) {
                     tracing::debug!(
-                        "Atomic rename {} -> {} failed (attempt {}): {e}; retrying",
+                        "Atomic rename {} -> {} failed (attempt {}): {e}; retrying in {delay_ms}ms",
                         from.display(),
                         to.display(),
                         attempt + 1
                     );
-                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 }
                 last_err = Some(e);
             }
         }
     }
     Err(last_err.expect("at least one rename attempt"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_atomic_retries_until_success() {
+        let mut attempts = 0usize;
+        let res = rename_atomic_with_retry_impl(
+            Path::new("a"),
+            Path::new("b"),
+            &[1, 1, 1],
+            |_, _| {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "locked",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(res.is_ok());
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn rename_atomic_exhausts_all_retries() {
+        let mut attempts = 0usize;
+        let res = rename_atomic_with_retry_impl(
+            Path::new("a"),
+            Path::new("b"),
+            &[1, 1],
+            |_, _| {
+                attempts += 1;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "still locked",
+                ))
+            },
+        );
+        assert!(res.is_err());
+        assert_eq!(attempts, 3);
+    }
 }

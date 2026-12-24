@@ -53,6 +53,10 @@ impl DeleteConfirmState {
     pub fn any_finished(&self) -> bool {
         self.targets.iter().any(|target| target.is_finished)
     }
+
+    pub fn any_unfinished(&self) -> bool {
+        self.targets.iter().any(|target| !target.is_finished)
+    }
 }
 
 impl AbdmApp {
@@ -82,6 +86,14 @@ impl AbdmApp {
                     targets => s.fmt_delete_prompt_count(targets.len()),
                 };
                 ui.label(prompt);
+                if del.any_unfinished() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(s.fmt_delete_unfinished_temp_warning())
+                            .small()
+                            .color(p.muted),
+                    );
+                }
                 if del.any_finished() {
                     ui.add_space(6.0);
                     ui.checkbox(&mut del.also_delete_file, s.delete_confirm.also_delete_file);
@@ -109,5 +121,40 @@ impl AbdmApp {
         } else if keep_open && !cancel_clicked {
             self.delete_confirm = Some(del);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfinished_warning_flag_covers_unfinished_and_mixed_selections() {
+        let finished = DeleteConfirmState::for_target(1, "done.bin", true, false);
+        assert!(finished.any_finished());
+        assert!(!finished.any_unfinished());
+
+        let unfinished = DeleteConfirmState::for_target(2, "part.bin", false, true);
+        assert!(!unfinished.any_finished());
+        assert!(unfinished.any_unfinished());
+        assert!(!unfinished.also_delete_file);
+
+        let mixed = DeleteConfirmState {
+            targets: vec![
+                DeleteTarget {
+                    id: 1,
+                    name: "done.bin".into(),
+                    is_finished: true,
+                },
+                DeleteTarget {
+                    id: 2,
+                    name: "part.bin".into(),
+                    is_finished: false,
+                },
+            ],
+            also_delete_file: false,
+        };
+        assert!(mixed.any_finished());
+        assert!(mixed.any_unfinished());
     }
 }

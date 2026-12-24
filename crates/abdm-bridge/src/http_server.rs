@@ -6,7 +6,8 @@ use crate::error::{BridgeError, Result};
 use crate::models::{AddDownloadsFromIntegration, NewDownloadTask};
 use crate::{API_KEY_HEADER, DEFAULT_HOST, DEFAULT_PORT, REQUEST_ID_TTL};
 use axum::extract::State;
-use axum::http::{header, HeaderName, Method, StatusCode};
+use axum::http::request::Parts as RequestParts;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -15,16 +16,17 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Configuration for the browser integration HTTP server.
 ///
-/// The server binds to loopback only and deliberately performs no API-key
-/// authentication.
+/// The server binds to loopback only. When `api_token` is set, callers must
+/// present it via `X-Api-Key` or `Authorization: Bearer <token>`.
 #[derive(Debug, Clone)]
 pub struct IntegrationSettings {
     pub host: String,
     pub port: u16,
+    pub api_token: Option<String>,
 }
 
 impl Default for IntegrationSettings {
@@ -32,6 +34,7 @@ impl Default for IntegrationSettings {
         Self {
             host: DEFAULT_HOST.to_owned(),
             port: DEFAULT_PORT,
+            api_token: None,
         }
     }
 }
@@ -44,28 +47,133 @@ impl IntegrationSettings {
             ..Self::default()
         }
     }
+
+    /// Configures an optional API token checked against `X-Api-Key` or
+    /// `Authorization: Bearer <token>` using constant-time comparison.
+    pub fn with_api_token(mut self, token: impl Into<String>) -> Self {
+        let trimmed = token.into();
+        self.api_token = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        self
+    }
 }
 
 #[derive(Clone)]
 struct AppState {
     backend: Arc<dyn IntegrationBackend>,
     dedup: Arc<RequestDeduplicator>,
+    api_token: Option<String>,
+}
+
+fn is_allowed_origin(origin: &HeaderValue, _req: &RequestParts) -> bool {
+    let Ok(raw) = origin.to_str() else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+
+    for prefix in [
+        "chrome-extension://",
+        "moz-extension://",
+        "safari-web-extension://",
+        "extension://",
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            return !rest.is_empty() && !rest.contains('/');
+        }
+    }
+
+    for host in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if let Some(rest) = lower.strip_prefix(host) {
+            if rest.is_empty() {
+                return true;
+            }
+            if let Some(port_str) = rest.strip_prefix(':') {
+                return !port_str.is_empty()
+                    && port_str.bytes().all(|b| b.is_ascii_digit());
+            }
+            return false;
+        }
+    }
+
+    false
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_authorized(headers: &HeaderMap, expected: Option<&str>) -> bool {
+    let Some(expected) = expected.filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let expected_bytes = expected.as_bytes();
+
+    if let Some(val) = headers
+        .get(API_KEY_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        if constant_time_eq(val.trim().as_bytes(), expected_bytes) {
+            return true;
+        }
+    }
+
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(token) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
+            if constant_time_eq(token.trim().as_bytes(), expected_bytes) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    let Some(val) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = val.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
 }
 
 /// Build the `axum::Router` implementing all AB Download Manager HTTP endpoints.
 pub fn build_router(
     backend: Arc<dyn IntegrationBackend>,
-    _settings: IntegrationSettings,
+    settings: IntegrationSettings,
 ) -> Router {
     let state = AppState {
         backend,
         dedup: Arc::new(RequestDeduplicator::new(REQUEST_ID_TTL)),
+        api_token: settings.api_token,
     };
 
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(AllowOrigin::predicate(is_allowed_origin))
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers([header::CONTENT_TYPE, HeaderName::from_static(API_KEY_HEADER)]);
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static(API_KEY_HEADER),
+        ]);
 
     Router::new()
         .route("/add", post(handle_add))
@@ -183,7 +291,21 @@ fn plain_text(status: StatusCode, body: impl Into<String>) -> Response {
         .into_response()
 }
 
-        async fn handle_add(State(state): State<AppState>, body: String) -> Response {
+async fn handle_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !is_authorized(&headers, state.api_token.as_deref()) {
+        return plain_text(StatusCode::UNAUTHORIZED, "Unauthorized");
+    }
+    if !is_json_content_type(&headers) {
+        return plain_text(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        );
+    }
+
     let request = match AddDownloadsFromIntegration::from_json_str(&body) {
         Ok(req) => req,
         Err(err) => {
@@ -206,7 +328,11 @@ fn plain_text(status: StatusCode, body: impl Into<String>) -> Response {
     }
 }
 
-async fn handle_queues(State(state): State<AppState>) -> Response {
+async fn handle_queues(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_authorized(&headers, state.api_token.as_deref()) {
+        return plain_text(StatusCode::UNAUTHORIZED, "Unauthorized");
+    }
+
     match state.backend.list_queues().await {
         Ok(queues) => match serde_json::to_string(&queues) {
             Ok(json) => (
@@ -227,7 +353,11 @@ async fn handle_queues(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn handle_ping(State(state): State<AppState>) -> Response {
+async fn handle_ping(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_authorized(&headers, state.api_token.as_deref()) {
+        return plain_text(StatusCode::UNAUTHORIZED, "Unauthorized");
+    }
+
     match state.backend.ping().await {
         Ok(()) => plain_text(StatusCode::OK, "pong"),
         Err(err) => {
@@ -239,8 +369,19 @@ async fn handle_ping(State(state): State<AppState>) -> Response {
 
 async fn handle_start_headless_download(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if !is_authorized(&headers, state.api_token.as_deref()) {
+        return plain_text(StatusCode::UNAUTHORIZED, "Unauthorized");
+    }
+    if !is_json_content_type(&headers) {
+        return plain_text(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        );
+    }
+
     let task: NewDownloadTask = match serde_json::from_str(&body) {
         Ok(t) => t,
         Err(err) => {
