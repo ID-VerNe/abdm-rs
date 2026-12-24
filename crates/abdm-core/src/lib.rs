@@ -25,7 +25,8 @@ pub use part::{
     PartSplitSupport, Parts, RangedPart,
 };
 pub use path_vars::{
-    contract_home_path, expand_path_vars, normalize_portable_path, HOME_PATH_TOKEN,
+    contract_downloads_path, contract_home_path, expand_path_vars, normalize_portable_path,
+    DOWNLOADS_PATH_TOKEN, HOME_PATH_TOKEN,
 };
 pub use proxy::{
     PacProxy, ProxyConfig, ProxyData, ProxyMode, ProxyRules, ProxyStrategy, ProxyType,

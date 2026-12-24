@@ -190,6 +190,7 @@ mod tests {
 
         assert!(is_usable_folder_path("$HOME"));
         assert!(is_usable_folder_path("$home\\Downloads\\ABDM"));
+        assert!(is_usable_folder_path("$DOWNLOAD\\ABDM"));
         assert!(!is_usable_folder_path(""));
         assert!(!is_usable_folder_path("   "));
         assert!(!is_usable_folder_path("relative/no/ancestor"));

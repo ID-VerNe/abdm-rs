@@ -632,7 +632,7 @@ mod tests {
     #[tokio::test]
     async fn backend_expands_portable_home_tokens_in_default_and_category_folders() {
         let tmp = tempfile::tempdir().unwrap();
-        let template_root = "$HOME/Downloads/ABDM";
+        let template_root = "$DOWNLOAD/ABDM";
         let cats = Arc::new(RwLock::new(default_categories(std::path::Path::new(
             template_root,
         ))));
@@ -654,7 +654,7 @@ mod tests {
             Arc::new(AtomicU16::new(15151)),
         );
 
-        let home = std::path::PathBuf::from(abdm_core::expand_path_vars("$HOME"));
+        let downloads_root = abdm_core::default_download_dir().join("ABDM");
         let (_, category_folder, category_id) = backend.resolve_name_and_folder(
             "https://example.com/setup.exe",
             None,
@@ -664,11 +664,7 @@ mod tests {
         assert_eq!(category_id, Some(1));
         assert_eq!(
             category_folder,
-            home.join("Downloads")
-                .join("ABDM")
-                .join("Programs")
-                .to_string_lossy()
-                .into_owned()
+            downloads_root.join("Programs").to_string_lossy().into_owned()
         );
 
         let (_, fallback_folder, category_id) =
@@ -676,10 +672,7 @@ mod tests {
         assert_eq!(category_id, None);
         assert_eq!(
             fallback_folder,
-            home.join("Downloads")
-                .join("ABDM")
-                .to_string_lossy()
-                .into_owned()
+            downloads_root.to_string_lossy().into_owned()
         );
     }
 }

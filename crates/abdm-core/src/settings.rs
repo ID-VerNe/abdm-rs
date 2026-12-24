@@ -322,6 +322,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_save_folder_uses_the_platform_downloads_directory() {
+        let defaults = AppSettings::default();
+        assert_eq!(
+            defaults.default_download_folder,
+            normalize_portable_path(&default_download_dir().join("ABDM").to_string_lossy())
+        );
+        let expanded = std::path::PathBuf::from(crate::expand_path_vars(
+            &defaults.default_download_folder,
+        ));
+        assert_eq!(expanded, default_download_dir().join("ABDM"));
+    }
+
+    #[test]
     fn update_intervals_are_lenient_and_clamped_to_supported_ranges() {
         let defaults = AppSettings::default();
         assert_eq!(defaults.update_check_interval_hours, 6);
