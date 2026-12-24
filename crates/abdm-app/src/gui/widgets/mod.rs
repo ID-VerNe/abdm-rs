@@ -4,7 +4,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use abdm_core::{AppSettings, DownloadId, DownloadJobStatus, PartDownloadStatus, ProxyData};
+use abdm_core::{
+    expand_path_vars, normalize_portable_path, AppSettings, DownloadId, DownloadJobStatus,
+    PartDownloadStatus, ProxyData,
+};
 use abdm_engine::{HttpClientConfig, UiPart};
 use egui::{Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -208,12 +211,13 @@ pub fn folder_picker_row_labeled(
         }
         if secondary_button(ui, button_label, p).clicked() {
             let mut dialog = rfd::FileDialog::new();
-            let current = Path::new(path.as_str());
+            let expanded = expand_path_vars(path);
+            let current = Path::new(expanded.as_str());
             if current.is_dir() {
                 dialog = dialog.set_directory(current);
             }
             if let Some(dir) = dialog.pick_folder() {
-                *path = dir.to_string_lossy().into_owned();
+                *path = normalize_portable_path(&dir.to_string_lossy());
                 changed = true;
             }
         }

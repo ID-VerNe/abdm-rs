@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use abdm_core::{
-    auto_categorize, extract_file_name_from_url, sanitize_windows_filename, validate_http_url,
-    Category, DownloadCredentials, DownloadItem, DownloadItemContext, HlsDownloadCredentials,
-    HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem, NewDownloadItemProps,
-    OnDuplicateStrategy, DEFAULT_QUEUE_ID,
+    auto_categorize, expand_path_vars, extract_file_name_from_url, sanitize_windows_filename,
+    validate_http_url, Category, DownloadCredentials, DownloadItem, DownloadItemContext,
+    HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
+    NewDownloadItemProps, OnDuplicateStrategy, DEFAULT_QUEUE_ID,
 };
 use abdm_engine::{is_hls_content_type, HttpResponseInfo, RequestCredentials};
 use egui::RichText;
@@ -847,7 +847,7 @@ impl AbdmApp {
             state.filename.trim().to_string()
         };
         let file_name = sanitize_windows_filename(&raw_name);
-        let folder = state.folder.trim().to_string();
+        let folder = expand_path_vars(&state.folder);
         if let Err(e) = std::fs::create_dir_all(&folder) {
             tracing::warn!(folder = %folder, "Failed to create download destination folder: {e}");
         }

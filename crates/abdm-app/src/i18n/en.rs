@@ -187,7 +187,7 @@ pub static EN: Strings = Strings {
         language_hint: "Follow System uses your Windows display language.",
         theme: "Theme",
         theme_hint: "Follow System matches Windows Light/Dark mode.",
-                default_folder_hint: "Root folder for all category folders: changing it rebases existing category paths; used directly when no category matches.",
+                default_folder_hint: "Root folder for all category folders: changing it rebases existing category paths; used directly when no category matches. Supports the portable $HOME path token, expanded at runtime.",
         default_folder_invalid: "Choose an existing folder, or a path whose parent folder exists and is a directory.",
         show_progress_dialog: "Open progress window on start",
         show_progress_dialog_hint: "Show segment progress when starting manually.",

@@ -2,6 +2,7 @@ pub mod category;
 pub mod download_item;
 pub mod error;
 pub mod part;
+pub mod path_vars;
 pub mod proxy;
 pub mod queue;
 pub mod settings;
@@ -22,6 +23,9 @@ pub use error::{CoreError, Result};
 pub use part::{
     split_to_range, FixedMinPartSize, MediaSegment, MinPartSizeProvider, PartDownloadStatus,
     PartSplitSupport, Parts, RangedPart,
+};
+pub use path_vars::{
+    contract_home_path, expand_path_vars, normalize_portable_path, HOME_PATH_TOKEN,
 };
 pub use proxy::{
     PacProxy, ProxyConfig, ProxyData, ProxyMode, ProxyRules, ProxyStrategy, ProxyType,

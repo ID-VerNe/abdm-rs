@@ -8,8 +8,8 @@ use abdm_bridge::models::{
     AddDownloadsFromIntegration, ApiQueueModel, DownloadCredentialsFromIntegration, NewDownloadTask,
 };
 use abdm_core::{
-    auto_categorize, extract_file_name_from_url, sanitize_windows_filename, Category,
-    CategoryStorage, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,
+    auto_categorize, expand_path_vars, extract_file_name_from_url, sanitize_windows_filename,
+    Category, CategoryStorage, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,
     HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
     NewDownloadItemProps, OnDuplicateStrategy,
 };
@@ -219,6 +219,7 @@ impl AppIntegrationBackend {
                     .map(ToString::to_string)
             })
             .unwrap_or_else(|| self.default_folder.read().clone());
+        let folder = expand_path_vars(&folder);
 
         (name, folder, cat_id)
     }
@@ -626,5 +627,59 @@ mod tests {
             backend.resolve_name_and_folder("https://example.com/blob.unknown", None, None, None);
         assert_eq!(category_id, None);
         assert_eq!(fallback, new_root);
+    }
+
+    #[tokio::test]
+    async fn backend_expands_portable_home_tokens_in_default_and_category_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let template_root = "$HOME/Downloads/ABDM";
+        let cats = Arc::new(RwLock::new(default_categories(std::path::Path::new(
+            template_root,
+        ))));
+        let default_folder = Arc::new(RwLock::new(template_root.to_string()));
+        let data_dir = tmp.path().join("data");
+        let manager = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: StoragePaths::new(&data_dir),
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(20),
+        })
+        .unwrap();
+        manager.boot().await.unwrap();
+        let backend = AppIntegrationBackend::new(
+            manager,
+            cats,
+            default_folder,
+            UiEventQueue::new(),
+            Arc::new(AtomicU16::new(15151)),
+        );
+
+        let home = std::path::PathBuf::from(abdm_core::expand_path_vars("$HOME"));
+        let (_, category_folder, category_id) = backend.resolve_name_and_folder(
+            "https://example.com/setup.exe",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(category_id, Some(1));
+        assert_eq!(
+            category_folder,
+            home.join("Downloads")
+                .join("ABDM")
+                .join("Programs")
+                .to_string_lossy()
+                .into_owned()
+        );
+
+        let (_, fallback_folder, category_id) =
+            backend.resolve_name_and_folder("https://example.com/blob.unknown", None, None, None);
+        assert_eq!(category_id, None);
+        assert_eq!(
+            fallback_folder,
+            home.join("Downloads")
+                .join("ABDM")
+                .to_string_lossy()
+                .into_owned()
+        );
     }
 }

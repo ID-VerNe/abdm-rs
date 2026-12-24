@@ -1,4 +1,5 @@
 use crate::download_item::DownloadSettings;
+use crate::path_vars::normalize_portable_path;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -103,10 +104,8 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let default_download_folder = default_download_dir()
-            .join("ABDM")
-            .to_string_lossy()
-            .into_owned();
+        let default_download_folder =
+            normalize_portable_path(&default_download_dir().join("ABDM").to_string_lossy());
         Self {
             theme: "dark".to_string(),
             default_dark_theme: "dark".to_string(),

@@ -23,9 +23,10 @@ use std::time::Duration;
 
 use abdm_bridge::http_server::{IntegrationServer, IntegrationServerHandle, IntegrationSettings};
 use abdm_core::{
-    default_categories, rebase_legacy_category_paths, AppSettings, AppSettingsStorage, Category,
-    CategoryStorage, DownloadId, FileAppSettingsStorage, FileCategoryStorage, FileProxyStorage,
-    ProxyData, ProxyStorage, StoragePaths, TransactionalFileSaver,
+    default_categories, normalize_portable_path, rebase_legacy_category_paths, AppSettings,
+    AppSettingsStorage, Category, CategoryStorage, DownloadId, FileAppSettingsStorage,
+    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, StoragePaths,
+    TransactionalFileSaver,
 };
 use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, MonitorSnapshot};
 use abdm_win::appearance::{is_system_dark_mode, system_locale};
@@ -230,6 +231,13 @@ impl AbdmApp {
         if let Some(p) = opts.port_override {
             settings.api_port = p;
         }
+        let portable_default_folder = normalize_portable_path(&settings.default_download_folder);
+        if portable_default_folder != settings.default_download_folder {
+            settings.default_download_folder = portable_default_folder;
+            if let Err(e) = rt.block_on(settings_storage.save(&settings)) {
+                tracing::warn!("Failed to persist portable default save location: {e}");
+            }
+        }
         // Keep the Windows "Run" entry aligned with the saved preference
         // (repairs a moved portable exe / drops stale entries on upgrades).
         crate::autostart::reconcile(settings.auto_start_on_boot);
@@ -254,21 +262,30 @@ impl AbdmApp {
                 defaults
             }
         });
-        // Older builds changed `default_download_folder` without rebasing
-        // category folders; infer the old root from built-in category folder
-        // names rather than assuming a fixed Downloads/ABDM location.
+        // Store home-relative folders as `$HOME/...` so configs stay portable across
+        // users, then infer any legacy root from built-in category folder names
+        // rather than assuming a fixed Downloads/ABDM location.
+        let mut normalized_categories = 0;
+        for category in &mut categories_vec {
+            let portable = normalize_portable_path(&category.path);
+            if portable != category.path {
+                category.path = portable;
+                normalized_categories += 1;
+            }
+        }
         let rebased = rebase_legacy_category_paths(
             &mut categories_vec,
             &settings.default_download_folder,
         );
-        if rebased > 0 {
+        if normalized_categories > 0 || rebased > 0 {
             tracing::info!(
+                normalized = normalized_categories,
                 categories = rebased,
                 folder = %settings.default_download_folder,
-                "Rebased legacy category folders onto configured save location"
+                "Normalized portable category folders and rebased legacy paths"
             );
             if let Err(e) = rt.block_on(category_storage.set_categories(&categories_vec)) {
-                tracing::warn!("Failed to persist rebased category folders: {e}");
+                tracing::warn!("Failed to persist normalized category folders: {e}");
             }
         }
 

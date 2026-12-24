@@ -1,7 +1,8 @@
 use crate::download_item::DownloadId;
+use crate::path_vars::{fs_str_eq, strip_path_prefix};
 use crate::utils::wildcard_match;
 use serde::{Deserialize, Serialize};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 fn default_true() -> bool {
     true
@@ -161,37 +162,6 @@ pub fn default_categories(default_download_folder: &Path) -> Vec<Category> {
     ]
 }
 
-/// Compiled into `strip_path_prefix` to match Windows path case rules while
-/// keeping Unix comparisons exact.
-fn path_components_equal(a: Component<'_>, b: Component<'_>) -> bool {
-    #[cfg(windows)]
-    {
-        a.as_os_str()
-            .to_string_lossy()
-            .to_lowercase()
-            == b.as_os_str().to_string_lossy().to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
-}
-
-fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
-    let mut path_components = path.components();
-    for root_component in root.components() {
-        let path_component = path_components.next()?;
-        if !path_components_equal(path_component, root_component) {
-            return None;
-        }
-    }
-    let mut relative = PathBuf::new();
-    for component in path_components {
-        relative.push(component.as_os_str());
-    }
-    Some(relative)
-}
-
 /// Rebases `path` onto `current_root` when it is inside `previous_root`.
 ///
 /// The check is component-aware (so `...\ABDM-old` does not match `...\ABDM`)
@@ -235,18 +205,6 @@ pub fn rebase_category_paths(
     changed
 }
 
-/// Platform-appropriate case comparison for folder names.
-fn folder_names_equal(a: &str, b: &str) -> bool {
-    #[cfg(windows)]
-    {
-        a.to_lowercase() == b.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
-}
-
 const DEFAULT_CATEGORY_FOLDER_NAMES: [&str; 6] = [
     "Compressed", "Programs", "Videos", "Music", "Pictures", "Documents",
 ];
@@ -280,7 +238,7 @@ pub fn rebase_legacy_category_paths(categories: &mut [Category], current_root: &
         let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if !folder_names_equal(file_name, expected_name) {
+        if !fs_str_eq(file_name, expected_name) {
             continue;
         }
         let Some(parent) = path.parent() else {

@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
-use abdm_core::{ProxyMode, ProxyRules, SpeedLimitMode};
+use abdm_core::{
+    expand_path_vars, normalize_portable_path, ProxyMode, ProxyRules, SpeedLimitMode,
+};
 
 use super::SettingsDraft;
 use crate::i18n::Strings;
@@ -38,7 +40,8 @@ impl DraftValidation {
 /// directory (the folder is created on demand), while paths underneath an
 /// existing *file* or relative paths with no existing ancestor are rejected.
 pub(super) fn is_usable_folder_path(path: &str) -> bool {
-    let trimmed = path.trim();
+    let expanded = expand_path_vars(path);
+    let trimmed = expanded.trim();
     if trimmed.is_empty() {
         return false;
     }
@@ -132,7 +135,8 @@ impl SettingsDraft {
     /// example trimming the proxy host and canonicalizing `:08080` → `:8080`
     /// instead of leaving the form permanently dirty).
     pub(super) fn normalize(&mut self) {
-        self.settings.default_download_folder = self.settings.default_download_folder.trim().to_string();
+        self.settings.default_download_folder =
+            normalize_portable_path(&self.settings.default_download_folder);
         if self.proxy.proxy_mode == ProxyMode::Manual {
             let cfg = &mut self.proxy.proxy_with_rules.proxy;
             cfg.host = cfg.host.trim().to_string();
@@ -184,6 +188,8 @@ mod tests {
         let below_file = existing_file.join("child");
         assert!(!is_usable_folder_path(&below_file.to_string_lossy()));
 
+        assert!(is_usable_folder_path("$HOME"));
+        assert!(is_usable_folder_path("$home\\Downloads\\ABDM"));
         assert!(!is_usable_folder_path(""));
         assert!(!is_usable_folder_path("   "));
         assert!(!is_usable_folder_path("relative/no/ancestor"));

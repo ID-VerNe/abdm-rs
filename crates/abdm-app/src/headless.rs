@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use abdm_core::{
-    default_download_dir, extract_file_name_from_url, sanitize_windows_filename,
+    default_download_dir, expand_path_vars, extract_file_name_from_url, sanitize_windows_filename,
     DownloadCredentials, DownloadItem, DownloadItemContext, DownloadSettings,
     HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
     NewDownloadItemProps, OnDuplicateStrategy, StoragePaths,
@@ -36,7 +36,11 @@ pub async fn run_headless_download(args: DownloadArgs) -> Result<()> {
         .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
         .map(|(_, v)| v.clone());
 
-    let output_dir = args.output_dir.clone().unwrap_or_else(default_download_dir);
+    let output_dir = args
+        .output_dir
+        .as_ref()
+        .map(|p| std::path::PathBuf::from(expand_path_vars(&p.to_string_lossy())))
+        .unwrap_or_else(default_download_dir);
     std::fs::create_dir_all(&output_dir)
         .with_context(|| format!("creating output directory {}", output_dir.display()))?;
 

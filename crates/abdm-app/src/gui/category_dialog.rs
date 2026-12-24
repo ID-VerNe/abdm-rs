@@ -1,4 +1,4 @@
-use abdm_core::Category;
+use abdm_core::{normalize_portable_path, Category};
 use egui::{RichText, Vec2};
 
 use super::widgets::{
@@ -176,10 +176,11 @@ impl AbdmApp {
             .collect();
         {
             let mut cats = self.categories.write();
+            let portable_path = normalize_portable_path(&state.path);
             if let Some(cid) = state.selected_id {
                 if let Some(c) = cats.iter_mut().find(|c| c.id == cid) {
                     c.name = name;
-                    c.path = state.path.trim().to_string();
+                    c.path = portable_path;
                     c.use_path = state.use_path;
                     c.accepted_file_types = exts;
                     c.accepted_url_patterns = patterns;
@@ -190,7 +191,7 @@ impl AbdmApp {
                     id: next_id,
                     name,
                     icon: "folder".to_string(),
-                    path: state.path.trim().to_string(),
+                    path: portable_path,
                     use_path: state.use_path,
                     accepted_file_types: exts,
                     accepted_url_patterns: patterns,
