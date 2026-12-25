@@ -11,29 +11,29 @@
 //! handles. If stdin/stdout/stderr were redirected to pipes or files (Native
 //! Messaging host launched through a `.cmd` wrapper, `> file`, pipelines),
 //! attaching would silently discard those redirections — [`attach_parent_console`]
-//! therefore leaves them untouched.
+//! skips attachment in that case.
 
-/// Returns `true` if any standard handle is already a valid redirected handle
-/// (pipe/file), meaning `AttachConsole` must not replace it with console handles.
+/// Returns `true` if any standard handle is redirected away from the console
+/// (pipe, file, or `NUL`), meaning `AttachConsole` must not replace it.
 #[cfg(windows)]
 fn has_redirected_standard_handle() -> bool {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
     use windows_sys::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     };
 
     [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
         .into_iter()
         .any(|std_handle| {
-            // SAFETY: both calls are simple kernel32 queries without pointer
-            // dereferences; failure yields NULL/INVALID_HANDLE_VALUE or
-            // FILE_TYPE_UNKNOWN.
+            // SAFETY: these kernel32 queries do not dereference user data
+            // beyond the valid `mode` out-parameter; failure yields
+            // NULL/INVALID_HANDLE_VALUE or a zero return.
             let handle = unsafe { GetStdHandle(std_handle) };
             if handle.is_null() || handle == INVALID_HANDLE_VALUE {
                 return false;
             }
-            unsafe { GetFileType(handle) != FILE_TYPE_UNKNOWN }
+            let mut mode = 0u32;
+            unsafe { GetConsoleMode(handle, &mut mode) == 0 }
         })
 }
 
