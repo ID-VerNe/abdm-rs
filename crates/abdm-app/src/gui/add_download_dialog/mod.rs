@@ -81,7 +81,7 @@ fn add_dialog_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("abdm_add_download_window")
 }
 
-fn centered_dialog_position(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
+pub(super) fn centered_dialog_position(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
     let (outer_center, monitor_size) = ctx.input(|i| {
         let vp = i.viewport();
         (vp.outer_rect.map(|r| r.center()), vp.monitor_size)

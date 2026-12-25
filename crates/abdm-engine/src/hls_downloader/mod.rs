@@ -521,22 +521,32 @@ impl DownloadJob for HlsDownloadJob {
     ) -> EngineResult<DownloadItem> {
         self.boot().await?;
         let prev_output = self.output_file();
+        let was_active = self.is_active.load(Ordering::Acquire);
         let mut wrapped = DownloadItem::Hls(self.item.read().clone());
         updater(&mut wrapped);
         let DownloadItem::Hls(new_hls) = wrapped else {
             return Err(EngineError::Other("cannot change HLS download item type to HTTP".to_string()));
         };
         let new_output = PathBuf::from(&new_hls.folder).join(&new_hls.name);
-        if prev_output != new_output {
+        let output_changed = prev_output != new_output;
+        if output_changed && was_active {
+            self.pause().await?;
+        }
+        if output_changed {
             self.destination.read().move_output(&new_output)?;
         }
         let speed_limit = new_hls.speed_limit;
+        let link_changed = self.item.read().link != new_hls.link;
         *self.item.write() = new_hls;
         self.job_limiter.set_bytes_per_second(speed_limit);
         if let Some(cfg) = extra_config {
             self.apply_extra_config(cfg).await?;
         }
         self.save_state().await?;
+        if link_changed && was_active {
+            self.pause().await?;
+            self.resume().await?;
+        }
         Ok(self.download_item())
     }
 

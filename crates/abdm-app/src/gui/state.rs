@@ -81,6 +81,7 @@ pub(super) fn should_block_main_shortcuts(
     has_queue_dialog: bool,
     has_settings_dialog: bool,
     has_add_dialog: bool,
+    has_edit_dialog: bool,
     wants_keyboard_input: bool,
 ) -> bool {
     has_delete_confirm
@@ -88,6 +89,7 @@ pub(super) fn should_block_main_shortcuts(
         || has_queue_dialog
         || has_settings_dialog
         || has_add_dialog
+        || has_edit_dialog
         || wants_keyboard_input
 }
 
@@ -518,6 +520,15 @@ impl AbdmApp {
                 &self.categories,
                 &batch.results,
             );
+            if let Some(edit_id) = self.edit_dialog.as_ref().map(|d| d.id) {
+                if batch
+                    .results
+                    .iter()
+                    .any(|r| r.id == edit_id && r.result.is_ok())
+                {
+                    self.edit_dialog = None;
+                }
+            }
             total_removed += removed;
             if removed > 0 {
                 any_removed = true;
@@ -566,14 +577,29 @@ impl AbdmApp {
     }
 
     pub(super) fn handle_incoming_events(&mut self, ctx: &egui::Context) {
+let s = self.strings;
         let mut needs_refresh = false;
         for ev in self.ui_events.drain() {
             match ev {
                 UiIncomingEvent::OpenAddDialog(prefills) => {
-                    self.open_add_dialog_with_prefills(prefills);
+                    if self
+                        .edit_dialog
+                        .as_ref()
+                        .is_some_and(|d| d.capture_from_browser)
+                    {
+                        if let Some(dialog) = self.edit_dialog.as_mut() {
+                            let _ = dialog.apply_browser_prefills(&prefills, s);
+                        }
+                        self.request_edit_dialog_focus();
+                        ctx.request_repaint();
+                    } else {
+                        self.open_add_dialog_with_prefills(prefills);
+                    }
                 }
                 UiIncomingEvent::FocusWindow => {
-                    if self.add_dialog.is_some() {
+                    if self.focus_edit_dialog_frames > 0 {
+                        ctx.request_repaint();
+                    } else if self.add_dialog.is_some() {
                         // Browser wake-ups must only surface the standalone
                         // add-download window; leave the main window minimized.
                         self.request_add_dialog_focus();
@@ -675,6 +701,7 @@ impl AbdmApp {
             self.queue_dialog.is_some(),
             self.settings_dialog.is_some(),
             self.add_dialog.is_some(),
+            self.edit_dialog.is_some(),
             ctx.wants_keyboard_input(),
         ) {
             return;
@@ -758,6 +785,10 @@ impl AbdmApp {
             RowAction::OpenProgress(id) => {
                 self.selection.select_single(id);
                 self.open_progress_windows.insert(id);
+            }
+            RowAction::EditDownload(id) => {
+                self.selection.select_single(id);
+                self.open_edit_download_dialog(id);
             }
             RowAction::Resume(id) => self.spawn_resume(id),
             RowAction::Pause(id) => self.spawn_pause(id),
@@ -1200,18 +1231,21 @@ mod tests {
     }
 
     #[test]
-    fn main_shortcuts_blocked_when_add_dialog_open() {
+    fn main_shortcuts_blocked_when_add_or_edit_dialog_open() {
         assert!(!should_block_main_shortcuts(
-            false, false, false, false, false, false
+            false, false, false, false, false, false, false
         ));
         assert!(should_block_main_shortcuts(
-            false, false, false, false, true, false
+            false, false, false, false, true, false, false
         ));
         assert!(should_block_main_shortcuts(
-            true, false, false, false, false, false
+            false, false, false, false, false, true, false
         ));
         assert!(should_block_main_shortcuts(
-            false, false, false, false, false, true
+            true, false, false, false, false, false, false
+        ));
+        assert!(should_block_main_shortcuts(
+            false, false, false, false, false, false, true
         ));
     }
 
