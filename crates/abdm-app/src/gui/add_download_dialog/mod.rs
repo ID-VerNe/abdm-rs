@@ -82,6 +82,29 @@ pub(super) fn centered_dialog_position(ctx: &egui::Context, size: egui::Vec2) ->
 
 impl AbdmApp {
     pub(super) fn open_add_dialog_with_prefills(&mut self, mut prefills: Vec<AddDownloadPrefill>) {
+        if let Some(dialog) = self.add_dialog.as_mut() {
+            if prefills.is_empty() {
+                self.request_add_dialog_focus();
+                return;
+            }
+            if !dialog.is_blank_single() {
+                let cats = self.categories.read().clone();
+                let added = dialog.merge_incoming_prefills(
+                    prefills,
+                    &self.settings.default_download_folder,
+                    &cats,
+                    self.strings,
+                );
+                if dialog.mode == AddDialogMode::Wildcard {
+                    self.set_toast(
+                        ToastKind::Info,
+                        self.strings.fmt_browser_capture_merged(added),
+                    );
+                }
+                self.request_add_dialog_focus();
+                return;
+            }
+        }
         if prefills.is_empty() {
             if let Some(text) = abdm_win::clipboard::read_text().ok().flatten() {
                 let urls = extract_urls_from_text(&text);

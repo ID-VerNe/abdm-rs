@@ -123,17 +123,7 @@ impl AbdmApp {
                             if state.batch_items.is_empty()
                                 && validate_http_url(state.url.trim()).is_ok()
                             {
-                                let mut prefill = AddDownloadPrefill::from_url(state.url.trim());
-                                if !state.filename.trim().is_empty() {
-                                    prefill.suggested_name =
-                                        Some(state.filename.trim().to_string());
-                                }
-                                prefill.folder = Some(state.folder.clone());
-                                prefill.category_id = state.category_id;
-                                prefill.headers = state.parsed_headers();
-                                prefill.download_page = (!state.download_page.trim().is_empty())
-                                    .then(|| state.download_page.trim().to_string());
-                                prefill.is_hls = state.is_hls;
+                                let prefill = state.to_single_prefill();
                                 state.load_prefills_into_batch(
                                     vec![prefill],
                                     &default_folder,

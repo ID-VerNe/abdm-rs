@@ -159,6 +159,50 @@ impl AddDialogState {
         added
     }
 
+    pub fn is_blank_single(&self) -> bool {
+        self.mode == AddDialogMode::Single
+            && self.url.trim().is_empty()
+            && self.filename.trim().is_empty()
+            && self.headers_text.trim().is_empty()
+            && self.download_page.trim().is_empty()
+            && self.batch_items.is_empty()
+    }
+
+    pub fn to_single_prefill(&self) -> AddDownloadPrefill {
+        let mut prefill = AddDownloadPrefill::from_url(self.url.trim());
+        if !self.filename.trim().is_empty() {
+            prefill.suggested_name = Some(self.filename.trim().to_string());
+        }
+        prefill.folder = Some(self.folder.clone());
+        prefill.category_id = self.category_id;
+        prefill.queue_id = self.queue_id;
+        prefill.headers = self.parsed_headers();
+        prefill.download_page =
+            (!self.download_page.trim().is_empty()).then(|| self.download_page.trim().to_string());
+        prefill.is_hls = self.is_hls;
+        prefill
+    }
+
+    pub fn merge_incoming_prefills(
+        &mut self,
+        prefills: Vec<AddDownloadPrefill>,
+        default_folder: &str,
+        categories: &[Category],
+        s: &Strings,
+    ) -> usize {
+        let stay_wildcard = self.mode == AddDialogMode::Wildcard;
+        if self.mode == AddDialogMode::Single {
+            let current = self.to_single_prefill();
+            self.load_prefills_into_batch(vec![current], default_folder, categories, false);
+        }
+        let added = self.load_prefills_into_batch(prefills, default_folder, categories, false);
+        if stay_wildcard {
+            self.mode = AddDialogMode::Wildcard;
+        }
+        self.batch_notice = Some((false, s.fmt_browser_capture_merged(added)));
+        added
+    }
+
     pub fn import_url_list_text(
         &mut self,
         text: &str,
