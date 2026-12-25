@@ -35,7 +35,6 @@ pub struct CommonStrings {
     pub theme_light: &'static str,
     pub theme_obsidian: &'static str,
     pub theme_deep_ocean: &'static str,
-    pub reset: &'static str,
     pub browse: &'static str,
         pub register: &'static str,
     pub unregister: &'static str,
@@ -126,6 +125,7 @@ pub struct StatusBarStrings {
     pub limit: &'static str,
     pub unlimited: &'static str,
     pub limit_tooltip: &'static str,
+    pub dismiss_toast: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -174,6 +174,53 @@ pub struct AddDialogStrings {
     pub err_folder_empty: &'static str,
     pub err_header_invalid: &'static str,
     pub hint_auto_filename: &'static str,
+    // Mode tabs & bulk actions
+    pub tab_single: &'static str,
+    pub tab_multi: &'static str,
+    pub tab_wildcard: &'static str,
+    pub import_from_file: &'static str,
+    pub import_dialog_title: &'static str,
+    pub import_filter_text: &'static str,
+    pub paste_urls: &'static str,
+    pub clear_list: &'static str,
+    pub select_all: &'static str,
+    pub select_none: &'static str,
+    pub bulk_settings_heading: &'static str,
+    pub shared_folder: &'static str,
+    pub shared_category: &'static str,
+    pub shared_queue: &'static str,
+    pub col_filename: &'static str,
+    pub col_url: &'static str,
+    pub col_category: &'static str,
+    pub col_folder: &'static str,
+    pub empty_batch_hint: &'static str,
+    pub err_no_items_selected: &'static str,
+    pub err_batch_item_url_invalid: &'static str,
+    pub err_batch_item_folder_empty: &'static str,
+    pub err_import_no_valid_urls: &'static str,
+    pub err_clipboard_no_urls: &'static str,
+    // Wildcard batch generator
+    pub wildcard_pattern: &'static str,
+    pub wildcard_pattern_placeholder: &'static str,
+    pub wildcard_pattern_hint: &'static str,
+    pub wildcard_range_type: &'static str,
+    pub wildcard_type_numeric: &'static str,
+    pub wildcard_type_alphabetic: &'static str,
+    pub wildcard_start: &'static str,
+    pub wildcard_end: &'static str,
+    pub wildcard_padding: &'static str,
+    pub wildcard_pad_auto: &'static str,
+    pub wildcard_pad_none: &'static str,
+    pub wildcard_pad_fixed: &'static str,
+    pub wildcard_preview_heading: &'static str,
+    pub wildcard_load_to_review: &'static str,
+    pub err_wildcard_pattern_empty: &'static str,
+    pub err_wildcard_missing_token: &'static str,
+    pub err_wildcard_invalid_start: &'static str,
+    pub err_wildcard_invalid_end: &'static str,
+    pub err_wildcard_reversed_range: &'static str,
+    pub err_wildcard_case_mismatch: &'static str,
+    pub err_wildcard_invalid_url: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -454,6 +501,7 @@ pub struct ToastStrings {
     pub link_copied: &'static str,
     pub queue_started: &'static str,
     pub queue_stopped: &'static str,
+    pub download_reset: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

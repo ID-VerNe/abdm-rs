@@ -110,13 +110,6 @@ impl Strings {
         }
     }
 
-    pub fn fmt_pending_prefills(&self, count: usize) -> String {
-        match self.locale {
-            Locale::En => format!("{count} more pending"),
-            Locale::ZhCn => format!("另有 {count} 个待添加"),
-        }
-    }
-
     /// Explains that browser-extension data was attached and stays folded under Advanced.
     pub fn fmt_ext_prefill_note(&self, header_count: usize, has_page: bool) -> String {
         match (self.locale, header_count > 0, has_page) {
@@ -410,7 +403,7 @@ impl Strings {
         }
     }
 
-    pub fn fmt_edit_window_title(&self, name: &str) -> String {
+pub fn fmt_edit_window_title(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("{} - {name}", self.edit_dialog.title),
             Locale::ZhCn => format!("{} - {name}", self.edit_dialog.title),
@@ -446,7 +439,60 @@ impl Strings {
         }
     }
 
-    pub fn fmt_edit_saved(&self, name: &str) -> String {
+    pub fn fmt_added_from_browser(&self, id: i64) -> String {
+        match self.locale {
+            Locale::En => format!("Added download #{id} from browser."),
+            Locale::ZhCn => format!("已从浏览器添加下载 #{id}。"),
+        }
+    }
+
+    pub fn fmt_removed_from_queue(&self) -> String {
+        match self.locale {
+            Locale::En => "Removed from queue.".to_string(),
+            Locale::ZhCn => "已从队列移除。".to_string(),
+        }
+    }
+
+    pub fn fmt_removed_from_queue_count(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("Removed {count} items from queue."),
+            Locale::ZhCn => format!("已从队列移除 {count} 个项目。"),
+        }
+    }
+
+    pub fn fmt_move_to_queue_failed(&self, queue_name: &str, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not move to queue \"{queue_name}\": {err}."),
+            Locale::ZhCn => format!("移至队列“{queue_name}”失败：{err}。"),
+        }
+    }
+
+    pub fn fmt_remove_from_queue_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not remove from queue: {err}."),
+            Locale::ZhCn => format!("从队列移除失败：{err}。"),
+        }
+    }
+
+    pub fn fmt_reset_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not reset download: {err}."),
+            Locale::ZhCn => format!("重置下载失败：{err}。"),
+        }
+    }
+
+    pub fn fmt_batch_tab_label(&self, count: usize) -> String {
+        if count == 0 {
+            self.add_dialog.tab_multi.to_string()
+        } else {
+            match self.locale {
+                Locale::En => format!("{} ({count})", self.add_dialog.tab_multi),
+                Locale::ZhCn => format!("{}（{count}）", self.add_dialog.tab_multi),
+            }
+        }
+    }
+
+pub fn fmt_edit_saved(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("Updated link for \"{name}\"."),
             Locale::ZhCn => format!("已更新“{name}”的链接与凭据。"),
@@ -471,6 +517,90 @@ impl Strings {
         match self.locale {
             Locale::En => format!("Could not load download details: {err}."),
             Locale::ZhCn => format!("无法加载下载详情：{err}。"),
+        }
+    }
+
+    pub fn fmt_batch_selected_count(&self, selected: usize, total: usize) -> String {
+        match self.locale {
+            Locale::En => format!("{selected} of {total} selected"),
+            Locale::ZhCn => format!("已选 {selected} / {total} 项"),
+        }
+    }
+
+    pub fn fmt_import_summary(&self, loaded: usize, skipped_invalid: usize) -> String {
+        match (self.locale, skipped_invalid > 0) {
+            (Locale::En, true) => {
+                format!("Loaded {loaded} URL(s) ({skipped_invalid} invalid line(s) skipped).")
+            }
+            (Locale::En, false) => format!("Loaded {loaded} URL(s)."),
+            (Locale::ZhCn, true) => {
+                format!("已载入 {loaded} 条链接（已跳过 {skipped_invalid} 行无效内容）。")
+            }
+            (Locale::ZhCn, false) => format!("已载入 {loaded} 条链接。"),
+        }
+    }
+
+    pub fn fmt_import_read_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not read file: {err}."),
+            Locale::ZhCn => format!("无法读取文件：{err}。"),
+        }
+    }
+
+    pub fn fmt_wildcard_preview_count(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("{count} URL(s) will be generated."),
+            Locale::ZhCn => format!("将生成 {count} 条链接。"),
+        }
+    }
+
+    pub fn fmt_wildcard_limit_exceeded(&self, count: usize, max: usize) -> String {
+        match self.locale {
+            Locale::En => format!(
+                "Range expands to {count} items, exceeding the maximum of {max} URLs per batch."
+            ),
+            Locale::ZhCn => format!(
+                "当前范围将展开 {count} 项，已超过单批最多 {max} 条链接的限制。"
+            ),
+        }
+    }
+
+    pub fn fmt_batch_item_attachments(&self, header_count: usize, has_page: bool, is_hls: bool) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if header_count > 0 {
+            parts.push(match self.locale {
+                Locale::En => format!("{header_count} header(s)"),
+                Locale::ZhCn => format!("{header_count} 项请求头"),
+            });
+        }
+        if has_page {
+            parts.push(match self.locale {
+                Locale::En => "referer page".to_string(),
+                Locale::ZhCn => "来源页面".to_string(),
+            });
+        }
+        if is_hls {
+            parts.push("HLS".to_string());
+        }
+        parts.join(", ")
+    }
+
+    pub fn fmt_batch_add_summary(
+        &self,
+        action_verb_en: &str,
+        action_verb_zh: &str,
+        succeeded: usize,
+        failed: usize,
+    ) -> String {
+        match (self.locale, failed > 0) {
+            (Locale::En, false) => format!("{action_verb_en} {succeeded} download(s)."),
+            (Locale::En, true) => {
+                format!("{action_verb_en} {succeeded} download(s); {failed} failed.")
+            }
+            (Locale::ZhCn, false) => format!("{action_verb_zh} {succeeded} 个下载任务。"),
+            (Locale::ZhCn, true) => {
+                format!("{action_verb_zh} {succeeded} 个下载任务，{failed} 个失败。")
+            }
         }
     }
 

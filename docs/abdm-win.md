@@ -1,6 +1,6 @@
 # abdm-win 模块文档
 
-> 本文档基于对 `crates/abdm-win/src` 全部 18 个 `.rs` 文件的源码静态阅读编写，未实际运行验证。
+> 本文档基于对 `crates/abdm-win/src` 全部 16 个 `.rs` 文件的源码静态阅读编写，未实际运行验证。
 
 `abdm-win` 是 ABDM-rs 的 Windows 平台能力层：注册表读写、开机自启、URL 协议注册、系统代理读取、稀疏文件、剪贴板、防休眠、单实例锁、任务栏与托盘图标等，全部封装为安全 Rust API，供上层 crate（如 UI 层、`abdm-bridge`）调用。
 
@@ -11,27 +11,25 @@
 3. [registry.rs — 注册表安全封装](#3-registryrs--注册表安全封装)
 4. [startup.rs — 开机自启注册](#4-startuprs--开机自启注册)
 5. [deeplink.rs — 自定义 URL 协议注册](#5-deeplinkrs--自定义-url-协议注册)
-6. [paths.rs — 已知文件夹与应用数据目录](#6-pathsrs--已知文件夹与应用数据目录)
-7. [proxy.rs — 系统代理设置读取与解析](#7-proxyrs--系统代理设置读取与解析)
-8. [appearance.rs — 深浅色模式与区域设置](#8-appearancecrs--深浅色模式与区域设置)
-9. [sparse_file.rs — NTFS/ReFS 稀疏文件](#9-sparsefilers--ntfsrefs-稀疏文件)
-10. [clipboard.rs — 剪贴板文本读取](#10-clipboardrs--剪贴板文本读取)
-11. [idle_time.rs — 用户空闲时间检测](#11-idle_timers--用户空闲时间检测)
-12. [keep_awake.rs — 防休眠 RAII 守卫](#12-keep_awakers--防休眠-raii-守卫)
-13. [shell.rs — 资源管理器操作与磁盘空间](#13-shellrs--资源管理器操作与磁盘空间)
-14. [single_instance.rs — 命名 Mutex 单实例锁](#14-single_incerts--命名-mutex-单实例锁)
-15. [taskbar.rs — 任务栏按钮显隐](#15-taskbarrs--任务栏按钮显隐)
-16. [tray.rs — 系统托盘图标](#16-trayrs--系统托盘图标)
-17. [window_icon.rs — 进程内窗口图标同步](#17-window_iconrs--进程内窗口图标同步)
-18. [测试钩子约定](#18-测试钩子约定)
-19. [跨平台回退约定（UnsupportedPlatform）](#19-跨平台回退约定unsupportedplatform)
-20. [Windows API 汇总表](#20-windows-api-汇总表)
+6. [proxy.rs — 系统代理设置读取与解析](#6-proxyrs--系统代理设置读取与解析)
+7. [appearance.rs — 深浅色模式与区域设置](#7-appearancecrs--深浅色模式与区域设置)
+8. [sparse_file.rs — NTFS/ReFS 稀疏文件](#8-sparsefilers--ntfsrefs-稀疏文件)
+9. [clipboard.rs — 剪贴板文本读取](#9-clipboardrs--剪贴板文本读取)
+10. [keep_awake.rs — 防休眠 RAII 守卫](#10-keep_awakers--防休眠-raii-守卫)
+11. [shell.rs — 资源管理器操作与磁盘空间](#11-shellrs--资源管理器操作与磁盘空间)
+12. [single_instance.rs — 命名 Mutex 单实例锁](#12-single_incerts--命名-mutex-单实例锁)
+13. [taskbar.rs — 任务栏按钮显隐](#13-taskbarrs--任务栏按钮显隐)
+14. [tray.rs — 系统托盘图标](#14-trayrs--系统托盘图标)
+15. [window_icon.rs — 进程内窗口图标同步](#15-window_iconrs--进程内窗口图标同步)
+16. [测试钩子约定](#16-测试钩子约定)
+17. [跨平台回退约定（UnsupportedPlatform）](#17-跨平台回退约定unsupportedplatform)
+18. [Windows API 汇总表](#18-windows-api-汇总表)
 
 ---
 
 ## 1. crate 结构与导出
 
-`lib.rs` 声明 17 个公开模块（`appearance`、`clipboard`、`console`、`deeplink`、`error`、`idle_time`、`keep_awake`、`paths`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
+`lib.rs` 声明 15 个公开模块（`appearance`、`clipboard`、`console`、`deeplink`、`error`、`keep_awake`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
 
 - `WinError` / `WinResult`（error）
 - `KeepAwakeGuard`（keep_awake）
@@ -118,23 +116,7 @@ API：`register` / `unregister` / `is_registered` / `get_command` 作用于 `CLA
 
 **测试**：`scheme_validation`（跨平台纯逻辑）；`isolated_deeplink_round_trip`（仅 Windows，隔离子键往返）。
 
-## 6. paths.rs — 已知文件夹与应用数据目录
-
-**职责**：返回系统已知文件夹路径与应用数据目录。
-
-**机制**：Windows 上调用 `SHGetKnownFolderPath`（shlwapi）：
-- `downloads_dir()` → `FOLDERID_Downloads`；
-- `local_app_data_dir()` → `FOLDERID_LocalAppData`。
-
-返回的 `WCHAR*` 由内部 `CoTaskMemGuard`（`Drop` 中 `CoTaskMemFree`）保证释放；`HRESULT != 0` 转 `WinError::Win32`，空指针转 `PathNotFound`。
-
-- `app_data_dir(name)` → `%LOCALAPPDATA%\<name>`；`default_app_data_dir()` → `%LOCALAPPDATA%\ABDM-rs`（常量 `DEFAULT_APP_DIR_NAME`）。
-
-**跨平台回退**：非 Windows 时用 `dirs` crate（`dirs::download_dir` / `dirs::data_local_dir`）作为等价实现，而非返回 `UnsupportedPlatform`——路径查询在 Linux/macOS 上有真实意义。
-
-**测试**：`known_folders_resolve`（仅 Windows，断言绝对路径且存在）。
-
-## 7. proxy.rs — 系统代理设置读取与解析
+## 6. proxy.rs — 系统代理设置读取与解析
 
 **职责**：读取当前用户 WinINET 系统代理配置并解析成结构化设置，同时对外提供 Windows WinHTTP PAC 脚本评估，供下载引擎统一复用。
 
@@ -157,7 +139,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**（代理相关，Windows）：`winhttp_result_parser_accepts_plain_and_pac_styles`（跨平台解析器测试，覆盖 `PROXY`/`SOCKS5`/分协议/`DIRECT`）、`winhttp_evaluates_local_pac_script`（仅 Windows，本地回环 HTTP 提供 PAC 脚本并由 WinHTTP 实际评估）、`isolated_proxy_registry_read`、`real_system_proxy_key_reads_without_error`、`parse_single_and_per_protocol_proxy`。
 
-## 8. appearance.rs — 深浅色模式与区域设置
+## 7. appearance.rs — 深浅色模式与区域设置
 
 **职责**：检测系统 Light/Dark 主题与用户区域语言，供 UI 主题切换与界面本地化。
 
@@ -169,7 +151,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`normalize_locale_env_values`（跨平台）；`isolated_dark_mode_registry_read`、`system_locale_returns_non_empty_bcp47_tag`、`real_dark_mode_key_does_not_panic`（仅 Windows）。
 
-## 9. sparse_file.rs — NTFS/ReFS 稀疏文件
+## 8. sparse_file.rs — NTFS/ReFS 稀疏文件
 
 **职责**：为大文件下载创建稀疏文件，避免预分配实际占用磁盘空间（对齐 `SparseFile.desktop.kt`）。
 
@@ -185,7 +167,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`sparse_file_flag_and_length`（仅 Windows，tempdir 中创建 16MB 稀疏文件并再扩展到 32MB）；`sparse_file_refuses_overwrite`（`create_new` 语义）。
 
-## 10. clipboard.rs — 剪贴板文本读取
+## 9. clipboard.rs — 剪贴板文本读取
 
 **职责**：读取剪贴板 Unicode 文本，用于「新建下载」对话框预填链接。
 
@@ -197,17 +179,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`read_text_never_panics`（双平台断言：Windows 上必须 Ok，非 Windows 必须是 `UnsupportedPlatform`）。
 
-## 11. idle_time.rs — 用户空闲时间检测
-
-**职责**：返回距上次全局键盘/鼠标输入经过的时间，用于「无操作才允许某些行为」（如自动隐藏、暂停检测），对齐 `WindowsIdleTimeProvider.kt`。
-
-**机制**：`GetLastInputInfo` 取 `LASTINPUTINFO.dwTime`，与 `GetTickCount` 相减。**关键细节**：用 `wrapping_sub` 做 u32 回绕减法，正确处理 `GetTickCount` 约 49.7 天回绕。`idle_duration()` 包装为 `Duration`。
-
-**跨平台回退**：非 Windows 返回 `Err(UnsupportedPlatform)`。
-
-**测试**：`idle_time_succeeds`（仅 Windows，断言毫秒数 ≤ `u32::MAX`）。
-
-## 12. keep_awake.rs — 防休眠 RAII 守卫
+## 10. keep_awake.rs — 防休眠 RAII 守卫
 
 **职责**：下载期间阻止系统进入睡眠（可选同时保持屏幕常亮）。
 
@@ -219,7 +191,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`keep_awake_guard_acquires_and_drops_cleanly`（仅 Windows，move 到另一线程 drop 验证 `Send` 安全性）。
 
-## 13. shell.rs — 资源管理器操作与磁盘空间
+## 11. shell.rs — 资源管理器操作与磁盘空间
 
 **职责**：下载完成后的「在资源管理器中显示」「打开文件/文件夹/URL」，以及下载前磁盘空间检查。
 
@@ -234,7 +206,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`explorer_select_arg_formatting_and_prefix_stripping`（跨平台纯逻辑）；`normalize_explorer_path_canonicalizes_and_strips_verbatim`、`disk_space_query_works_for_existing_and_nonexistent_child`（仅 Windows，tempdir 实测，含不存在子路径场景）。
 
-## 14. single_instance.rs — 命名 Mutex 单实例锁与唤醒事件
+## 12. single_instance.rs — 命名 Mutex 单实例锁与唤醒事件
 
 **职责**：防止应用多开并唤醒已有实例；通过命名事件把次启动请求送达主实例 UI 线程。
 
@@ -255,7 +227,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`mutex_name_normalization`（跨平台纯逻辑）；`single_instance_mutex_lifecycle`、`wake_event_roundtrip_and_auto_reset`、`wake_listener_invokes_callback_and_stops_cleanly`（仅 Windows，UUID 命名对象完整生命周期）。
 
-## 15. taskbar.rs — 任务栏按钮显隐与窗口前台唤起
+## 13. taskbar.rs — 任务栏按钮显隐与窗口前台唤起
 
 **职责**：「关闭到托盘」流程——主窗口关闭时保持最小化（iconic）而非隐藏，因为 iconic 窗口仍收 `WM_PAINT`，egui 事件循环得以继续运行，浏览器唤醒仍能弹出新建下载窗口；任务栏按钮通过 COM 单独移除，使窗口只存在于通知区。另提供二次启动唤醒时恢复并聚焦已有窗口的辅助函数。
 
@@ -272,7 +244,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`null_window_is_not_minimized`（双平台）；`taskbar_helpers_report_unsupported_platform`（仅非 Windows 跑，验证回退）。
 
-## 16. tray.rs — 系统托盘图标
+## 14. tray.rs — 系统托盘图标
 
 **职责**：通知区图标。左键/双击 → `ShowMainWindow`；右键 → 上下文菜单（显示窗口 / 退出）。drop `TrayIcon` 时移除图标并销毁宿主窗口。
 
@@ -292,7 +264,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`menu_ids_map_to_expected_commands`、`write_wide_fixed_nul_terminates_and_truncates_on_char_boundary`（双平台纯逻辑，覆盖 emoji 代理对截断）。
 
-## 17. window_icon.rs — 进程内窗口图标同步
+## 15. window_icon.rs — 进程内窗口图标同步
 
 **职责**：eframe/winit 只给根窗口分配应用图标，独立视口（新建下载对话框、进度窗口）标题栏图标为空。本模块把根窗口图标复制到本进程所有其他可见顶层窗口，跳过已有图标的窗口——每帧调用一次开销极低，可捕获后出现的窗口。
 
@@ -306,7 +278,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`apply_icon_returns_zero_for_null_source`（双平台）；`icon_from_window_returns_none_for_null_hwnd`、`icon_from_window_reads_icon_assigned_to_window`、`apply_icon_copies_icon_to_visible_sibling_window`（仅 Windows，用 `STATIC` 类真实创建探针窗口验证图标复制与幂等性）。
 
-## 18. 测试钩子约定
+## 16. 测试钩子约定
 
 crate 内所有需要注册表交互的模块遵循同一套可测试性设计：
 
@@ -318,33 +290,28 @@ crate 内所有需要注册表交互的模块遵循同一套可测试性设计�
 6. **真实环境冒烟测试**：`real_system_proxy_key_reads_without_error`、`real_dark_mode_key_does_not_panic` 等只断言「不报错/不 panic」，不假设具体配置值。
 7. **平台分支断言**：如 clipboard 测试同时断言 Windows 返回 Ok、非 Windows 返回 `UnsupportedPlatform`。
 
-## 19. 跨平台回退约定（UnsupportedPlatform）
+## 17. 跨平台回退约定（UnsupportedPlatform）
 
-crate 保证在非 Windows 平台可编译，回退策略分三类：
+crate 保证在非 Windows 平台可编译，回退策略分两类：
 
 | 类别 | 行为 | 例子 |
 |---|---|---|
 | 返回 `Err(WinError::UnsupportedPlatform)` | 大多数无等价物或无意义的操作 | registry 全部函数、startup、deeplink、keep_awake、shell、single_instance、clipboard、taskbar、tray::new |
-| 返回「空/否」值 | 查询类且调用方只需兜底的函数 | `key_exists` → `false`、`is_sparse` → `false`、`is_minimized` → `false`、`system_locale` 走环境变量 |
-| 真实等价实现 | 跨平台有语义的操作 | paths 用 `dirs` crate；tray 的 `set_labels`/`notify` 为 no-op；`window_icon` 返回 0 |
+| 返回「空/否」值 | 查询类且调用方只需兜底的函数 | `key_exists` → `false`、`is_sparse` → `false`、`is_minimized` → `false`、`system_locale` 走环境变量、tray 的 `set_labels`/`notify` 为 no-op、`window_icon` 返回 0 |
 
 调用方模式：上层只需匹配 `UnsupportedPlatform` 做功能降级，无需 `#[cfg(windows)]` 分支（tray 模块甚至为此专门提供了非 Windows 的 no-op impl）。
 
-注意一个例外：`paths::app_data_dir` 的参数校验（空名 `InvalidArgument`）在平台分支之外，两平台行为一致。
-
-## 20. Windows API 汇总表
+## 18. Windows API 汇总表
 
 | 模块 | API / 机制 |
 |---|---|
 | registry | `winreg` crate（advapi32: RegCreateKeyEx / RegSetValueEx / RegQueryValueEx / RegDeleteValue / RegDeleteTree） |
 | startup | 注册表 `HKCU\...\CurrentVersion\Run` |
 | deeplink | 注册表 `HKCU\Software\Classes\<scheme>` |
-| paths | `SHGetKnownFolderPath`、`CoTaskMemFree`（非 Windows: `dirs`） |
 | proxy | 注册表 `HKCU\...\Internet Settings` |
 | appearance | 注册表 `...\Themes\Personalize`；`GetUserDefaultLocaleName` |
 | sparse_file | `DeviceIoControl(FSCTL_SET_SPARSE)`、`GetVolumeInformationW`、`FILE_ATTRIBUTE_SPARSE_FILE` |
 | clipboard | `IsClipboardFormatAvailable` / `OpenClipboard` / `GetClipboardData` / `GlobalLock` / `GlobalSize` / `GlobalUnlock` / `CloseClipboard`（`CF_UNICODETEXT`） |
-| idle_time | `GetLastInputInfo`、`GetTickCount`（u32 回绕减法） |
 | keep_awake | `SetThreadExecutionState`（专用线程持有） |
 | shell | `explorer.exe /select,`（`raw_arg`）、`ShellExecuteW`、`GetDiskFreeSpaceExW`、`GetDriveTypeW` |
 | single_instance | `CreateMutexW` / `OpenMutexW` / `CreateEventW` / `OpenEventW` / `SetEvent` / `WaitForSingleObject` / `WaitForMultipleObjects` / `CloseHandle` |

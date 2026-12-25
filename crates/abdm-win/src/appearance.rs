@@ -67,7 +67,6 @@ pub fn system_locale() -> Option<String> {
     }
 }
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn locale_from_env() -> Option<String> {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(raw) = std::env::var(var) {

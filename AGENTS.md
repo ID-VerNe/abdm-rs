@@ -7,7 +7,7 @@ Engineering guide for AI coding agents working in `D:\projects\download_manager\
 Keep dependencies flowing strictly downward and respect each crate's responsibility:
 
 - `crates/abdm-core`: pure domain models, atomic JSON storage, queues, categories, settings, proxy data, filename/range/duplicate/throttler helpers. No HTTP client, no `axum`, no Win32 APIs, no UI.
-- `crates/abdm-win`: Windows OS APIs (`registry`, `sparse_file`, `startup`, `deeplink`, `paths`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `idle_time`, `shell`, `single_instance`). Non-Windows builds must keep compiling cleanly via `#[cfg(windows)]` fallbacks.
+- `crates/abdm-win`: Windows OS APIs (`registry`, `sparse_file`, `startup`, `deeplink`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `shell`, `single_instance`). Non-Windows builds must keep compiling cleanly via `#[cfg(windows)]` fallbacks.
 - `crates/abdm-bridge`: ABDownloadManager-compatible browser bridge (loopback HTTP REST server on `127.0.0.1:15151`, Native Messaging stdio framing/router/host, manifest & HKCU installer). Preserve exact JSON field names (`camelCase`), status codes, content types, and auth rules matching Kotlin source.
 - `crates/abdm-engine`: async downloader (`reqwest` + `tokio`), destinations, M3U8 parser, HTTP/HLS jobs, `DownloadManager`, and `DownloadMonitor`.
 - `crates/abdm-app`: `abdm-rs.exe` binary (`clap` CLI, `eframe`/`egui` GUI, `IntegrationBackend` adapter, `theme`, `i18n`).
@@ -35,11 +35,33 @@ The upstream Kotlin repository at `D:\projects\download_manager\ab-download-mana
 11. **Release signing**: `scripts/generate_update_manifest.py` signs `SHA256SUMS` with the `UPDATE_SIGNING_KEY` GitHub secret (Ed25519 PKCS#8 PEM). Never commit the private key or weaken signature verification; keep `update.json` schema/field names aligned between the script and `updater/feed.rs`.
 12. **Auto restart safety**: optional auto-restart (default off) only fires when the updater state is `Ready`, `snapshot.active_count == 0`, and no settings/add/queue/category/delete dialog is open; it runs at most once per session.
 
+## Pre-Commit Hooks
+
+Enable the native `.githooks/pre-commit` hook once per clone (idempotent; skips without overwriting if `core.hooksPath` already points elsewhere):
+
+```powershell
+pwsh -File scripts/enable-hooks.ps1
+```
+
+Disable hooks and restore Git's default `.git/hooks` directory:
+
+```powershell
+pwsh -File scripts/enable-hooks.ps1 -Disable
+```
+
+What `.githooks/pre-commit` checks on staged files:
+- Exits cleanly on empty commits (no staged files).
+- Verifies Rust formatting on staged `.rs` files (`cargo fmt --check` / `rustfmt --edition 2021`).
+- Runs `scripts/check-staged.ps1 -Staged` to block PEM private keys (such as `UPDATE_SIGNING_KEY`), disallowed build outputs (`.exe`, `.dll`, `.pdb`, `.log`, `target/`, `dist/`), and oversized binary assets (`> 512 KiB`).
+
+Emergency bypass: `git commit --no-verify` skips only the local hook for that commit and **must not** be used routinely. Fix reported formatting or `POLICY:` violations before committing; GitHub Actions CI still enforces full checks on pull requests.
+
 ## Verification Commands
 
 Run after code changes (in `D:\projects\download_manager\abdm-rs`):
 
 ```powershell
+cargo fmt --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --workspace

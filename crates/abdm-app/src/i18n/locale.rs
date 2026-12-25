@@ -9,17 +9,8 @@ pub enum Locale {
 }
 
 impl Locale {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ALL: [Locale; 2] = [Locale::En, Locale::ZhCn];
-
-    /// BCP-47 locale tag (`"en"` or `"zh-CN"`).
-    #[allow(dead_code)]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Locale::En => "en",
-            Locale::ZhCn => "zh-CN",
-        }
-    }
 
     /// Endonym shown in language selectors regardless of active locale.
     pub const fn native_name(self) -> &'static str {
@@ -51,7 +42,7 @@ impl LanguagePref {
     pub const ALL: [LanguagePref; 3] = [LanguagePref::System, LanguagePref::En, LanguagePref::ZhCn];
 
     /// Stable serialized identifier (`"system"`, `"en"`, `"zh-CN"`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const fn id(self) -> &'static str {
         match self {
             LanguagePref::System => "system",
