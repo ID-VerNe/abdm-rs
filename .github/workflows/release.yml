@@ -6,16 +6,19 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-main
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -130,16 +133,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "update manifest generation failed with exit code $LASTEXITCODE" }
           Get-Content dist\update.json -TotalCount 12
 
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: abdm-rs-release-dist
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: abdm-rs-release-dist
+          path: dist
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: ABDM-rs ${{ steps.version.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ABDM-rs ${{ needs.build.outputs.tag }}
           body_path: dist/release-notes.md
           fail_on_unmatched_files: true
           files: |
-            dist/abdm-rs-${{ steps.version.outputs.version }}-setup.exe
-            dist/abdm-rs-${{ steps.version.outputs.version }}-portable-x64.zip
+            dist/abdm-rs-${{ needs.build.outputs.version }}-setup.exe
+            dist/abdm-rs-${{ needs.build.outputs.version }}-portable-x64.zip
             dist/SHA256SUMS
             dist/SHA256SUMS.sig
             dist/update.json
