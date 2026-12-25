@@ -1,5 +1,6 @@
 use egui::{RichText, Stroke};
 
+use super::delete_confirm::ConfirmActionState;
 use super::widgets::{mini_button, optical_button_text, sidebar_item};
 use super::AbdmApp;
 use crate::view_model::{RowSummary, SidebarFilter};
@@ -177,17 +178,44 @@ impl AbdmApp {
                                 ))
                                 .clicked()
                             {
-                                self.categories.write().retain(|x| x.id != c.id);
-                                self.item_categories.write().retain(|_, v| *v != c.id);
-                                if self.filter == SidebarFilter::Category(c.id) {
-                                    self.filter = SidebarFilter::All;
-                                }
-                                self.persist_categories();
+                                self.confirm_action = Some(ConfirmActionState::DeleteCategory {
+                                    id: c.id,
+                                    name: c.name.clone(),
+                                    item_count: count,
+                                });
                                 ui.close_menu();
                             }
                         });
                     }
                 });
             });
+    }
+
+    pub(super) fn confirm_delete_category(&mut self, ctx: &egui::Context, category_id: i64) {
+        let existed = {
+            let mut cats = self.categories.write();
+            let before = cats.len();
+            cats.retain(|x| x.id != category_id);
+            cats.len() != before
+        };
+        if !existed {
+            return;
+        }
+        self.item_categories
+            .write()
+            .retain(|_, v| *v != category_id);
+        if self.filter == SidebarFilter::Category(category_id) {
+            self.filter = SidebarFilter::All;
+        }
+        if self
+            .category_dialog
+            .as_ref()
+            .is_some_and(|d| d.selected_id() == Some(category_id))
+        {
+            self.category_dialog = None;
+        }
+        self.persist_categories();
+        self.rows_cache.mark_dirty();
+        ctx.request_repaint();
     }
 }

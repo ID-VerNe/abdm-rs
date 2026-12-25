@@ -36,6 +36,7 @@ pub enum RowAction {
     OpenFolder(std::path::PathBuf),
     CopyLink(String),
     Reset(DownloadId),
+    AskReset(DownloadId, String),
     AskDelete(DownloadId, String, bool),
 }
 

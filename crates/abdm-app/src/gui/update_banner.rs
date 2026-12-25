@@ -116,6 +116,7 @@ impl AbdmApp {
             || self.queue_dialog.is_some()
             || self.category_dialog.is_some()
             || self.delete_confirm.is_some()
+            || self.confirm_action.is_some()
         {
             return;
         }

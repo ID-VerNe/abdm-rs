@@ -634,4 +634,72 @@ impl Strings {
             Locale::ZhCn => format!("队列“{queue_name}”已完成并停止。"),
         }
     }
+
+    pub fn fmt_reset_prompt(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Reset \"{name}\" and restart from 0%?"),
+            Locale::ZhCn => format!("确定重置“{name}”并从 0% 重新开始？"),
+        }
+    }
+
+    pub fn fmt_delete_queue_prompt(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Delete queue \"{name}\"?"),
+            Locale::ZhCn => format!("确定删除队列“{name}”？"),
+        }
+    }
+
+    pub fn fmt_delete_queue_impact(&self, item_count: usize, is_running: bool) -> String {
+        match (self.locale, is_running, item_count > 0) {
+            (Locale::En, true, true) => format!(
+                "This queue is currently running and contains {item_count} download(s). It will be stopped and its items will be unassigned from the queue."
+            ),
+            (Locale::En, true, false) => {
+                "This queue is currently running and will be stopped.".to_string()
+            }
+            (Locale::En, false, true) => format!(
+                "This queue contains {item_count} download(s). They will be unassigned from the queue (downloads themselves are kept)."
+            ),
+            (Locale::En, false, false) => {
+                "This empty queue and its schedule settings will be removed.".to_string()
+            }
+            (Locale::ZhCn, true, true) => format!(
+                "该队列正在运行，包含 {item_count} 个下载项。删除后队列将停止，其中的任务将移出该队列。"
+            ),
+            (Locale::ZhCn, true, false) => "该队列正在运行，删除后将停止。".to_string(),
+            (Locale::ZhCn, false, true) => format!(
+                "该队列包含 {item_count} 个下载项。删除后这些任务将移出该队列（下载任务本身会保留）。"
+            ),
+            (Locale::ZhCn, false, false) => "该空队列及其定时计划设置将被删除。".to_string(),
+        }
+    }
+
+    pub fn fmt_delete_category_prompt(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Delete category \"{name}\"?"),
+            Locale::ZhCn => format!("确定删除分类“{name}”？"),
+        }
+    }
+
+    pub fn fmt_delete_category_impact(&self, item_count: usize) -> String {
+        match (self.locale, item_count > 0) {
+            (Locale::En, true) => format!(
+                "{item_count} download(s) in this category will become uncategorized. Downloaded files will not be deleted."
+            ),
+            (Locale::En, false) => {
+                "This category has no assigned downloads and will be removed.".to_string()
+            }
+            (Locale::ZhCn, true) => format!(
+                "此分类下的 {item_count} 个下载项将变为未分类，本地文件不会被删除。"
+            ),
+            (Locale::ZhCn, false) => "此分类下没有关联的下载项，确认后将被删除。".to_string(),
+        }
+    }
+
+    pub fn fmt_batch_cleared(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("Cleared {count} item(s) from the batch list."),
+            Locale::ZhCn => format!("已从批量列表中清空 {count} 项。"),
+        }
+    }
 }

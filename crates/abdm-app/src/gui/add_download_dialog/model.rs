@@ -52,6 +52,7 @@ pub(in crate::gui) struct AddDialogState {
     pub probe_result: Option<(bool, String)>,
     pub probe_rx: Option<mpsc::UnboundedReceiver<ProbeResult>>,
     pub(super) batch_items: Vec<BatchDownloadRow>,
+    pub(super) cleared_batch_backup: Option<Vec<BatchDownloadRow>>,
     pub(super) batch_notice: Option<(bool, String)>,
     pub(super) wildcard: WildcardSpec,
     pub(super) last_url: String,

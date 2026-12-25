@@ -448,3 +448,83 @@ fn parsed_headers_skips_blank_and_invalid_lines() {
         Some("https://example.com/")
     );
 }
+
+#[test]
+fn clear_batch_items_and_undo_restores_curated_rows_and_selection() {
+    let s = get(Locale::En);
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/one.zip"),
+            AddDownloadPrefill::from_url("https://example.com/two.mp4"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.batch_items[0].filename = "custom-one.zip".into();
+    state.batch_items[1].selected = false;
+
+    state.clear_batch_items(s);
+    assert!(state.batch_items.is_empty());
+    assert_eq!(state.cleared_batch_backup.as_ref().map(Vec::len), Some(2));
+    let (is_err, notice) = state
+        .batch_notice
+        .as_ref()
+        .expect("clearing non-empty batch should set a notice");
+    assert!(!is_err);
+    assert!(notice.contains('2'));
+
+    assert!(state.undo_clear_batch_items());
+    assert!(state.cleared_batch_backup.is_none());
+    assert!(state.batch_notice.is_none());
+    assert_eq!(state.batch_items.len(), 2);
+    assert_eq!(state.batch_items[0].filename, "custom-one.zip");
+    assert!(state.batch_items[0].selected);
+    assert!(!state.batch_items[1].selected);
+
+    // Second undo with no backup is a clean no-op.
+    assert!(!state.undo_clear_batch_items());
+}
+
+#[test]
+fn clear_batch_backup_is_discarded_on_import_or_load_and_empty_clear_is_noop() {
+    let s = get(Locale::En);
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+
+    // Clearing an empty list does not create a backup or notice.
+    state.clear_batch_items(s);
+    assert!(state.cleared_batch_backup.is_none());
+    assert!(state.batch_notice.is_none());
+
+    state.load_prefills_into_batch(
+        vec![AddDownloadPrefill::from_url("https://example.com/a.bin")],
+        dl_dir,
+        &cats,
+        true,
+    );
+    state.clear_batch_items(s);
+    assert!(state.cleared_batch_backup.is_some());
+
+    // Importing URLs clears any pending undo backup.
+    let imported = state.import_url_list_text("https://example.com/b.bin\n", dl_dir, &cats, s);
+    assert_eq!(imported, 1);
+    assert!(state.cleared_batch_backup.is_none());
+    assert_eq!(state.batch_items.len(), 1);
+    assert_eq!(state.batch_items[0].url, "https://example.com/b.bin");
+
+    // Loading prefills directly also discards any pending undo backup.
+    state.clear_batch_items(s);
+    assert!(state.cleared_batch_backup.is_some());
+    state.load_prefills_into_batch(
+        vec![AddDownloadPrefill::from_url("https://example.com/c.bin")],
+        dl_dir,
+        &cats,
+        false,
+    );
+    assert!(state.cleared_batch_backup.is_none());
+}
