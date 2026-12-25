@@ -101,7 +101,6 @@ impl AddDownloadPrefill {
 pub enum UiIncomingEvent {
     OpenAddDialog(Vec<AddDownloadPrefill>),
     FocusWindow,
-    #[allow(dead_code)]
     InfoToast {
         message: String,
         refresh_snapshot: bool,

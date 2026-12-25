@@ -53,7 +53,7 @@ impl AbdmApp {
                         .clicked()
                     {
                         for id in resumable {
-                            self.spawn_resume(id);
+                            self.spawn_resume(id, None);
                         }
                     }
 

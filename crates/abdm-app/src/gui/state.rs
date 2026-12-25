@@ -757,7 +757,7 @@ impl AbdmApp {
                 }
             } else {
                 for row in selected_rows.iter().filter(|r| r.status.can_be_resumed()) {
-                    self.spawn_resume(row.id);
+                    self.spawn_resume(row.id, None);
                 }
             }
         } else if del {
@@ -784,7 +784,7 @@ impl AbdmApp {
                 self.selection.select_single(id);
                 self.open_edit_download_dialog(id);
             }
-            RowAction::Resume(id) => self.spawn_resume(id),
+            RowAction::Resume(id) => self.spawn_resume(id, None),
             RowAction::Pause(id) => self.spawn_pause(id),
             RowAction::OpenFile(path) => {
                 if let Err(e) = abdm_win::shell::open_path(&path) {
@@ -1270,6 +1270,20 @@ mod tests {
                 kind: ToastKind::Info,
                 message: "heads up".into(),
                 refresh_snapshot: false,
+            })
+        );
+        assert_eq!(
+            resolve_incoming_toast(
+                UiIncomingEvent::InfoToast {
+                    message: "waiting".into(),
+                    refresh_snapshot: true,
+                },
+                en,
+            ),
+            Some(IncomingToastAction {
+                kind: ToastKind::Info,
+                message: "waiting".into(),
+                refresh_snapshot: true,
             })
         );
         assert_eq!(

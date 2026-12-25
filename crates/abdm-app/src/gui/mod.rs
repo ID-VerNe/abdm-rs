@@ -101,6 +101,12 @@ pub(super) enum ToastKind {
     Error,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct StartToastMessages {
+    pub started: String,
+    pub waiting: String,
+}
+
 pub struct GuiLaunchOptions {
     pub minimized: bool,
     pub background: bool,
@@ -525,28 +531,66 @@ impl AbdmApp {
         }
     }
 
-    pub(super) fn spawn_start(&self, id: DownloadId) {
+    pub(super) fn spawn_start(&self, id: DownloadId, completion_toast: Option<StartToastMessages>) {
         let mgr = Arc::clone(&self.manager);
         let ui_events = self.ui_events.clone();
         self.rt.spawn(async move {
-            if let Err(e) = mgr.start(id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
-                    message: format!("{e}"),
-                    refresh_snapshot: true,
-                });
+            match mgr.start(id).await {
+                Ok(()) => {
+                    if let Some(toast) = completion_toast {
+                        if mgr.is_waiting(id) {
+                            ui_events.push(crate::backend::UiIncomingEvent::InfoToast {
+                                message: toast.waiting,
+                                refresh_snapshot: true,
+                            });
+                        } else {
+                            ui_events.push(crate::backend::UiIncomingEvent::SuccessToast {
+                                message: toast.started,
+                                refresh_snapshot: true,
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                        message: format!("{e}"),
+                        refresh_snapshot: true,
+                    });
+                }
             }
         });
     }
 
-    pub(super) fn spawn_resume(&self, id: DownloadId) {
+    pub(super) fn spawn_resume(
+        &self,
+        id: DownloadId,
+        completion_toast: Option<StartToastMessages>,
+    ) {
         let mgr = Arc::clone(&self.manager);
         let ui_events = self.ui_events.clone();
         self.rt.spawn(async move {
-            if let Err(e) = mgr.resume(id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
-                    message: format!("{e}"),
-                    refresh_snapshot: true,
-                });
+            match mgr.resume(id).await {
+                Ok(()) => {
+                    if let Some(toast) = completion_toast {
+                        if mgr.is_waiting(id) {
+                            ui_events.push(crate::backend::UiIncomingEvent::InfoToast {
+                                message: toast.waiting,
+                                refresh_snapshot: true,
+                            });
+                        } else {
+                            ui_events.push(crate::backend::UiIncomingEvent::SuccessToast {
+                                message: toast.started,
+                                refresh_snapshot: true,
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                        message: format!("{e}"),
+                        refresh_snapshot: true,
+                    });
+                }
             }
         });
     }
@@ -567,12 +611,21 @@ impl AbdmApp {
     pub(super) fn spawn_start_queue(&self, queue_id: i64) {
         let mgr = Arc::clone(&self.manager);
         let ui_events = self.ui_events.clone();
+        let started_msg = self.strings.toast.queue_started.to_string();
         self.rt.spawn(async move {
-            if let Err(e) = mgr.start_queue(queue_id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
-                    message: format!("{e}"),
-                    refresh_snapshot: true,
-                });
+            match mgr.start_queue(queue_id).await {
+                Ok(()) => {
+                    ui_events.push(crate::backend::UiIncomingEvent::SuccessToast {
+                        message: started_msg,
+                        refresh_snapshot: true,
+                    });
+                }
+                Err(e) => {
+                    ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                        message: format!("{e}"),
+                        refresh_snapshot: true,
+                    });
+                }
             }
         });
     }
@@ -580,12 +633,21 @@ impl AbdmApp {
     pub(super) fn spawn_stop_queue(&self, queue_id: i64) {
         let mgr = Arc::clone(&self.manager);
         let ui_events = self.ui_events.clone();
+        let stopped_msg = self.strings.toast.queue_stopped.to_string();
         self.rt.spawn(async move {
-            if let Err(e) = mgr.stop_queue(queue_id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
-                    message: format!("{e}"),
-                    refresh_snapshot: true,
-                });
+            match mgr.stop_queue(queue_id).await {
+                Ok(()) => {
+                    ui_events.push(crate::backend::UiIncomingEvent::InfoToast {
+                        message: stopped_msg,
+                        refresh_snapshot: true,
+                    });
+                }
+                Err(e) => {
+                    ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                        message: format!("{e}"),
+                        refresh_snapshot: true,
+                    });
+                }
             }
         });
     }

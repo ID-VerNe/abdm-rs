@@ -5,6 +5,7 @@ pub mod locale;
 mod zh_cn;
 
 pub use catalog::Strings;
+pub use format::BatchAddKind;
 pub use locale::{LanguagePref, Locale};
 
 /// Returns the static string catalog for the given resolved locale.
@@ -835,6 +836,7 @@ mod tests {
             assert!(s.fmt_removed_item("a.zip").contains("a.zip"));
             assert!(s.fmt_removed_items(3).contains('3'));
             assert!(s.fmt_started_item("a.zip").contains("a.zip"));
+            assert!(s.fmt_waiting_item("a.zip").contains("a.zip"));
             assert!(s.fmt_queued_item("a.zip").contains("a.zip"));
             assert!(s.fmt_added_item("a.zip").contains("a.zip"));
             assert!(s.fmt_add_failed("disk full").contains("disk full"));
@@ -851,6 +853,7 @@ mod tests {
             );
             assert!(s.fmt_edit_saved("a.zip").contains("a.zip"));
             assert!(s.fmt_edit_saved_and_resumed("a.zip").contains("a.zip"));
+            assert!(s.fmt_edit_saved_and_waiting("a.zip").contains("a.zip"));
             assert!(s.fmt_edit_save_failed("io").contains("io"));
             assert!(s.fmt_edit_load_failed("missing").contains("missing"));
             assert!(s.fmt_added_from_browser(42).contains("#42"));
@@ -872,11 +875,23 @@ mod tests {
             assert!(s.fmt_wildcard_limit_exceeded(1001, 1000).contains("1000"));
             assert!(s.fmt_batch_item_attachments(2, true, true).contains('2'));
             assert!(s
-                .fmt_batch_add_summary("Started", "已开始", 5, 0)
+                .fmt_batch_add_summary(BatchAddKind::StartNow, 5, 0, 0, 0)
                 .contains('5'));
             assert!(s
-                .fmt_batch_add_summary("Added", "已添加", 3, 2)
+                .fmt_batch_add_summary(BatchAddKind::StartNow, 5, 2, 1, 1)
                 .contains('2'));
+            assert!(s
+                .fmt_batch_add_summary(BatchAddKind::AddToQueue, 3, 0, 0, 0)
+                .contains('3'));
+            assert!(s
+                .fmt_batch_add_summary(BatchAddKind::DownloadLater, 3, 0, 0, 2)
+                .contains('2'));
+            assert!(s
+                .fmt_batch_start_all_failed(2, 0, "network down")
+                .contains("network down"));
+            assert!(s
+                .fmt_batch_start_all_failed(2, 1, "network down")
+                .contains('1'));
             assert!(s.fmt_queue_scheduled_started("Night").contains("Night"));
             assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
             assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
@@ -929,5 +944,64 @@ mod tests {
             "Could not reset download: boom."
         );
         assert_eq!(zh.fmt_reset_failed("boom"), "重置下载失败：boom。");
+
+        assert_eq!(
+            en.fmt_waiting_item("a.zip"),
+            "Added \"a.zip\" (waiting for an available slot)."
+        );
+        assert_eq!(
+            zh.fmt_waiting_item("a.zip"),
+            "已添加“a.zip”（等待空闲下载槽位）。"
+        );
+
+        assert_eq!(
+            en.fmt_edit_saved_and_waiting("a.zip"),
+            "Updated link for \"a.zip\" (waiting for an available slot)."
+        );
+        assert_eq!(
+            zh.fmt_edit_saved_and_waiting("a.zip"),
+            "已更新“a.zip”的链接（等待空闲下载槽位）。"
+        );
+
+        assert_eq!(
+            en.fmt_batch_add_summary(BatchAddKind::StartNow, 3, 0, 0, 0),
+            "Started 3 download(s)."
+        );
+        assert_eq!(
+            zh.fmt_batch_add_summary(BatchAddKind::StartNow, 3, 0, 0, 0),
+            "已开始 3 个下载任务。"
+        );
+        assert_eq!(
+            en.fmt_batch_add_summary(BatchAddKind::StartNow, 4, 1, 1, 2),
+            "Started 2 download(s); 1 waiting; 1 failed to start; 2 failed to add."
+        );
+        assert_eq!(
+            zh.fmt_batch_add_summary(BatchAddKind::StartNow, 4, 1, 1, 2),
+            "已开始 2 个下载任务，1 个等待中，1 个启动失败，2 个添加失败。"
+        );
+        assert_eq!(
+            en.fmt_batch_add_summary(BatchAddKind::StartNow, 2, 2, 0, 0),
+            "2 download(s) waiting."
+        );
+        assert_eq!(
+            zh.fmt_batch_add_summary(BatchAddKind::StartNow, 2, 2, 0, 0),
+            "2 个下载任务等待中。"
+        );
+        assert_eq!(
+            en.fmt_batch_start_all_failed(2, 0, "denied"),
+            "Added 2 download(s), but none could start: denied."
+        );
+        assert_eq!(
+            zh.fmt_batch_start_all_failed(2, 0, "denied"),
+            "已添加 2 个下载任务，但均未能启动：denied。"
+        );
+        assert_eq!(
+            en.fmt_batch_start_all_failed(2, 1, "denied"),
+            "Added 2 download(s), but none could start (1 failed to add): denied."
+        );
+        assert_eq!(
+            zh.fmt_batch_start_all_failed(2, 1, "denied"),
+            "已添加 2 个下载任务，但均未能启动（1 个添加失败）：denied。"
+        );
     }
 }

@@ -583,6 +583,166 @@ fn merge_incoming_prefills_keeps_partially_typed_single_url_for_validation() {
 }
 
 #[test]
+fn resolve_batch_add_toast_classifies_failures_waiting_and_success_in_en_and_zh() {
+    let en = get(Locale::En);
+    let zh = get(Locale::ZhCn);
+
+    // All items failed to add -> Error toast with first_error.
+    let all_add_failed = BatchAddResult {
+        action: AddAction::StartNow,
+        added_items: vec![],
+        failed: 2,
+        start_failed: 0,
+        waiting: 0,
+        first_error: Some("disk full".into()),
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&all_add_failed, en),
+        (ToastKind::Error, en.fmt_add_failed("disk full"))
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&all_add_failed, zh),
+        (ToastKind::Error, zh.fmt_add_failed("disk full"))
+    );
+
+    // All added items failed to start -> Error toast.
+    let all_start_failed = BatchAddResult {
+        action: AddAction::StartNow,
+        added_items: vec![(1, None), (2, None)],
+        failed: 1,
+        start_failed: 2,
+        waiting: 0,
+        first_error: Some("403 forbidden".into()),
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&all_start_failed, en),
+        (
+            ToastKind::Error,
+            en.fmt_batch_start_all_failed(2, 1, "403 forbidden")
+        )
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&all_start_failed, zh),
+        (
+            ToastKind::Error,
+            zh.fmt_batch_start_all_failed(2, 1, "403 forbidden")
+        )
+    );
+
+    // Partial start failure -> Info toast.
+    let partial_start_failed = BatchAddResult {
+        action: AddAction::StartNow,
+        added_items: vec![(1, None), (2, None)],
+        failed: 0,
+        start_failed: 1,
+        waiting: 0,
+        first_error: Some("timeout".into()),
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&partial_start_failed, en),
+        (
+            ToastKind::Info,
+            "Started 1 download(s); 1 failed to start.".into()
+        )
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&partial_start_failed, zh),
+        (
+            ToastKind::Info,
+            "已开始 1 个下载任务，1 个启动失败。".into()
+        )
+    );
+
+    // Waiting items (all or partial) -> Info toast.
+    let all_waiting = BatchAddResult {
+        action: AddAction::StartNow,
+        added_items: vec![(1, None), (2, None)],
+        failed: 0,
+        start_failed: 0,
+        waiting: 2,
+        first_error: None,
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&all_waiting, en),
+        (ToastKind::Info, "2 download(s) waiting.".into())
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&all_waiting, zh),
+        (ToastKind::Info, "2 个下载任务等待中。".into())
+    );
+
+    let mixed_started_waiting = BatchAddResult {
+        action: AddAction::StartNow,
+        added_items: vec![(1, None), (2, None), (3, None)],
+        failed: 0,
+        start_failed: 0,
+        waiting: 1,
+        first_error: None,
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&mixed_started_waiting, en),
+        (ToastKind::Info, "Started 2 download(s); 1 waiting.".into())
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&mixed_started_waiting, zh),
+        (ToastKind::Info, "已开始 2 个下载任务，1 个等待中。".into())
+    );
+
+    // All started cleanly -> Success toast.
+    let all_started = BatchAddResult {
+        action: AddAction::StartNow,
+        added_items: vec![(1, None), (2, None)],
+        failed: 0,
+        start_failed: 0,
+        waiting: 0,
+        first_error: None,
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&all_started, en),
+        (ToastKind::Success, "Started 2 download(s).".into())
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&all_started, zh),
+        (ToastKind::Success, "已开始 2 个下载任务。".into())
+    );
+
+    // AddToQueue and DownloadLater -> Success without failures, Info with failures.
+    let queued_ok = BatchAddResult {
+        action: AddAction::AddToQueue,
+        added_items: vec![(1, None)],
+        failed: 0,
+        start_failed: 0,
+        waiting: 0,
+        first_error: None,
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&queued_ok, en),
+        (ToastKind::Success, "Queued 1 download(s).".into())
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&queued_ok, zh),
+        (ToastKind::Success, "已加入队列 1 个下载任务。".into())
+    );
+
+    let later_partial = BatchAddResult {
+        action: AddAction::DownloadLater,
+        added_items: vec![(1, None), (2, None)],
+        failed: 1,
+        start_failed: 0,
+        waiting: 0,
+        first_error: Some("bad url".into()),
+    };
+    assert_eq!(
+        resolve_batch_add_toast(&later_partial, en),
+        (ToastKind::Info, "Added 2 download(s); 1 failed.".into())
+    );
+    assert_eq!(
+        resolve_batch_add_toast(&later_partial, zh),
+        (ToastKind::Info, "已添加 2 个下载任务，1 个失败。".into())
+    );
+}
+
+#[test]
 fn merge_incoming_prefills_into_multi_deduplicates_without_clearing_edits() {
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
@@ -671,4 +831,24 @@ fn browser_capture_merge_notice_formats_in_en_and_zh_cn() {
         assert!(s.fmt_browser_capture_merged(1).contains('1'));
         assert!(s.fmt_browser_capture_merged(3).contains('3'));
     }
+}
+
+#[test]
+fn single_batch_progress_window_skipped_when_start_failed() {
+    let ok_single = BatchAddResult {
+        action: AddAction::StartNow,
+        added_items: vec![(1, None)],
+        failed: 0,
+        start_failed: 0,
+        waiting: 0,
+        first_error: None,
+    };
+    assert!(should_open_single_batch_progress(&ok_single, true));
+    assert!(!should_open_single_batch_progress(&ok_single, false));
+
+    let failed_single = BatchAddResult {
+        start_failed: 1,
+        ..ok_single
+    };
+    assert!(!should_open_single_batch_progress(&failed_single, true));
 }
