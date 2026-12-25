@@ -34,7 +34,6 @@ pub struct CommonStrings {
     pub theme_light: &'static str,
     pub theme_obsidian: &'static str,
     pub theme_deep_ocean: &'static str,
-    pub reset: &'static str,
     pub browse: &'static str,
         pub register: &'static str,
     pub unregister: &'static str,
@@ -124,6 +123,7 @@ pub struct StatusBarStrings {
     pub limit: &'static str,
     pub unlimited: &'static str,
     pub limit_tooltip: &'static str,
+    pub dismiss_toast: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -414,6 +414,7 @@ pub struct ToastStrings {
     pub link_copied: &'static str,
     pub queue_started: &'static str,
     pub queue_stopped: &'static str,
+    pub download_reset: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

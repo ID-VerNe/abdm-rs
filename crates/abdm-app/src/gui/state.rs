@@ -13,9 +13,55 @@ use super::selection::SelectionState;
 use super::widgets::{map_job_status, RowAction};
 use super::{AbdmApp, ToastKind};
 use crate::backend::UiIncomingEvent;
+use crate::i18n::Strings;
 use crate::view_model::{
     filter_and_sort_rows, RowStatusKind, RowSummary, SidebarFilter, SortColumn, SortOrder,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct IncomingToastAction {
+    pub(super) kind: ToastKind,
+    pub(super) message: String,
+    pub(super) refresh_snapshot: bool,
+}
+
+pub(super) fn resolve_incoming_toast(
+    ev: UiIncomingEvent,
+    strings: &Strings,
+) -> Option<IncomingToastAction> {
+    match ev {
+        UiIncomingEvent::InfoToast {
+            message,
+            refresh_snapshot,
+        } => Some(IncomingToastAction {
+            kind: ToastKind::Info,
+            message,
+            refresh_snapshot,
+        }),
+        UiIncomingEvent::SuccessToast {
+            message,
+            refresh_snapshot,
+        } => Some(IncomingToastAction {
+            kind: ToastKind::Success,
+            message,
+            refresh_snapshot,
+        }),
+        UiIncomingEvent::ErrorToast {
+            message,
+            refresh_snapshot,
+        } => Some(IncomingToastAction {
+            kind: ToastKind::Error,
+            message,
+            refresh_snapshot,
+        }),
+        UiIncomingEvent::SilentBrowserDownloadAdded { id } => Some(IncomingToastAction {
+            kind: ToastKind::Success,
+            message: strings.fmt_added_from_browser(id),
+            refresh_snapshot: true,
+        }),
+        UiIncomingEvent::OpenAddDialog(_) | UiIncomingEvent::FocusWindow => None,
+    }
+}
 
 pub(super) struct DeleteResult {
     pub id: DownloadId,
@@ -596,6 +642,7 @@ impl AbdmApp {
     }
 
     pub(super) fn handle_incoming_events(&mut self, ctx: &egui::Context) {
+        let mut needs_refresh = false;
         for ev in self.ui_events.drain() {
             match ev {
                 UiIncomingEvent::OpenAddDialog(prefills) => {
@@ -611,8 +658,21 @@ impl AbdmApp {
                         self.restore_main_window(ctx);
                     }
                 }
-                UiIncomingEvent::StatusMessage(msg) => self.set_toast(ToastKind::Info, msg),
+                other => {
+                    if let Some(action) = resolve_incoming_toast(other, self.strings) {
+                        if action.refresh_snapshot {
+                            needs_refresh = true;
+                        }
+                        self.set_toast(action.kind, action.message);
+                        ctx.request_repaint();
+                    }
+                }
             }
+        }
+        if needs_refresh {
+            self.rows_cache.mark_dirty();
+            self.refresh_snapshot_now();
+            ctx.request_repaint();
         }
     }
 
@@ -770,14 +830,22 @@ impl AbdmApp {
                 let mgr = Arc::clone(&self.manager);
                 let ui_events = self.ui_events.clone();
                 self.rt.spawn(async move {
-                    if let Err(e) = mgr.reset(id).await {
-                        tracing::warn!(download_id = id, "Failed to reset download: {e}");
-                        ui_events.push(UiIncomingEvent::StatusMessage(format!("{e}")));
+                    match mgr.reset(id).await {
+                        Ok(()) => {
+                            ui_events.push(UiIncomingEvent::SuccessToast {
+                                message: s.toast.download_reset.to_string(),
+                                refresh_snapshot: true,
+                            });
+                        }
+                        Err(e) => {
+                            tracing::warn!(download_id = id, "Failed to reset download: {e}");
+                            ui_events.push(UiIncomingEvent::ErrorToast {
+                                message: s.fmt_reset_failed(&e.to_string()),
+                                refresh_snapshot: true,
+                            });
+                        }
                     }
                 });
-                self.refresh_snapshot_now();
-                ctx.request_repaint();
-                self.set_toast(ToastKind::Info, s.common.reset);
             }
             RowAction::AskDelete(id, name, is_finished) => {
                 self.delete_confirm = Some(DeleteConfirmState::for_target(
@@ -1253,5 +1321,100 @@ mod tests {
         assert!(should_block_main_shortcuts(
             false, false, false, false, false, true
         ));
+    }
+
+    #[test]
+    fn resolve_incoming_toast_maps_typed_events_and_locales() {
+        let en = crate::i18n::get(crate::i18n::Locale::En);
+        let zh = crate::i18n::get(crate::i18n::Locale::ZhCn);
+
+        assert_eq!(
+            resolve_incoming_toast(
+                UiIncomingEvent::InfoToast {
+                    message: "heads up".into(),
+                    refresh_snapshot: false,
+                },
+                en,
+            ),
+            Some(IncomingToastAction {
+                kind: ToastKind::Info,
+                message: "heads up".into(),
+                refresh_snapshot: false,
+            })
+        );
+        assert_eq!(
+            resolve_incoming_toast(
+                UiIncomingEvent::SuccessToast {
+                    message: "done".into(),
+                    refresh_snapshot: true,
+                },
+                en,
+            ),
+            Some(IncomingToastAction {
+                kind: ToastKind::Success,
+                message: "done".into(),
+                refresh_snapshot: true,
+            })
+        );
+        assert_eq!(
+            resolve_incoming_toast(
+                UiIncomingEvent::ErrorToast {
+                    message: "failed".into(),
+                    refresh_snapshot: true,
+                },
+                en,
+            ),
+            Some(IncomingToastAction {
+                kind: ToastKind::Error,
+                message: "failed".into(),
+                refresh_snapshot: true,
+            })
+        );
+        assert_eq!(
+            resolve_incoming_toast(UiIncomingEvent::SilentBrowserDownloadAdded { id: 9 }, en),
+            Some(IncomingToastAction {
+                kind: ToastKind::Success,
+                message: en.fmt_added_from_browser(9),
+                refresh_snapshot: true,
+            })
+        );
+        assert_eq!(
+            resolve_incoming_toast(UiIncomingEvent::SilentBrowserDownloadAdded { id: 9 }, zh),
+            Some(IncomingToastAction {
+                kind: ToastKind::Success,
+                message: zh.fmt_added_from_browser(9),
+                refresh_snapshot: true,
+            })
+        );
+        assert_eq!(
+            resolve_incoming_toast(UiIncomingEvent::FocusWindow, en),
+            None
+        );
+        assert_eq!(
+            resolve_incoming_toast(UiIncomingEvent::OpenAddDialog(vec![]), en),
+            None
+        );
+    }
+
+    #[test]
+    fn toast_visibility_keeps_errors_longer_than_info_and_success() {
+        use std::time::Duration;
+
+        use super::super::status_bar::{is_toast_visible, toast_duration};
+
+        assert_eq!(toast_duration(ToastKind::Info), Duration::from_secs(4));
+        assert_eq!(toast_duration(ToastKind::Success), Duration::from_secs(4));
+        assert_eq!(toast_duration(ToastKind::Error), Duration::from_secs(10));
+
+        assert!(is_toast_visible(ToastKind::Info, Duration::from_secs(3)));
+        assert!(!is_toast_visible(ToastKind::Info, Duration::from_secs(4)));
+        assert!(is_toast_visible(ToastKind::Success, Duration::from_secs(3)));
+        assert!(!is_toast_visible(
+            ToastKind::Success,
+            Duration::from_secs(4)
+        ));
+        assert!(is_toast_visible(ToastKind::Error, Duration::from_secs(4)));
+        assert!(is_toast_visible(ToastKind::Error, Duration::from_secs(9)));
+        assert!(!is_toast_visible(ToastKind::Error, Duration::from_secs(10)));
     }
 }

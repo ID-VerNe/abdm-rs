@@ -11,7 +11,6 @@ pub static EN: Strings = Strings {
         theme_light: "Light",
         theme_obsidian: "Obsidian",
         theme_deep_ocean: "Deep Ocean",
-        reset: "Reset",
         browse: "Browse…",
                 register: "Register",
         unregister: "Unregister",
@@ -93,6 +92,7 @@ pub static EN: Strings = Strings {
         limit: "Limit",
         unlimited: "Unlimited",
         limit_tooltip: "Click to toggle global speed limit",
+        dismiss_toast: "Dismiss notification",
     },
     empty: EmptyStateStrings {
         no_downloads_title: "No downloads yet",
@@ -363,6 +363,7 @@ pub static EN: Strings = Strings {
         link_copied: "Link copied.",
         queue_started: "Queue started.",
         queue_stopped: "Queue stopped.",
+        download_reset: "Download reset.",
     },
     tray: TrayStrings {
         tooltip: "ABDM-rs - Download Manager",

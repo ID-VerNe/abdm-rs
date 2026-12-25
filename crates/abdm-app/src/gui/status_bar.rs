@@ -9,6 +9,17 @@ use super::widgets::{status_badge_button, status_chip_button};
 use super::{AbdmApp, ToastKind};
 use crate::view_model::{format_bytes, format_speed};
 
+pub(super) const fn toast_duration(kind: ToastKind) -> Duration {
+    match kind {
+        ToastKind::Error => Duration::from_secs(10),
+        ToastKind::Info | ToastKind::Success => Duration::from_secs(4),
+    }
+}
+
+pub(super) fn is_toast_visible(kind: ToastKind, elapsed: Duration) -> bool {
+    elapsed < toast_duration(kind)
+}
+
 impl AbdmApp {
     pub(super) fn render_status_bar(&mut self, ctx: &egui::Context, total_items: usize) {
         let p = self.palette;
@@ -54,8 +65,9 @@ impl AbdmApp {
                     ui.separator();
                     stat(ui, s.status_bar.items, &total_items.to_string(), p.muted);
 
+                    let mut clear_toast = false;
                     if let Some((kind, msg, at)) = &self.toast {
-                        if at.elapsed() < Duration::from_secs(4) {
+                        if is_toast_visible(*kind, at.elapsed()) {
                             ui.separator();
                             let col = match kind {
                                 ToastKind::Success => p.success,
@@ -63,7 +75,18 @@ impl AbdmApp {
                                 ToastKind::Info => p.info,
                             };
                             ui.label(RichText::new(msg).small().color(col));
+                            if *kind == ToastKind::Error
+                                && status_chip_button(ui, "×", false, s.status_bar.dismiss_toast, p)
+                                    .clicked()
+                            {
+                                clear_toast = true;
+                            }
+                        } else {
+                            clear_toast = true;
                         }
+                    }
+                    if clear_toast {
+                        self.toast = None;
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

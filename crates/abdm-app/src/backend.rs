@@ -96,12 +96,27 @@ impl AddDownloadPrefill {
     }
 }
 
-/// Events delivered from the integration HTTP bridge to the GUI thread.
+/// Events delivered from the integration HTTP bridge or async UI tasks to the GUI thread.
 #[derive(Debug, Clone)]
 pub enum UiIncomingEvent {
     OpenAddDialog(Vec<AddDownloadPrefill>),
     FocusWindow,
-    StatusMessage(String),
+    #[allow(dead_code)]
+    InfoToast {
+        message: String,
+        refresh_snapshot: bool,
+    },
+    SuccessToast {
+        message: String,
+        refresh_snapshot: bool,
+    },
+    ErrorToast {
+        message: String,
+        refresh_snapshot: bool,
+    },
+    SilentBrowserDownloadAdded {
+        id: DownloadId,
+    },
 }
 
 type RepaintCallback = Box<dyn Fn() + Send + Sync>;
@@ -396,9 +411,8 @@ impl IntegrationBackend for AppIntegrationBackend {
                 let id = self
                     .create_download_from_prefill(&prefill, request.options.silent_start, false)
                     .await?;
-                self.ui_events.push(UiIncomingEvent::StatusMessage(format!(
-                    "Added download #{id} from browser"
-                )));
+                self.ui_events
+                    .push(UiIncomingEvent::SilentBrowserDownloadAdded { id });
             }
         } else {
             let prefills: Vec<AddDownloadPrefill> = request
@@ -623,7 +637,10 @@ mod tests {
         };
         backend.add_download_ui(silent_req).await.unwrap();
         let events = ui_events.drain();
-        assert!(matches!(events[0], UiIncomingEvent::StatusMessage(_)));
+        assert!(matches!(
+            events[0],
+            UiIncomingEvent::SilentBrowserDownloadAdded { id } if id >= 0
+        ));
     }
 
     #[tokio::test]
