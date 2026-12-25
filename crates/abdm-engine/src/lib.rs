@@ -11,6 +11,7 @@ mod job_common;
 pub mod manager;
 pub mod monitor;
 pub mod proxy_resolver;
+pub mod queue_scheduler;
 
 pub use destination::{
     atomic_replace, check_disk_space, incomplete_file_path, SegmentedDownloadDestination,
@@ -34,3 +35,4 @@ pub use monitor::{
     DownloadMonitor, JobProgressSnapshot, MonitorSnapshot, ProcessingDownloadItemState,
     SpeedTracker, UiPart,
 };
+pub use queue_scheduler::{plan_queue_tick, QueueScheduler, QueueTickPlan, ScheduleEvaluator};

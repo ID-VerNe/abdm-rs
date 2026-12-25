@@ -1,5 +1,6 @@
 //! Windows system appearance (Light/Dark mode) and user locale detection.
 
+#[cfg(windows)]
 use crate::registry::{self, RegRoot};
 
 /// Standard Windows Personalize registry subkey.
@@ -66,7 +67,6 @@ pub fn system_locale() -> Option<String> {
     }
 }
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn locale_from_env() -> Option<String> {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(raw) = std::env::var(var) {
@@ -78,7 +78,6 @@ fn locale_from_env() -> Option<String> {
     None
 }
 
-#[cfg(any(windows, test))]
 fn normalize_locale_tag(raw: &str) -> Option<String> {
     let base = raw
         .trim()

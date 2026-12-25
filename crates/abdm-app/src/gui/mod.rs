@@ -25,7 +25,7 @@ use abdm_bridge::http_server::{IntegrationServer, IntegrationServerHandle, Integ
 use abdm_core::{
     default_categories, normalize_portable_path, rebase_legacy_category_paths, AppSettings,
     AppSettingsStorage, Category, CategoryStorage, DownloadId, FileAppSettingsStorage,
-    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, StoragePaths,
+    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, QueueEvent, StoragePaths,
     TransactionalFileSaver,
 };
 use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, MonitorSnapshot};
@@ -36,7 +36,7 @@ use abdm_win::tray::{TrayCommand, TrayIcon};
 use eframe::egui;
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::backend::{AddDownloadPrefill, AppIntegrationBackend, UiEventQueue};
 use crate::i18n::{LanguagePref, Locale, Strings};
@@ -124,8 +124,7 @@ pub struct AbdmApp {
     active_bridge_port: Arc<AtomicU16>,
     bridge_handle: Option<IntegrationServerHandle>,
     backend: Arc<AppIntegrationBackend>,
-    running_queues: HashSet<i64>,
-    queue_start_rx: mpsc::UnboundedReceiver<i64>,
+    queue_event_rx: broadcast::Receiver<QueueEvent>,
     delete_result_tx: mpsc::UnboundedSender<DeleteBatchResult>,
     delete_result_rx: mpsc::UnboundedReceiver<DeleteBatchResult>,
     // Drop order matters: close the wake channel before releasing the mutex
@@ -312,7 +311,7 @@ impl AbdmApp {
             egui_ctx.request_repaint();
         });
 
-        let (queue_start_tx, queue_start_rx) = mpsc::unbounded_channel();
+        let queue_event_rx = manager.queue_scheduler().subscribe_events();
         let (delete_result_tx, delete_result_rx) = mpsc::unbounded_channel();
         let active_bridge_port = Arc::new(AtomicU16::new(0));
         let backend = Arc::new(
@@ -324,8 +323,7 @@ impl AbdmApp {
                 Arc::clone(&active_bridge_port),
             )
             .with_item_categories(Arc::clone(&item_categories))
-            .with_category_storage(Arc::clone(&category_storage) as Arc<dyn CategoryStorage>)
-            .with_queue_start_sender(queue_start_tx),
+            .with_category_storage(Arc::clone(&category_storage) as Arc<dyn CategoryStorage>),
         );
 
         let theme_pref = ThemePreference::from_id(&settings.theme);
@@ -369,8 +367,7 @@ impl AbdmApp {
             active_bridge_port,
             bridge_handle: None,
             backend,
-            running_queues: HashSet::new(),
-            queue_start_rx,
+            queue_event_rx,
             delete_result_tx,
             delete_result_rx,
             _wake_listener: wake_listener,
@@ -610,7 +607,7 @@ impl eframe::App for AbdmApp {
         }
         self.handle_incoming_events(ctx);
         self.handle_delete_results(ctx);
-        self.tick_queues();
+        self.handle_queue_events(ctx);
         self.update_keep_awake();
         self.tick_update_scheduler(ctx);
 

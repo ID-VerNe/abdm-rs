@@ -147,8 +147,6 @@ pub struct AppIntegrationBackend {
     item_categories: Arc<RwLock<HashMap<DownloadId, i64>>>,
     /// Optional persistent category storage for saving `Category::items` updates.
     category_storage: Option<Arc<dyn CategoryStorage>>,
-    /// Queue start callback (so headless `start_queue` works cleanly).
-    queue_start_tx: Option<tokio::sync::mpsc::UnboundedSender<i64>>,
 }
 
 impl AppIntegrationBackend {
@@ -168,7 +166,6 @@ impl AppIntegrationBackend {
             dedup: RequestDeduplicator::default(),
             item_categories: Arc::new(RwLock::new(HashMap::new())),
             category_storage: None,
-            queue_start_tx: None,
         }
     }
 
@@ -179,11 +176,6 @@ impl AppIntegrationBackend {
 
     pub fn with_category_storage(mut self, storage: Arc<dyn CategoryStorage>) -> Self {
         self.category_storage = Some(storage);
-        self
-    }
-
-    pub fn with_queue_start_sender(mut self, tx: tokio::sync::mpsc::UnboundedSender<i64>) -> Self {
-        self.queue_start_tx = Some(tx);
         self
     }
 
@@ -357,15 +349,7 @@ impl AppIntegrationBackend {
 
         if start_queue {
             if let Some(qid) = prefill.queue_id {
-                if let Some(tx) = &self.queue_start_tx {
-                    if tx.send(qid).is_err() {
-                        tracing::warn!(
-                            queue_id = qid,
-                            download_id = id,
-                            "Failed to request queue start: UI queue listener is unavailable"
-                        );
-                    }
-                }
+                self.manager.queue_scheduler().start_queue(qid);
             }
         } else if start_download {
             self.manager

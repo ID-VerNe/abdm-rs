@@ -3,8 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use abdm_core::{Category, DownloadId, DownloadJobStatus, QueueModel};
+use abdm_core::{Category, DownloadId, DownloadJobStatus, QueueEvent, QueueModel};
 use abdm_engine::MonitorSnapshot;
+#[cfg(test)]
+use abdm_engine::plan_queue_tick;
 use abdm_win::keep_awake::KeepAwakeGuard;
 use parking_lot::RwLock;
 
@@ -357,43 +359,6 @@ pub(super) fn build_rows_from_snapshot(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct QueueTickPlan {
-    pub stop_queue: bool,
-    pub spawn_item: Option<DownloadId>,
-}
-
-/// Decides whether one running queue should start a single item or be removed
-/// from the running set this frame.
-pub(super) fn plan_queue_tick(
-    queue: &QueueModel,
-    active_ids: &HashSet<DownloadId>,
-    unfinished_can_resume: &HashMap<DownloadId, bool>,
-) -> QueueTickPlan {
-    let current_in_q = queue
-        .queue_items
-        .iter()
-        .filter(|id| active_ids.contains(id))
-        .count();
-    let limit = queue.max_concurrent.max(1) as usize;
-    let mut remaining_unfinished = 0usize;
-    let mut spawn_item = None;
-
-    for &item_id in &queue.queue_items {
-        if let Some(&can_resume) = unfinished_can_resume.get(&item_id) {
-            remaining_unfinished += 1;
-            if current_in_q < limit && can_resume {
-                spawn_item = Some(item_id);
-                break;
-            }
-        }
-    }
-    QueueTickPlan {
-        stop_queue: queue.stop_queue_on_empty && remaining_unfinished == 0,
-        spawn_item,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EscapeTarget {
     DeleteConfirm,
     CategoryDialog,
@@ -537,48 +502,45 @@ impl AbdmApp {
         }
     }
 
-    pub(super) fn tick_queues(&mut self) {
-        while let Ok(qid) = self.queue_start_rx.try_recv() {
-            self.running_queues.insert(qid);
-        }
-        if self.running_queues.is_empty() {
-            return;
-        }
-        let qm = self.manager.queue_manager();
-        let active_ids: HashSet<DownloadId> = self
-            .snapshot
-            .active
-            .iter()
-            .filter(|a| a.status.is_active())
-            .map(|a| a.id)
-            .collect();
-        let unfinished_can_resume: HashMap<DownloadId, bool> = self
-            .snapshot
-            .active
-            .iter()
-            .map(|a| (a.id, a.can_be_resumed()))
-            .collect();
-
-        let mut to_stop = Vec::new();
-        let mut to_spawn = Vec::new();
-        for &qid in &self.running_queues.clone() {
-            let Some(q) = qm.get_queue(qid) else {
-                to_stop.push(qid);
-                continue;
-            };
-            let plan = plan_queue_tick(&q, &active_ids, &unfinished_can_resume);
-            if let Some(item_id) = plan.spawn_item {
-                to_spawn.push(item_id);
+    pub(super) fn handle_queue_events(&mut self, ctx: &egui::Context) {
+        let mut any_event = false;
+        loop {
+            match self.queue_event_rx.try_recv() {
+                Ok(QueueEvent::OnQueueStartTimeReached {
+                    was_active: false, ..
+                }) => {
+                    any_event = true;
+                    self.set_toast(ToastKind::Info, self.strings.toast.queue_started);
+                }
+                Ok(QueueEvent::QueueEndTimeReached {
+                    was_active: true, ..
+                }) => {
+                    any_event = true;
+                    self.set_toast(ToastKind::Info, self.strings.toast.queue_stopped);
+                }
+                Ok(
+                    QueueEvent::OnQueueStartTimeReached {
+                        was_active: true, ..
+                    }
+                    | QueueEvent::QueueEndTimeReached {
+                        was_active: false, ..
+                    }
+                    | QueueEvent::OnQueueBecomesEmpty { .. },
+                ) => {
+                    any_event = true;
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                    any_event = true;
+                }
+                Err(
+                    tokio::sync::broadcast::error::TryRecvError::Empty
+                    | tokio::sync::broadcast::error::TryRecvError::Closed,
+                ) => break,
             }
-            if plan.stop_queue {
-                to_stop.push(qid);
-            }
         }
-        for item_id in to_spawn {
-            self.spawn_start(item_id);
-        }
-        for qid in to_stop {
-            self.running_queues.remove(&qid);
+        if any_event {
+            self.rows_cache.mark_dirty();
+            ctx.request_repaint();
         }
     }
 

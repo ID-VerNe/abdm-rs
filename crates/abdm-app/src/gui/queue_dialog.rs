@@ -153,20 +153,22 @@ impl AbdmApp {
                             }
                         });
 
-                    let is_running = self.running_queues.contains(&state.selected_id);
+                    let scheduler = self.manager.queue_scheduler();
+                    let is_running = scheduler.is_queue_running(state.selected_id);
                     if is_running {
                         if secondary_button(ui, s.queue.stop, p).clicked() {
-                            self.running_queues.remove(&state.selected_id);
+                            scheduler.stop_queue(state.selected_id);
                         }
                     } else if secondary_button(ui, s.queue.start, p).clicked() {
-                        self.running_queues.insert(state.selected_id);
+                        scheduler.start_queue(state.selected_id);
                     }
 
                     if qm.can_delete(state.selected_id) {
                         if danger_outline_button(ui, s.queue.delete, p).clicked() {
-                            match self.rt.block_on(qm.delete_queue(state.selected_id)) {
+                            let deleted_id = state.selected_id;
+                            match self.rt.block_on(qm.delete_queue(deleted_id)) {
                                 Ok(_) => {
-                                    self.running_queues.remove(&state.selected_id);
+                                    scheduler.notify_queue_deleted(deleted_id);
                                     if let Ok(main) = qm.get_main_queue() {
                                         state = QueueDialogState::from_model(&main);
                                         state.feedback =
@@ -293,7 +295,10 @@ impl AbdmApp {
                 }
             }
         })) {
-            Ok(_) => state.feedback = Some((true, s.queue.updated.to_string())),
+            Ok(_) => {
+                self.manager.queue_scheduler().notify_schedule_changed(qid);
+                state.feedback = Some((true, s.queue.updated.to_string()));
+            }
             Err(e) => {
                 tracing::warn!(queue_id = qid, "Failed to update queue: {e}");
                 state.feedback = Some((false, e.to_string()));

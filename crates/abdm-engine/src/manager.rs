@@ -14,6 +14,7 @@ use crate::job::{
     JobEvent,
 };
 use crate::monitor::JobProgressSnapshot;
+use crate::queue_scheduler::QueueScheduler;
 use abdm_core::{
     is_valid_windows_filename, numbered_path, sanitize_windows_filename, DownloadCredentials,
     DownloadId, DownloadItem, DownloadItemContext, DownloadJobExtraConfig, DownloadJobStatus,
@@ -25,7 +26,7 @@ use abdm_core::{
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
 
@@ -77,9 +78,11 @@ impl Default for DownloadManagerConfig {
 
 /// Central coordinator for download jobs, storage, queues, speed limits, and events.
 pub struct DownloadManager {
+    self_weak: Weak<Self>,
     download_storage: Arc<dyn DownloadListStorage>,
     part_storage: Arc<dyn PartListStorage>,
     queue_manager: Arc<QueueManager>,
+    queue_scheduler: Arc<QueueScheduler>,
     settings: Arc<RwLock<DownloadSettings>>,
     global_speed_limiter: SpeedLimiter,
     registry: DownloaderRegistry,
@@ -142,10 +145,15 @@ impl DownloadManager {
         let contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>> =
             Arc::new(RwLock::new(HashMap::new()));
 
-        let manager = Arc::new(Self {
+        let queue_manager = Arc::new(QueueManager::new(queue_storage));
+        let queue_scheduler = Arc::new(QueueScheduler::new(Arc::clone(&queue_manager)));
+
+        let manager = Arc::new_cyclic(|weak| Self {
+            self_weak: weak.clone(),
             download_storage,
             part_storage,
-            queue_manager: Arc::new(QueueManager::new(queue_storage)),
+            queue_manager,
+            queue_scheduler,
             settings: Arc::new(RwLock::new(settings)),
             global_speed_limiter,
             registry: DownloaderRegistry::new(client),
@@ -242,6 +250,10 @@ impl DownloadManager {
         Arc::clone(&self.queue_manager)
     }
 
+    pub fn queue_scheduler(&self) -> Arc<QueueScheduler> {
+        Arc::clone(&self.queue_scheduler)
+    }
+
     pub fn subscribe_events(&self) -> broadcast::Receiver<DownloadManagerEvent> {
         self.event_tx.subscribe()
     }
@@ -283,6 +295,7 @@ impl DownloadManager {
                 restored += 1;
             }
         }
+        self.queue_scheduler.start(self.self_weak.clone());
         tracing::info!(restored_jobs = restored, "Download manager booted");
         Ok(())
     }
@@ -594,6 +607,35 @@ impl DownloadManager {
             .collect()
     }
 
+    pub(crate) fn job_statuses(&self) -> Vec<(DownloadId, DownloadJobStatus)> {
+        self.jobs
+            .read()
+            .iter()
+            .map(|(&id, j)| (id, j.status()))
+            .collect()
+    }
+
+    pub(crate) async fn pause_queue_downloads(&self, item_ids: &[DownloadId]) {
+        let active_jobs: Vec<Arc<dyn DownloadJob>> = {
+            let jobs = self.jobs.read();
+            item_ids
+                .iter()
+                .filter_map(|id| jobs.get(id))
+                .filter(|j| j.status().is_active())
+                .cloned()
+                .collect()
+        };
+        futures_util::future::join_all(active_jobs.into_iter().map(|job| async move {
+            if let Err(e) = job.pause().await {
+                tracing::warn!(
+                    download_id = job.id(),
+                    "Failed to pause queued download: {e}"
+                );
+            }
+        }))
+        .await;
+    }
+
     /// Wait until download `id` reaches `Completed`, `Paused`, `Error`, or `Removed`.
     pub async fn wait_for_download(&self, id: DownloadId) -> EngineResult<DownloadManagerEvent> {
         let mut rx = self.subscribe_events();
@@ -656,8 +698,9 @@ impl DownloadManager {
         }
     }
 
-    /// Gracefully pause and persist all active jobs.
+    /// Gracefully stop the queue scheduler, then pause and persist all active jobs.
     pub async fn shutdown(&self) -> EngineResult<()> {
+        self.queue_scheduler.shutdown().await;
         let jobs: Vec<Arc<dyn DownloadJob>> = self.jobs.read().values().cloned().collect();
         tracing::info!(jobs = jobs.len(), "Shutting down download manager");
         for job in jobs {
