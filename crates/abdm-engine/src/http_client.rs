@@ -7,7 +7,7 @@ use crate::error::{EngineError, EngineResult};
 use crate::proxy_resolver::{apply_proxy, ProxyResolver, ResolvedProxy};
 use abdm_core::{
     extract_file_name_from_content_disposition, extract_file_name_from_url, parse_content_range,
-    replace_extension, ContentRangeValue, ProxyConfig, ProxyStrategy,
+    replace_extension, ContentRangeValue, ProxyStrategy,
 };
 use base64::Engine as _;
 use parking_lot::RwLock;
@@ -559,12 +559,6 @@ fn build_reqwest_client(
     Ok(builder.build()?)
 }
 
-/// Helper to build a [`ProxyConfig`] URL check without exposing internals.
-#[allow(dead_code)]
-pub fn proxy_config_to_url(cfg: &ProxyConfig) -> String {
-    cfg.to_url_string()
-}
-
 /// Parse an HTTP `Last-Modified` header into Unix epoch milliseconds.
 pub fn parse_last_modified_ms(header: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc2822(header.trim())
@@ -576,7 +570,7 @@ pub fn parse_last_modified_ms(header: &str) -> Option<i64> {
 mod tests {
     use super::*;
     use crate::proxy_resolver::resolve_proxy_for_url;
-    use abdm_core::{ProxyRules, ProxyType, ProxyWithRules};
+    use abdm_core::{ProxyConfig, ProxyRules, ProxyType, ProxyWithRules};
     use std::net::SocketAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

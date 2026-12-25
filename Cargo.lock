@@ -131,7 +131,6 @@ dependencies = [
 name = "abdm-win"
 version = "2026.1222.202928"
 dependencies = [
- "dirs",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
