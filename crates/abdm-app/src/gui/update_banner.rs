@@ -110,6 +110,7 @@ impl AbdmApp {
             return;
         }
         if self.snapshot.active_count != 0
+            || self.power.has_active_countdown()
             || self.settings_dialog.is_some()
             || self.per_host_rules_dialog.is_some()
             || self.add_dialog.is_some()

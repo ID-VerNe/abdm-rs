@@ -174,7 +174,12 @@ impl AddDialogState {
             && self.filename.trim().is_empty()
             && self.headers_text.trim().is_empty()
             && self.download_page.trim().is_empty()
+            && self.file_checksum.trim().is_empty()
             && self.batch_items.is_empty()
+            && !self.threads_manual
+            && !self.speed_limit_manual
+            && !self.folder_manual
+            && !self.category_manual
     }
 
     pub fn to_single_prefill(&self) -> AddDownloadPrefill {
@@ -194,15 +199,31 @@ impl AddDialogState {
 
     pub fn merge_incoming_prefills(
         &mut self,
-        prefills: Vec<AddDownloadPrefill>,
+        mut prefills: Vec<AddDownloadPrefill>,
         default_folder: &str,
         categories: &[Category],
         s: &Strings,
     ) -> usize {
         let stay_wildcard = self.mode == AddDialogMode::Wildcard;
         if self.mode == AddDialogMode::Single {
-            let current = self.to_single_prefill();
-            self.load_prefills_into_batch(vec![current], default_folder, categories, false);
+            if self.url.trim().is_empty() {
+                // Blank URL with edited options: carry manual overrides onto the incoming
+                // captures instead of dropping the user's choices.
+                for prefill in &mut prefills {
+                    if prefill.folder.is_none() && self.folder_manual {
+                        prefill.folder = Some(self.folder.clone());
+                    }
+                    if prefill.category_id.is_none() && self.category_manual {
+                        prefill.category_id = self.category_id;
+                    }
+                    if prefill.queue_id.is_none() && self.queue_id.is_some() {
+                        prefill.queue_id = self.queue_id;
+                    }
+                }
+            } else {
+                let current = self.to_single_prefill();
+                self.load_prefills_into_batch(vec![current], default_folder, categories, false);
+            }
         }
         let added = self.load_prefills_into_batch(prefills, default_folder, categories, false);
         if stay_wildcard {

@@ -495,6 +495,39 @@ fn is_blank_single_detects_only_unedited_empty_single_form() {
 }
 
 #[test]
+fn is_blank_single_treats_option_edits_as_non_blank_and_merge_keeps_them() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let s = get(Locale::En);
+
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    state.folder_manual = true;
+    state.folder = r"D:\Picked".into();
+    state.category_manual = true;
+    state.category_id = Some(cats[1].id);
+    state.threads_manual = true;
+    state.threads = 5;
+    assert!(!state.is_blank_single());
+
+    let added = state.merge_incoming_prefills(
+        vec![AddDownloadPrefill::from_url("https://example.com/new.zip")],
+        dl_dir,
+        &cats,
+        s,
+    );
+    assert_eq!(added, 1);
+    assert_eq!(state.mode, AddDialogMode::Multi);
+    assert_eq!(state.batch_items.len(), 1);
+    assert_eq!(state.batch_items[0].url, "https://example.com/new.zip");
+    assert_eq!(state.batch_items[0].folder, r"D:\Picked");
+    assert_eq!(state.batch_items[0].category_id, Some(cats[1].id));
+    // Manual threads/speed overrides stay on the dialog state for batch submit.
+    assert!(state.threads_manual);
+    assert_eq!(state.threads, 5);
+}
+
+#[test]
 fn merge_incoming_prefills_promotes_edited_single_and_preserves_fields() {
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
