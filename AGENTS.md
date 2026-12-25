@@ -7,7 +7,7 @@ Engineering guide for AI coding agents working in `D:\projects\download_manager\
 Keep dependencies flowing strictly downward and respect each crate's responsibility:
 
 - `crates/abdm-core`: pure domain models, atomic JSON storage, queues, categories, settings, proxy data, filename/range/duplicate/throttler helpers. No HTTP client, no `axum`, no Win32 APIs, no UI.
-- `crates/abdm-win`: Windows OS APIs (`registry`, `sparse_file`, `startup`, `deeplink`, `paths`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `idle_time`, `shell`, `single_instance`). Non-Windows builds must keep compiling cleanly via `#[cfg(windows)]` fallbacks.
+- `crates/abdm-win`: Windows OS APIs (`registry`, `sparse_file`, `startup`, `deeplink`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `shell`, `single_instance`). Non-Windows builds must keep compiling cleanly via `#[cfg(windows)]` fallbacks.
 - `crates/abdm-bridge`: ABDownloadManager-compatible browser bridge (loopback HTTP REST server on `127.0.0.1:15151`, Native Messaging stdio framing/router/host, manifest & HKCU installer). Preserve exact JSON field names (`camelCase`), status codes, content types, and auth rules matching Kotlin source.
 - `crates/abdm-engine`: async downloader (`reqwest` + `tokio`), destinations, M3U8 parser, HTTP/HLS jobs, `DownloadManager`, and `DownloadMonitor`.
 - `crates/abdm-app`: `abdm-rs.exe` binary (`clap` CLI, `eframe`/`egui` GUI, `IntegrationBackend` adapter, `theme`, `i18n`).

@@ -8,7 +8,7 @@ pub use catalog::Strings;
 pub use locale::{LanguagePref, Locale};
 
 /// Returns the static string catalog for the given resolved locale.
-#[allow(dead_code)]
+#[cfg(test)]
 pub const fn get(locale: Locale) -> &'static Strings {
     locale.strings()
 }

@@ -83,8 +83,7 @@ pub enum AppThemeKind {
     DeepOcean,
 }
 
-// Compatibility API retained for tests and future theme pickers.
-#[allow(dead_code)]
+#[cfg(test)]
 impl AppThemeKind {
     pub const ALL: [AppThemeKind; 4] = [
         AppThemeKind::Dark,
@@ -92,34 +91,6 @@ impl AppThemeKind {
         AppThemeKind::Obsidian,
         AppThemeKind::DeepOcean,
     ];
-
-    /// Fallback English label (prefer `i18n::Strings` lookup via `id()` in UI code).
-    pub fn label(self) -> &'static str {
-        match self {
-            AppThemeKind::Dark => "Dark",
-            AppThemeKind::Light => "Light",
-            AppThemeKind::Obsidian => "Obsidian",
-            AppThemeKind::DeepOcean => "Deep Ocean",
-        }
-    }
-
-    pub fn id(self) -> &'static str {
-        match self {
-            AppThemeKind::Dark => "dark",
-            AppThemeKind::Light => "light",
-            AppThemeKind::Obsidian => "obsidian",
-            AppThemeKind::DeepOcean => "deep_ocean",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Self {
-        match id.trim().to_ascii_lowercase().as_str() {
-            "light" | "light_gray" => AppThemeKind::Light,
-            "obsidian" | "black" => AppThemeKind::Obsidian,
-            "deep_ocean" | "deepocean" => AppThemeKind::DeepOcean,
-            _ => AppThemeKind::Dark,
-        }
-    }
 }
 
 /// Layered, WCAG AA-checked color palette for every resolved theme.
