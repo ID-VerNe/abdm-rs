@@ -50,6 +50,6 @@ pub use utils::{
     decode_rfc5987_percent_encoding, extract_file_name_from_content_disposition,
     extract_file_name_from_url, get_extension, is_valid_windows_filename, numbered_path,
     parse_content_range, replace_extension, resolve_duplicate_path, sanitize_windows_filename,
-    wildcard_match, ContentRangeValue, DuplicateDownloadFilter, DuplicateFilterByPath,
-    OnDuplicateStrategy, SpeedLimiter, ThrottleDecision,
+    truncate_utf16_units, wildcard_match, ContentRangeValue, DuplicateDownloadFilter,
+    DuplicateFilterByPath, OnDuplicateStrategy, SpeedLimiter, ThrottleDecision,
 };
