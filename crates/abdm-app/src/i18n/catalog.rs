@@ -24,6 +24,7 @@ pub struct Strings {
     pub about: AboutStrings,
     pub toast: ToastStrings,
     pub tray: TrayStrings,
+    pub power: PowerStrings,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -520,4 +521,23 @@ pub struct TrayStrings {
     pub exit: &'static str,
     pub balloon_title: &'static str,
     pub balloon_body: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PowerStrings {
+    pub after_completion: &'static str,
+    pub action_none: &'static str,
+    pub action_shutdown: &'static str,
+    pub action_sleep: &'static str,
+    pub action_hibernate: &'static str,
+    pub status_chip_prefix: &'static str,
+    pub status_chip_tooltip: &'static str,
+    pub progress_label: &'static str,
+    pub progress_hint: &'static str,
+    pub countdown_title: &'static str,
+    pub cancel: &'static str,
+    pub execute_now: &'static str,
+    pub wait_for_all: &'static str,
+    pub cancelled_toast: &'static str,
+    pub trigger_all_downloads: &'static str,
 }

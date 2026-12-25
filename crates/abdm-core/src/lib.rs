@@ -33,8 +33,8 @@ pub use proxy::{
     ProxyWithRules,
 };
 pub use queue::{
-    move_queue_items, DayOfWeek, QueueChange, QueueEvent, QueueManager, QueueModel, ScheduleTimes,
-    DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME, RESERVED_UNTIL_QUEUE_ID,
+    move_queue_items, DayOfWeek, PowerAction, QueueChange, QueueEvent, QueueManager, QueueModel,
+    ScheduleTimes, DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME, RESERVED_UNTIL_QUEUE_ID,
 };
 pub use settings::{
     default_app_data_dir, default_download_dir, AppSettings, PerHostSettingsItem, SpeedLimitMode,

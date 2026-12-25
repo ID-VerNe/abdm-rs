@@ -15,6 +15,7 @@ mod headless;
 mod i18n;
 mod logging;
 mod native_host;
+mod power;
 mod theme;
 mod updater;
 mod view_model;

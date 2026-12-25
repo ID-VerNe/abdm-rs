@@ -1,11 +1,11 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use abdm_core::SpeedLimitMode;
+use abdm_core::{PowerAction, SpeedLimitMode};
 use egui::{RichText, Stroke};
 
 use super::settings_dialog::SettingsTab;
-use super::widgets::{status_badge_button, status_chip_button};
+use super::widgets::{optical_button_text, status_badge_button, status_chip_button};
 use super::{AbdmApp, ToastKind};
 use crate::view_model::{format_bytes, format_speed};
 
@@ -129,6 +129,43 @@ impl AbdmApp {
                         if status_badge_button(ui, &pill_text, fg, bg, tip, p).clicked() {
                             self.open_settings_at_tab(SettingsTab::Browser);
                         }
+
+                        // Global one-shot power action chip (non-persisted): opens a
+                        // compact popup menu to select None / Shutdown / Sleep / Hibernate.
+                        let global_power = self.power.global_action();
+                        let power_label = s.fmt_power_status_chip(global_power);
+                        let power_popup_id = ui.make_persistent_id("status_bar_power_popup");
+                        let power_resp = status_chip_button(
+                            ui,
+                            &power_label,
+                            global_power.is_active(),
+                            s.power.status_chip_tooltip,
+                            p,
+                        );
+                        if power_resp.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(power_popup_id));
+                        }
+                        egui::popup_above_or_below_widget(
+                            ui,
+                            power_popup_id,
+                            &power_resp,
+                            egui::AboveOrBelow::Above,
+                            egui::PopupCloseBehavior::CloseOnClick,
+                            |ui| {
+                                ui.set_min_width(130.0);
+                                for action in PowerAction::ALL {
+                                    if ui
+                                        .selectable_label(
+                                            global_power == action,
+                                            optical_button_text(ui, s.power_action_label(action)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.power.set_global_action(action);
+                                    }
+                                }
+                            },
+                        );
                     });
                 });
             });

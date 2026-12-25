@@ -61,7 +61,9 @@ pub(super) fn resolve_incoming_toast(
         }),
         UiIncomingEvent::OpenAddDialog(_)
         | UiIncomingEvent::FocusWindow
-        | UiIncomingEvent::QueueEvent(_) => None,
+        | UiIncomingEvent::QueueEvent(_)
+        | UiIncomingEvent::DownloadCompleted { .. }
+        | UiIncomingEvent::DownloadRemoved { .. } => None,
     }
 }
 
@@ -616,6 +618,19 @@ impl AbdmApp {
                     }
                 }
                 UiIncomingEvent::QueueEvent(ev) => self.handle_queue_event(ctx, ev),
+                UiIncomingEvent::DownloadCompleted { id, name } => {
+                    let has_remaining = self.has_remaining_download_work();
+                    let outcome = self.power.on_download_completed(
+                        id,
+                        name,
+                        has_remaining,
+                        std::time::Instant::now(),
+                    );
+                    self.handle_power_trigger_outcome(ctx, outcome);
+                }
+                UiIncomingEvent::DownloadRemoved { id } => {
+                    self.power.on_download_removed(id);
+                }
                 other => {
                     if let Some(action) = resolve_incoming_toast(other, self.strings) {
                         if action.refresh_snapshot {
@@ -634,27 +649,54 @@ impl AbdmApp {
         }
     }
 
+    fn has_remaining_download_work(&self) -> bool {
+        self.manager.active_or_waiting_count() > 0
+            || self.manager.has_unfinished_work_in_running_queues()
+    }
+
     fn handle_queue_event(&mut self, ctx: &egui::Context, ev: QueueEvent) {
         let s = self.strings;
         let qm = self.manager.queue_manager();
-        let queue_name = |qid: i64| {
+        let queue_info = |qid: i64| {
             qm.get_queue(qid)
-                .map(|q| q.name)
-                .unwrap_or_else(|| format!("#{qid}"))
+                .map(|q| (q.name, q.power_action))
+                .unwrap_or_else(|| (format!("#{qid}"), abdm_core::PowerAction::None))
         };
-        let (kind, msg) = match ev {
-            QueueEvent::OnQueueStartTimeReached { queue_id, .. } => (
-                ToastKind::Success,
-                s.fmt_queue_scheduled_started(&queue_name(queue_id)),
-            ),
-            QueueEvent::QueueEndTimeReached { queue_id, .. } => (
-                ToastKind::Info,
-                s.fmt_queue_scheduled_stopped(&queue_name(queue_id)),
-            ),
-            QueueEvent::OnQueueBecomesEmpty { queue_id } => (
-                ToastKind::Info,
-                s.fmt_queue_completed_empty(&queue_name(queue_id)),
-            ),
+        let has_remaining = self.has_remaining_download_work();
+        let now = std::time::Instant::now();
+        let (kind, msg, power_outcome) = match ev {
+            QueueEvent::OnQueueStartTimeReached { queue_id, .. } => {
+                let (name, _) = queue_info(queue_id);
+                (
+                    ToastKind::Success,
+                    s.fmt_queue_scheduled_started(&name),
+                    crate::power::TriggerOutcome::Ignored,
+                )
+            }
+            QueueEvent::QueueEndTimeReached {
+                queue_id,
+                was_active,
+            } => {
+                let (name, power_action) = queue_info(queue_id);
+                let msg = s.fmt_queue_scheduled_stopped(&name);
+                let outcome = self.power.on_queue_end_time_reached(
+                    queue_id,
+                    name,
+                    was_active,
+                    power_action,
+                    has_remaining,
+                    now,
+                );
+                (ToastKind::Info, msg, outcome)
+            }
+            QueueEvent::OnQueueBecomesEmpty { queue_id } => {
+                let (name, power_action) = queue_info(queue_id);
+                let msg = s.fmt_queue_completed_empty(&name);
+                let outcome =
+                    self.power
+                        .on_queue_empty(queue_id, name, power_action, has_remaining, now);
+                (ToastKind::Info, msg, outcome)
+            }
         };
         if self.tray_hidden {
             if let Some(tray) = &self.tray_icon {
@@ -662,6 +704,7 @@ impl AbdmApp {
             }
         }
         self.set_toast(kind, msg);
+        self.handle_power_trigger_outcome(ctx, power_outcome);
         self.rows_cache.mark_dirty();
         self.refresh_snapshot_now();
         ctx.request_repaint();

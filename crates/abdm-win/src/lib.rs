@@ -6,6 +6,7 @@ pub mod console;
 pub mod deeplink;
 pub mod error;
 pub mod keep_awake;
+pub mod power;
 pub mod proxy;
 pub mod registry;
 pub mod shell;
@@ -18,6 +19,7 @@ pub mod window_icon;
 
 pub use error::{WinError, WinResult};
 pub use keep_awake::KeepAwakeGuard;
+pub use power::SystemPowerAction;
 pub use proxy::SystemProxySettings;
 pub use registry::RegRoot;
 pub use shell::DiskSpaceInfo;

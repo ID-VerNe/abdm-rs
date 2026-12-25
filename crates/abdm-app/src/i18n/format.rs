@@ -814,4 +814,91 @@ impl Strings {
             Locale::ZhCn => format!("已从批量列表中清空 {count} 项。"),
         }
     }
+
+    pub fn power_action_label(&self, action: abdm_core::PowerAction) -> &'static str {
+        match action {
+            abdm_core::PowerAction::None => self.power.action_none,
+            abdm_core::PowerAction::Shutdown => self.power.action_shutdown,
+            abdm_core::PowerAction::Sleep => self.power.action_sleep,
+            abdm_core::PowerAction::Hibernate => self.power.action_hibernate,
+        }
+    }
+
+    pub fn fmt_power_status_chip(&self, action: abdm_core::PowerAction) -> String {
+        let label = self.power_action_label(action);
+        match self.locale {
+            Locale::En => format!("{}: {label}", self.power.status_chip_prefix),
+            Locale::ZhCn => format!("{}：{label}", self.power.status_chip_prefix),
+        }
+    }
+
+    pub fn fmt_power_countdown_heading(&self, action: abdm_core::PowerAction, secs: u64) -> String {
+        let label = self.power_action_label(action);
+        match self.locale {
+            Locale::En => format!("{label} in {secs}s"),
+            Locale::ZhCn => format!("{secs} 秒后{label}"),
+        }
+    }
+
+    pub fn fmt_power_trigger_queue_completed(&self, queue_name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Trigger: Queue \"{queue_name}\" finished."),
+            Locale::ZhCn => format!("触发原因：队列“{queue_name}”已完成。"),
+        }
+    }
+
+    pub fn fmt_power_trigger_queue_end_time(&self, queue_name: &str) -> String {
+        match self.locale {
+            Locale::En => {
+                format!("Trigger: Queue \"{queue_name}\" reached its scheduled end time.")
+            }
+            Locale::ZhCn => format!("触发原因：队列“{queue_name}”已到达计划结束时间。"),
+        }
+    }
+
+    pub fn fmt_power_trigger_download_completed(&self, download_name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Trigger: Download \"{download_name}\" finished."),
+            Locale::ZhCn => format!("触发原因：下载“{download_name}”已完成。"),
+        }
+    }
+
+    pub fn fmt_power_active_downloads_warning(&self, active_count: usize) -> String {
+        match self.locale {
+            Locale::En => {
+                if active_count == 1 {
+                    "1 other download is still active. You can cancel or wait until all downloads finish.".to_string()
+                } else {
+                    format!("{active_count} other downloads are still active. You can cancel or wait until all downloads finish.")
+                }
+            }
+            Locale::ZhCn => format!(
+                "仍有 {active_count} 个活动下载任务正在进行。您可以取消，或推迟到所有下载完成后再执行。"
+            ),
+        }
+    }
+
+    pub fn fmt_power_deferred_toast(&self, action: abdm_core::PowerAction) -> String {
+        let label = self.power_action_label(action);
+        match self.locale {
+            Locale::En => format!("{label} deferred until all active downloads finish."),
+            Locale::ZhCn => format!("已推迟“{label}”，将在所有活动下载完成后执行。"),
+        }
+    }
+
+    pub fn fmt_power_action_failed(&self, action: abdm_core::PowerAction, detail: &str) -> String {
+        let label = self.power_action_label(action);
+        match self.locale {
+            Locale::En => format!("Could not run {label}: {detail}"),
+            Locale::ZhCn => format!("无法执行“{label}”：{detail}"),
+        }
+    }
+
+    pub fn fmt_power_tray_notification(&self, action: abdm_core::PowerAction, secs: u64) -> String {
+        let label = self.power_action_label(action);
+        match self.locale {
+            Locale::En => format!("Windows will {label} in {secs} seconds. Click Cancel in the alert window to abort."),
+            Locale::ZhCn => format!("系统将在 {secs} 秒后执行“{label}”，可在倒计时窗口中点击取消。"),
+        }
+    }
 }

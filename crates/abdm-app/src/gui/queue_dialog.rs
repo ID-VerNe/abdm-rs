@@ -1,4 +1,4 @@
-use abdm_core::{DayOfWeek, QueueModel};
+use abdm_core::{DayOfWeek, PowerAction, QueueModel};
 use chrono::NaiveTime;
 use egui::{RichText, Vec2};
 
@@ -17,6 +17,7 @@ pub(super) struct QueueDialogState {
     edit_name: String,
     edit_max_concurrent: u32,
     edit_stop_on_empty: bool,
+    edit_power_action: PowerAction,
     edit_sched_start_enabled: bool,
     edit_sched_end_enabled: bool,
     edit_start_time: String,
@@ -37,6 +38,7 @@ impl QueueDialogState {
             edit_name: q.name.clone(),
             edit_max_concurrent: q.max_concurrent,
             edit_stop_on_empty: q.stop_queue_on_empty,
+            edit_power_action: q.power_action,
             edit_sched_start_enabled: q.scheduled_times.enabled_start_time,
             edit_sched_end_enabled: q.scheduled_times.enabled_end_time,
             edit_start_time: q.scheduled_times.start_time.format("%H:%M").to_string(),
@@ -207,6 +209,22 @@ impl AbdmApp {
                             egui::DragValue::new(&mut state.edit_max_concurrent).range(1..=16),
                         );
                         ui.end_row();
+                        ui.label(s.power.after_completion);
+                        egui::ComboBox::from_id_salt("queue_power_action")
+                            .selected_text(optical_button_text(
+                                ui,
+                                s.power_action_label(state.edit_power_action),
+                            ))
+                            .show_ui(ui, |ui| {
+                                for action in PowerAction::ALL {
+                                    ui.selectable_value(
+                                        &mut state.edit_power_action,
+                                        action,
+                                        optical_button_text(ui, s.power_action_label(action)),
+                                    );
+                                }
+                            });
+                        ui.end_row();
                     });
                 ui.checkbox(&mut state.edit_stop_on_empty, s.queue.stop_on_empty);
                 ui.add_space(6.0);
@@ -312,6 +330,7 @@ impl AbdmApp {
         let name = state.edit_name.trim().to_string();
         let max_c = state.edit_max_concurrent.max(1);
         let stop_empty = state.edit_stop_on_empty;
+        let power_action = state.edit_power_action;
         let st_en = state.edit_sched_start_enabled;
         let en_en = state.edit_sched_end_enabled;
         let st = NaiveTime::parse_from_str(state.edit_start_time.trim(), "%H:%M").ok();
@@ -321,6 +340,7 @@ impl AbdmApp {
             q.name = name;
             q.max_concurrent = max_c;
             q.stop_queue_on_empty = stop_empty;
+            q.power_action = power_action;
             q.scheduled_times.enabled_start_time = st_en;
             q.scheduled_times.enabled_end_time = en_en;
             if let Some(t) = st {
@@ -355,6 +375,7 @@ mod tests {
         let mut q = QueueModel::new(7, "Night");
         q.max_concurrent = 3;
         q.stop_queue_on_empty = true;
+        q.power_action = PowerAction::Hibernate;
         q.scheduled_times.start_time = NaiveTime::from_hms_opt(22, 30, 0).unwrap();
         q.scheduled_times.end_time = NaiveTime::from_hms_opt(6, 0, 0).unwrap();
         q.scheduled_times.enabled_start_time = true;
@@ -368,6 +389,7 @@ mod tests {
         assert_eq!(state.edit_name, "Night");
         assert_eq!(state.edit_max_concurrent, 3);
         assert!(state.edit_stop_on_empty);
+        assert_eq!(state.edit_power_action, PowerAction::Hibernate);
         assert!(state.edit_sched_start_enabled);
         assert!(!state.edit_sched_end_enabled);
         assert_eq!(state.edit_start_time, "22:30");
