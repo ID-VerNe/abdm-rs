@@ -23,7 +23,7 @@ use abdm_core::{
     SpeedLimiter, StoragePaths, TransactionalFileSaver,
 };
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,6 +75,29 @@ impl Default for DownloadManagerConfig {
     }
 }
 
+#[derive(Default)]
+struct DownloadIndex {
+    loaded: bool,
+    version: u64,
+    items: BTreeMap<DownloadId, DownloadItem>,
+}
+
+fn upsert_download_index(index: &RwLock<DownloadIndex>, item: DownloadItem) {
+    let mut guard = index.write();
+    guard.version = guard.version.wrapping_add(1);
+    if guard.loaded {
+        guard.items.insert(item.id(), item);
+    }
+}
+
+fn remove_download_index(index: &RwLock<DownloadIndex>, id: DownloadId) {
+    let mut guard = index.write();
+    guard.version = guard.version.wrapping_add(1);
+    if guard.loaded {
+        guard.items.remove(&id);
+    }
+}
+
 /// Central coordinator for download jobs, storage, queues, speed limits, and events.
 pub struct DownloadManager {
     download_storage: Arc<dyn DownloadListStorage>,
@@ -87,6 +110,8 @@ pub struct DownloadManager {
     retry_base_delay: Duration,
     jobs: Arc<RwLock<HashMap<DownloadId, Arc<dyn DownloadJob>>>>,
     contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>>,
+    download_index: Arc<RwLock<DownloadIndex>>,
+    index_init_lock: AsyncMutex<()>,
     add_lock: AsyncMutex<()>,
     event_tx: broadcast::Sender<DownloadManagerEvent>,
     job_event_tx: mpsc::UnboundedSender<JobEvent>,
@@ -141,6 +166,8 @@ impl DownloadManager {
             Arc::new(RwLock::new(HashMap::new()));
         let contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let download_index: Arc<RwLock<DownloadIndex>> =
+            Arc::new(RwLock::new(DownloadIndex::default()));
 
         let manager = Arc::new(Self {
             download_storage,
@@ -153,6 +180,8 @@ impl DownloadManager {
             retry_base_delay,
             jobs: Arc::clone(&jobs),
             contexts: Arc::clone(&contexts),
+            download_index: Arc::clone(&download_index),
+            index_init_lock: AsyncMutex::new(()),
             add_lock: AsyncMutex::new(()),
             event_tx: event_tx.clone(),
             job_event_tx,
@@ -162,6 +191,7 @@ impl DownloadManager {
         let pump_tx = event_tx;
         let pump_jobs = Arc::clone(&jobs);
         let pump_contexts = Arc::clone(&contexts);
+        let pump_index = Arc::clone(&download_index);
         let pump_handle = tokio::spawn(async move {
             while let Some(ev) = job_event_rx.recv().await {
                 let id = match &ev {
@@ -176,14 +206,23 @@ impl DownloadManager {
                 let out = match ev {
                     JobEvent::Starting(item) => {
                         tracing::info!(download_id = id, name = %item.name(), "Download starting");
+                        if pump_jobs.read().contains_key(&id) {
+                            upsert_download_index(&pump_index, item.clone());
+                        }
                         DownloadManagerEvent::JobStarting { item, context }
                     }
                     JobEvent::Started(item) => {
                         tracing::info!(download_id = id, name = %item.name(), "Download started");
+                        if pump_jobs.read().contains_key(&id) {
+                            upsert_download_index(&pump_index, item.clone());
+                        }
                         DownloadManagerEvent::JobStarted { item, context }
                     }
                     JobEvent::Paused(item) => {
                         tracing::info!(download_id = id, name = %item.name(), "Download paused");
+                        if pump_jobs.read().contains_key(&id) {
+                            upsert_download_index(&pump_index, item.clone());
+                        }
                         DownloadManagerEvent::JobPaused { item, context }
                     }
                     JobEvent::Failed { item, reason } => {
@@ -193,6 +232,9 @@ impl DownloadManager {
                             reason = %reason,
                             "Download failed"
                         );
+                        if pump_jobs.read().contains_key(&id) {
+                            upsert_download_index(&pump_index, item.clone());
+                        }
                         DownloadManagerEvent::JobError {
                             item,
                             context,
@@ -206,11 +248,16 @@ impl DownloadManager {
                             "Download completed"
                         );
                         // Drop finished job handle from active map (item remains in storage).
-                        pump_jobs.write().remove(&id);
+                        if pump_jobs.write().remove(&id).is_some() {
+                            upsert_download_index(&pump_index, item.clone());
+                        }
                         DownloadManagerEvent::JobCompleted { item, context }
                     }
                     JobEvent::Changed(item) => {
                         tracing::debug!(download_id = id, status = ?item.status(), "Download state changed");
+                        if pump_jobs.read().contains_key(&id) {
+                            upsert_download_index(&pump_index, item.clone());
+                        }
                         DownloadManagerEvent::JobChanged { item, context }
                     }
                 };
@@ -246,6 +293,16 @@ impl DownloadManager {
         self.event_tx.subscribe()
     }
 
+    #[cfg(test)]
+    pub(crate) fn broadcast_event_for_test(&self, ev: DownloadManagerEvent) {
+        let _ = self.event_tx.send(ev);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn upsert_index_for_test(&self, item: DownloadItem) {
+        upsert_download_index(&self.download_index, item);
+    }
+
     pub fn settings(&self) -> DownloadSettings {
         self.settings.read().clone()
     }
@@ -270,10 +327,41 @@ impl DownloadManager {
         }
     }
 
+    async fn load_download_index(&self, force_reload: bool) -> EngineResult<Vec<DownloadItem>> {
+        if !force_reload {
+            let guard = self.download_index.read();
+            if guard.loaded {
+                return Ok(guard.items.values().cloned().collect());
+            }
+        }
+
+        let _init_guard = self.index_init_lock.lock().await;
+        loop {
+            let start_version = {
+                let guard = self.download_index.read();
+                if !force_reload && guard.loaded {
+                    return Ok(guard.items.values().cloned().collect());
+                }
+                guard.version
+            };
+
+            let items = self.download_storage.get_all().await?;
+            let mut guard = self.download_index.write();
+            if guard.version == start_version {
+                guard.items.clear();
+                for item in &items {
+                    guard.items.insert(item.id(), item.clone());
+                }
+                guard.loaded = true;
+                return Ok(guard.items.values().cloned().collect());
+            }
+        }
+    }
+
     /// Boot manager: load queues and restore non-completed download jobs from disk.
     pub async fn boot(&self) -> EngineResult<()> {
         self.queue_manager.boot().await?;
-        let items = self.download_storage.get_all().await?;
+        let items = self.load_download_index(true).await?;
         let mut restored = 0usize;
         for item in items {
             if item.status() != DownloadStatus::Completed {
@@ -317,7 +405,7 @@ impl DownloadManager {
         item.set_name(clean_name);
 
         let _guard = self.add_lock.lock().await;
-        let all_downloads = self.download_storage.get_all().await?;
+        let all_downloads = self.list_downloads().await?;
         let target_path = item.file_path();
         let dup_filter = DuplicateFilterByPath::new(&target_path);
         let duplicates: Vec<DownloadItem> = all_downloads
@@ -367,6 +455,7 @@ impl DownloadManager {
         item.set_status(DownloadStatus::Added);
 
         self.download_storage.add(&item).await?;
+        upsert_download_index(&self.download_index, item.clone());
         let job = self.registry.create_job(item.clone(), self.job_context());
         job.boot().await?;
         if let Some(extra) = props.extra_config {
@@ -430,6 +519,9 @@ impl DownloadManager {
                 tracing::warn!(download_id = id, "Failed to pause download: {e}");
                 return Err(e);
             }
+            if self.jobs.read().contains_key(&id) {
+                upsert_download_index(&self.download_index, j.download_item());
+            }
         }
         Ok(())
     }
@@ -446,6 +538,8 @@ impl DownloadManager {
         futures_util::future::join_all(active_jobs.into_iter().map(|job| async move {
             if let Err(e) = job.pause().await {
                 tracing::warn!(download_id = job.id(), "Failed to pause download: {e}");
+            } else if self.jobs.read().contains_key(&job.id()) {
+                upsert_download_index(&self.download_index, job.download_item());
             }
         }))
         .await;
@@ -499,6 +593,7 @@ impl DownloadManager {
             tracing::warn!(download_id = id, "Failed to remove download from queues: {e}");
         }
         self.download_storage.remove_by_id(id).await?;
+        remove_download_index(&self.download_index, id);
         self.part_storage.remove_parts(id).await?;
         let context = self.contexts.write().remove(&id).unwrap_or_default();
         tracing::info!(
@@ -551,6 +646,7 @@ impl DownloadManager {
         let was_missing = !self.jobs.read().contains_key(&id);
         let job = self.get_or_create_job(id).await?;
         let updated = job.update_item(updater, extra_config).await?;
+        upsert_download_index(&self.download_index, updated.clone());
         if was_missing && updated.status() == DownloadStatus::Completed {
             self.jobs.write().remove(&id);
         }
@@ -563,7 +659,7 @@ impl DownloadManager {
     }
 
     pub async fn list_downloads(&self) -> EngineResult<Vec<DownloadItem>> {
-        Ok(self.download_storage.get_all().await?)
+        self.load_download_index(false).await
     }
 
     pub async fn get_download(&self, id: DownloadId) -> EngineResult<Option<DownloadItem>> {
@@ -1002,5 +1098,93 @@ mod tests {
         let res = tokio::time::timeout(Duration::from_secs(2), manager.pause_all()).await;
         assert!(res.is_ok(), "pause_all must pause active jobs concurrently");
         assert!(res.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn list_downloads_lazily_populates_index_without_boot() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SpyStorage {
+            inner: FileDownloadListStorage,
+            get_all_calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl DownloadListStorage for SpyStorage {
+            async fn get_all(&self) -> abdm_core::Result<Vec<DownloadItem>> {
+                self.get_all_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.get_all().await
+            }
+            async fn get_by_id(&self, id: DownloadId) -> abdm_core::Result<Option<DownloadItem>> {
+                self.inner.get_by_id(id).await
+            }
+            async fn add(&self, item: &DownloadItem) -> abdm_core::Result<()> {
+                self.inner.add(item).await
+            }
+            async fn update(&self, item: &DownloadItem) -> abdm_core::Result<()> {
+                self.inner.update(item).await
+            }
+            async fn remove_by_id(&self, id: DownloadId) -> abdm_core::Result<()> {
+                self.inner.remove_by_id(id).await
+            }
+            async fn get_last_id(&self) -> abdm_core::Result<DownloadId> {
+                self.inner.get_last_id().await
+            }
+            async fn next_id(&self) -> abdm_core::Result<DownloadId> {
+                self.inner.next_id().await
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::new(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let saver = TransactionalFileSaver::new();
+        let inner = FileDownloadListStorage::new(paths.downloads_dir(), saver.clone());
+        let mut seeded = http_item(10, dir.path(), "seeded.bin");
+        seeded.set_status(DownloadStatus::Completed);
+        inner.add(&seeded).await.unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let storage: Arc<dyn DownloadListStorage> = Arc::new(SpyStorage {
+            inner,
+            get_all_calls: Arc::clone(&calls),
+        });
+        let part_storage = Arc::new(FilePartListStorage::new(paths.parts_dir(), saver.clone()));
+        let queue_storage = Arc::new(FileQueueStorage::new(paths.queues_dir(), saver));
+        let data_dir = paths.base_dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let client = HttpDownloaderClient::new(HttpClientConfig::default()).unwrap();
+
+        let mgr = DownloadManager::new(
+            storage,
+            part_storage,
+            queue_storage,
+            DownloadSettings::default(),
+            client,
+            data_dir,
+            Duration::from_millis(50),
+        );
+
+        // Without calling boot(), first list_downloads populates index lazily.
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let first = mgr.list_downloads().await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id(), 10);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Subsequent list_downloads and add_download duplicate checks reuse cached index.
+        let second = mgr.list_downloads().await.unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let added_id = mgr
+            .add_download(NewDownloadItemProps::new(http_item(0, dir.path(), "new.bin")))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let third = mgr.list_downloads().await.unwrap();
+        assert_eq!(third.len(), 2);
+        assert!(third.iter().any(|it| it.id() == added_id));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

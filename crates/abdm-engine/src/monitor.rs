@@ -3,6 +3,7 @@
 //! Mirrors Kotlin `downloader/monitor/**` (`DownloadMonitor.kt`,
 //! `ProcessingDownloadItemState.kt`, `CompletedDownloadItemState.kt`, `UiPart.kt`).
 
+use crate::job::DownloadManagerEvent;
 use abdm_core::{
     DownloadId, DownloadItem, DownloadJobStatus, DownloadStatus, MediaSegment, PartDownloadStatus,
     RangedPart, LENGTH_UNKNOWN,
@@ -312,6 +313,7 @@ pub struct DownloadMonitor {
     tx: watch::Sender<MonitorSnapshot>,
     rx: watch::Receiver<MonitorSnapshot>,
     tracker: Arc<parking_lot::Mutex<SpeedTracker>>,
+    completed_cache: Arc<parking_lot::Mutex<Option<Vec<CompletedDownloadItemState>>>>,
     cancel: CancellationToken,
     use_average_speed: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -319,19 +321,25 @@ pub struct DownloadMonitor {
 impl DownloadMonitor {
     pub fn start(manager: Arc<crate::manager::DownloadManager>, poll_interval: Duration) -> Self {
         let tracker = Arc::new(parking_lot::Mutex::new(SpeedTracker::default()));
+        let completed_cache = Arc::new(parking_lot::Mutex::new(None));
         let use_average_speed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let initial = match tokio::runtime::Handle::try_current() {
+        let mut events = manager.subscribe_events();
+        let (initial, needs_initial_load) = match tokio::runtime::Handle::try_current() {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-                tokio::task::block_in_place(|| {
+                let snap = tokio::task::block_in_place(|| {
                     handle.block_on(collect_snapshot(
                         &manager,
                         &tracker,
+                        &completed_cache,
                         use_average_speed.load(std::sync::atomic::Ordering::Relaxed),
+                        true,
                     ))
-                })
+                });
+                (snap, false)
             }
-            _ => MonitorSnapshot::default(),
+            _ => (MonitorSnapshot::default(), true),
         };
+        let initial_polling_active = should_poll_snapshot(&initial);
         let (tx, rx) = watch::channel(initial);
         let cancel = CancellationToken::new();
 
@@ -340,6 +348,7 @@ impl DownloadMonitor {
             tx: tx.clone(),
             rx,
             tracker: Arc::clone(&tracker),
+            completed_cache: Arc::clone(&completed_cache),
             cancel: cancel.clone(),
             use_average_speed: Arc::clone(&use_average_speed),
         };
@@ -347,25 +356,51 @@ impl DownloadMonitor {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(poll_interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut events = manager.subscribe_events();
+
+            let mut polling_active = if needs_initial_load {
+                let snap = collect_snapshot(
+                    &manager,
+                    &tracker,
+                    &completed_cache,
+                    use_average_speed.load(std::sync::atomic::Ordering::Relaxed),
+                    true,
+                )
+                .await;
+                let poll = should_poll_snapshot(&snap);
+                let _ = tx.send_replace(snap);
+                poll
+            } else {
+                initial_polling_active
+            };
+
+            if polling_active {
+                ticker.reset();
+            }
 
             loop {
-                let should_refresh = tokio::select! {
+                let (should_refresh, refresh_completed) = tokio::select! {
                     () = cancel.cancelled() => break,
-                    _ = ticker.tick() => true,
+                    _ = ticker.tick(), if polling_active => (true, false),
                     ev = events.recv() => match ev {
-                        Ok(_) => true,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
+                        Ok(event) => (true, event_needs_completed_refresh(&event)),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (true, true),
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     },
                 };
                 if should_refresh {
                     let snap = collect_snapshot(
                         &manager,
                         &tracker,
+                        &completed_cache,
                         use_average_speed.load(std::sync::atomic::Ordering::Relaxed),
+                        refresh_completed,
                     )
                     .await;
+                    let next_polling = should_poll_snapshot(&snap);
+                    if next_polling && !polling_active {
+                        ticker.reset();
+                    }
+                    polling_active = next_polling;
                     let _ = tx.send_replace(snap);
                 }
             }
@@ -393,8 +428,10 @@ impl DownloadMonitor {
         let snap = collect_snapshot(
             &self.manager,
             &self.tracker,
+            &self.completed_cache,
             self.use_average_speed
                 .load(std::sync::atomic::Ordering::Relaxed),
+            true,
         )
         .await;
         let _ = self.tx.send_replace(snap.clone());
@@ -412,10 +449,30 @@ impl Drop for DownloadMonitor {
     }
 }
 
+fn should_poll_snapshot(snap: &MonitorSnapshot) -> bool {
+    snap.active_count > 0
+        || snap.total_speed > 0
+        || snap
+            .active
+            .iter()
+            .any(|item| item.speed > 0 || item.average_speed > 0)
+}
+
+fn event_needs_completed_refresh(event: &DownloadManagerEvent) -> bool {
+    matches!(
+        event,
+        DownloadManagerEvent::JobCompleted { .. }
+            | DownloadManagerEvent::JobRemoved { .. }
+            | DownloadManagerEvent::JobChanged { .. }
+    )
+}
+
 async fn collect_snapshot(
     manager: &crate::manager::DownloadManager,
     tracker: &parking_lot::Mutex<SpeedTracker>,
+    completed_cache: &parking_lot::Mutex<Option<Vec<CompletedDownloadItemState>>>,
     use_average_speed: bool,
+    refresh_completed: bool,
 ) -> MonitorSnapshot {
     let now = Instant::now();
     let job_snaps = manager.active_job_snapshots();
@@ -443,20 +500,33 @@ async fn collect_snapshot(
         tr.retain_ids(&active_ids);
     }
 
-    let mut completed: Vec<CompletedDownloadItemState> = match manager.list_downloads().await {
-        Ok(items) => items
-            .into_iter()
-            .filter(|item| item.status() == DownloadStatus::Completed)
-            .map(|item| CompletedDownloadItemState::from_download_item(&item))
-            .collect(),
-        Err(e) => {
-            tracing::warn!("DownloadMonitor failed to read download list: {e}");
-            Vec::new()
-        }
+    let cached_completed = if refresh_completed {
+        None
+    } else {
+        completed_cache.lock().clone()
+    };
+
+    let completed = match cached_completed {
+        Some(cached) => cached,
+        None => match manager.list_downloads().await {
+            Ok(items) => {
+                let mut completed: Vec<CompletedDownloadItemState> = items
+                    .into_iter()
+                    .filter(|item| item.status() == DownloadStatus::Completed)
+                    .map(|item| CompletedDownloadItemState::from_download_item(&item))
+                    .collect();
+                completed.sort_by_key(|c| c.id);
+                *completed_cache.lock() = Some(completed.clone());
+                completed
+            }
+            Err(e) => {
+                tracing::warn!("DownloadMonitor failed to read download list: {e}");
+                completed_cache.lock().clone().unwrap_or_default()
+            }
+        },
     };
 
     active.sort_by_key(|a| a.id);
-    completed.sort_by_key(|c| c.id);
 
     MonitorSnapshot {
         active,
@@ -489,5 +559,130 @@ mod tests {
         assert_eq!(compute_percent(500, 1000), Some(50));
         assert_eq!(compute_percent(1200, 1000), Some(100));
         assert_eq!(compute_percent(10, -1), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn monitor_resyncs_cleanly_on_broadcast_lag_without_extra_disk_scans() {
+        use crate::http_client::{HttpClientConfig, HttpDownloaderClient};
+        use crate::manager::DownloadManager;
+        use abdm_core::{
+            DownloadItemContext, DownloadListStorage, DownloadSettings, FileDownloadListStorage,
+            FilePartListStorage, FileQueueStorage, HttpDownloadCredentials, HttpDownloadItem,
+            StoragePaths, TransactionalFileSaver,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SpyStorage {
+            inner: FileDownloadListStorage,
+            get_all_calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl DownloadListStorage for SpyStorage {
+            async fn get_all(&self) -> abdm_core::Result<Vec<DownloadItem>> {
+                self.get_all_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.get_all().await
+            }
+            async fn get_by_id(&self, id: DownloadId) -> abdm_core::Result<Option<DownloadItem>> {
+                self.inner.get_by_id(id).await
+            }
+            async fn add(&self, item: &DownloadItem) -> abdm_core::Result<()> {
+                self.inner.add(item).await
+            }
+            async fn update(&self, item: &DownloadItem) -> abdm_core::Result<()> {
+                self.inner.update(item).await
+            }
+            async fn remove_by_id(&self, id: DownloadId) -> abdm_core::Result<()> {
+                self.inner.remove_by_id(id).await
+            }
+            async fn get_last_id(&self) -> abdm_core::Result<DownloadId> {
+                self.inner.get_last_id().await
+            }
+            async fn next_id(&self) -> abdm_core::Result<DownloadId> {
+                self.inner.next_id().await
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::new(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let out_dir = dir.path().join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let saver = TransactionalFileSaver::new();
+        let inner = FileDownloadListStorage::new(paths.downloads_dir(), saver.clone());
+        let mut seeded = DownloadItem::Http(HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new("https://example.test/initial.bin"),
+            512,
+            out_dir.to_string_lossy().into_owned(),
+            "initial.bin",
+        ));
+        seeded.set_id(1);
+        seeded.set_status(DownloadStatus::Completed);
+        inner.add(&seeded).await.unwrap();
+
+        let get_all_calls = Arc::new(AtomicUsize::new(0));
+        let storage: Arc<dyn DownloadListStorage> = Arc::new(SpyStorage {
+            inner,
+            get_all_calls: Arc::clone(&get_all_calls),
+        });
+        let part_storage = Arc::new(FilePartListStorage::new(paths.parts_dir(), saver.clone()));
+        let queue_storage = Arc::new(FileQueueStorage::new(paths.queues_dir(), saver));
+        let data_dir = paths.base_dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let client = HttpDownloaderClient::new(HttpClientConfig::default()).unwrap();
+
+        let mgr = DownloadManager::new(
+            storage,
+            part_storage,
+            queue_storage,
+            DownloadSettings::default(),
+            client,
+            data_dir,
+            Duration::from_millis(50),
+        );
+        mgr.boot().await.unwrap();
+        assert_eq!(get_all_calls.load(Ordering::SeqCst), 1);
+
+        let monitor = DownloadMonitor::start(Arc::clone(&mgr), Duration::from_millis(50));
+        assert_eq!(monitor.snapshot().completed.len(), 1);
+        assert_eq!(monitor.snapshot().completed[0].name, "initial.bin");
+
+        // Update the cached index without emitting JobChanged, then synchronously flood >128
+        // JobAdded events (which do NOT refresh completed_cache on their own) to overflow the
+        // 128-slot broadcast channel and prove RecvError::Lagged triggers a clean resync.
+        let mut updated = seeded.clone();
+        updated.set_name("resynced_after_lag.bin");
+        mgr.upsert_index_for_test(updated.clone());
+
+        for _ in 0..200 {
+            mgr.broadcast_event_for_test(DownloadManagerEvent::JobAdded {
+                item: updated.clone(),
+                context: DownloadItemContext::default(),
+            });
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let snap = monitor.snapshot();
+            if snap.completed.len() == 1 && snap.completed[0].name == "resynced_after_lag.bin" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "monitor failed to resync completed item after broadcast lag; got {:?}",
+                snap.completed
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        assert_eq!(
+            get_all_calls.load(Ordering::SeqCst),
+            1,
+            "broadcast lag resync must read from DownloadManager's cached index without extra get_all"
+        );
+
+        monitor.stop();
+        mgr.shutdown().await.unwrap();
     }
 }
