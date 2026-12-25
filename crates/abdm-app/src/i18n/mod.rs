@@ -162,6 +162,99 @@ mod tests {
         assert_non_empty("add_dialog.err_folder_empty", s.add_dialog.err_folder_empty);
         assert_non_empty("add_dialog.err_header_invalid", s.add_dialog.err_header_invalid);
         assert_non_empty("add_dialog.hint_auto_filename", s.add_dialog.hint_auto_filename);
+        assert_non_empty("add_dialog.tab_single", s.add_dialog.tab_single);
+        assert_non_empty("add_dialog.tab_multi", s.add_dialog.tab_multi);
+        assert_non_empty("add_dialog.tab_wildcard", s.add_dialog.tab_wildcard);
+        assert_non_empty("add_dialog.import_from_file", s.add_dialog.import_from_file);
+        assert_non_empty("add_dialog.import_dialog_title", s.add_dialog.import_dialog_title);
+        assert_non_empty("add_dialog.import_filter_text", s.add_dialog.import_filter_text);
+        assert_non_empty("add_dialog.paste_urls", s.add_dialog.paste_urls);
+        assert_non_empty("add_dialog.clear_list", s.add_dialog.clear_list);
+        assert_non_empty("add_dialog.select_all", s.add_dialog.select_all);
+        assert_non_empty("add_dialog.select_none", s.add_dialog.select_none);
+        assert_non_empty("add_dialog.bulk_settings_heading", s.add_dialog.bulk_settings_heading);
+        assert_non_empty("add_dialog.shared_folder", s.add_dialog.shared_folder);
+        assert_non_empty("add_dialog.shared_category", s.add_dialog.shared_category);
+        assert_non_empty("add_dialog.shared_queue", s.add_dialog.shared_queue);
+        assert_non_empty("add_dialog.col_filename", s.add_dialog.col_filename);
+        assert_non_empty("add_dialog.col_url", s.add_dialog.col_url);
+        assert_non_empty("add_dialog.col_category", s.add_dialog.col_category);
+        assert_non_empty("add_dialog.col_folder", s.add_dialog.col_folder);
+        assert_non_empty("add_dialog.empty_batch_hint", s.add_dialog.empty_batch_hint);
+        assert_non_empty("add_dialog.err_no_items_selected", s.add_dialog.err_no_items_selected);
+        assert_non_empty(
+            "add_dialog.err_batch_item_url_invalid",
+            s.add_dialog.err_batch_item_url_invalid,
+        );
+        assert_non_empty(
+            "add_dialog.err_batch_item_folder_empty",
+            s.add_dialog.err_batch_item_folder_empty,
+        );
+        assert_non_empty(
+            "add_dialog.err_import_no_valid_urls",
+            s.add_dialog.err_import_no_valid_urls,
+        );
+        assert_non_empty(
+            "add_dialog.err_clipboard_no_urls",
+            s.add_dialog.err_clipboard_no_urls,
+        );
+        assert_non_empty("add_dialog.wildcard_pattern", s.add_dialog.wildcard_pattern);
+        assert_non_empty(
+            "add_dialog.wildcard_pattern_placeholder",
+            s.add_dialog.wildcard_pattern_placeholder,
+        );
+        assert_non_empty("add_dialog.wildcard_pattern_hint", s.add_dialog.wildcard_pattern_hint);
+        assert_non_empty("add_dialog.wildcard_range_type", s.add_dialog.wildcard_range_type);
+        assert_non_empty(
+            "add_dialog.wildcard_type_numeric",
+            s.add_dialog.wildcard_type_numeric,
+        );
+        assert_non_empty(
+            "add_dialog.wildcard_type_alphabetic",
+            s.add_dialog.wildcard_type_alphabetic,
+        );
+        assert_non_empty("add_dialog.wildcard_start", s.add_dialog.wildcard_start);
+        assert_non_empty("add_dialog.wildcard_end", s.add_dialog.wildcard_end);
+        assert_non_empty("add_dialog.wildcard_padding", s.add_dialog.wildcard_padding);
+        assert_non_empty("add_dialog.wildcard_pad_auto", s.add_dialog.wildcard_pad_auto);
+        assert_non_empty("add_dialog.wildcard_pad_none", s.add_dialog.wildcard_pad_none);
+        assert_non_empty("add_dialog.wildcard_pad_fixed", s.add_dialog.wildcard_pad_fixed);
+        assert_non_empty(
+            "add_dialog.wildcard_preview_heading",
+            s.add_dialog.wildcard_preview_heading,
+        );
+        assert_non_empty(
+            "add_dialog.wildcard_load_to_review",
+            s.add_dialog.wildcard_load_to_review,
+        );
+        assert_non_empty(
+            "add_dialog.err_wildcard_pattern_empty",
+            s.add_dialog.err_wildcard_pattern_empty,
+        );
+        assert_non_empty(
+            "add_dialog.err_wildcard_missing_token",
+            s.add_dialog.err_wildcard_missing_token,
+        );
+        assert_non_empty(
+            "add_dialog.err_wildcard_invalid_start",
+            s.add_dialog.err_wildcard_invalid_start,
+        );
+        assert_non_empty(
+            "add_dialog.err_wildcard_invalid_end",
+            s.add_dialog.err_wildcard_invalid_end,
+        );
+        assert_non_empty(
+            "add_dialog.err_wildcard_reversed_range",
+            s.add_dialog.err_wildcard_reversed_range,
+        );
+        assert_non_empty(
+            "add_dialog.err_wildcard_case_mismatch",
+            s.add_dialog.err_wildcard_case_mismatch,
+        );
+        assert_non_empty(
+            "add_dialog.err_wildcard_invalid_url",
+            s.add_dialog.err_wildcard_invalid_url,
+        );
 
         // Progress
         assert_non_empty("progress.completed_heading", s.progress.completed_heading);
@@ -457,7 +550,6 @@ mod tests {
             assert!(s.fmt_probe_result("12 MB", true).contains("12 MB"));
             assert!(s.fmt_probe_result("12 MB", false).contains("12 MB"));
             assert!(s.fmt_probe_failed("timeout").contains("timeout"));
-            assert!(s.fmt_pending_prefills(3).contains('3'));
             assert!(s.fmt_ext_prefill_note(21, true).contains("21"));
             assert!(s.fmt_ext_prefill_note(1, false).contains('1'));
             assert!(!s.fmt_ext_prefill_note(0, true).is_empty());
@@ -499,6 +591,19 @@ mod tests {
             assert!(s.fmt_queued_item("a.zip").contains("a.zip"));
             assert!(s.fmt_added_item("a.zip").contains("a.zip"));
             assert!(s.fmt_add_failed("disk full").contains("disk full"));
+            assert_non_empty("fmt_batch_tab_label(0)", &s.fmt_batch_tab_label(0));
+            assert!(s.fmt_batch_tab_label(5).contains('5'));
+            assert!(s.fmt_batch_selected_count(3, 5).contains('3'));
+            assert!(s.fmt_import_summary(4, 2).contains('4'));
+            assert!(s.fmt_import_summary(4, 2).contains('2'));
+            assert!(s.fmt_import_summary(4, 0).contains('4'));
+            assert!(s.fmt_import_read_failed("denied").contains("denied"));
+            assert!(s.fmt_wildcard_preview_count(50).contains("50"));
+            assert!(s.fmt_wildcard_limit_exceeded(1001, 1000).contains("1001"));
+            assert!(s.fmt_wildcard_limit_exceeded(1001, 1000).contains("1000"));
+            assert!(s.fmt_batch_item_attachments(2, true, true).contains('2'));
+            assert!(s.fmt_batch_add_summary("Started", "已开始", 5, 0).contains('5'));
+            assert!(s.fmt_batch_add_summary("Added", "已添加", 3, 2).contains('2'));
         }
     }
 }
