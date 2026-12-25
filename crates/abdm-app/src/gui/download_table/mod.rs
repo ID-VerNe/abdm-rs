@@ -4,7 +4,7 @@ use abdm_core::DownloadId;
 use egui::{Color32, CornerRadius, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
 
-use super::selection::PointerSelectionInput;
+use super::selection::{should_clear_on_blank_click, PointerSelectionInput};
 use super::widgets::{sort_header_button, RowAction, SelectGesture};
 use super::AbdmApp;
 use crate::view_model::{RowSummary, SidebarFilter, SortColumn, SortOrder};
@@ -30,6 +30,21 @@ const TABLE_MIN_WIDTH: f32 = COL_NAME_MIN_W
     + COL_ADDED_W
     + COL_CATEGORY_W
     + COL_SPACING * 7.0;
+const TABLE_HEADER_HEIGHT: f32 = 28.0;
+
+/// The results canvas starts below the table header strip (plus the item
+/// spacing egui allocates between the header and the body scroll area).
+fn results_canvas_rect(pane_rect: egui::Rect, item_spacing_y: f32) -> egui::Rect {
+    let top = (pane_rect.top() + TABLE_HEADER_HEIGHT + item_spacing_y).min(pane_rect.bottom());
+    egui::Rect::from_min_max(egui::pos2(pane_rect.left(), top), pane_rect.max)
+}
+
+/// Row hit band matching the painted row stripe (`gapless_rect` in
+/// egui_extras): cells span `row_rect`, while half the item spacing on each
+/// side is painted as part of the row.
+fn row_hit_band(row_rect: egui::Rect, item_spacing_y: f32) -> egui::Rect {
+    row_rect.expand2(egui::vec2(0.0, item_spacing_y * 0.5))
+}
 
 fn select_gesture_from_modifiers(modifiers: egui::Modifiers) -> SelectGesture {
     let toggle = modifiers.command || modifiers.ctrl;
@@ -128,6 +143,19 @@ impl AbdmApp {
                     return;
                 }
 
+                let item_spacing_y = ui.spacing().item_spacing.y;
+                let pane_rect = ui.available_rect_before_wrap();
+                let results_rect = results_canvas_rect(pane_rect, item_spacing_y);
+                // Background click layer covering the results canvas below the
+                // header. Registered before the table so row cells, scrollbars
+                // and column resize handles win the hit test on top of it; a
+                // click resolved here landed on empty canvas.
+                let blank_click = ui.interact(
+                    results_rect,
+                    ui.id().with("downloads_table_blank_click"),
+                    Sense::click(),
+                );
+
                 let visible_ids: Vec<DownloadId> = filtered.iter().map(|row| row.id).collect();
                 let mut pending_actions: Vec<RowAction> = Vec::new();
                 let suppress_click = self.selection.is_marquee_dragging();
@@ -175,7 +203,7 @@ impl AbdmApp {
                             }
                         }
                         let body_out = table
-                            .header(28.0, |mut header| {
+                            .header(TABLE_HEADER_HEIGHT, |mut header| {
                                 let cols = [
                                     (s.table.col_name, SortColumn::Name, false),
                                     (s.table.col_size, SortColumn::Size, true),
@@ -236,24 +264,32 @@ impl AbdmApp {
                                             &mut pending_actions,
                                             &mut row_rect,
                                         );
-                                        row_rects.push((row.id, row_rect));
+                                        row_rects
+                                            .push((row.id, row_hit_band(row_rect, item_spacing_y)));
                                     });
                                 }
                             });
                         body_out.inner_rect
                     });
 
-                let body_rect = outer_out.inner.intersect(outer_out.inner_rect);
+                // The marquee canvas spans the whole results viewport (rows and
+                // blank space below them), so rubber-band selection can start
+                // from empty space just like it can from a row.
+                let canvas_rect = outer_out.inner_rect.intersect(results_rect);
                 let dialog_open = self.delete_confirm.is_some()
                     || self.category_dialog.is_some()
                     || self.queue_dialog.is_some()
                     || self.settings_dialog.is_some()
                     || self.add_dialog.is_some()
                     || self.edit_dialog.is_some();
+                let mut marquee_was_dragging = false;
                 let marquee_paint = if dialog_open {
                     self.selection.cancel_marquee();
                     None
                 } else {
+                    // Capture before handle_pointer: a tiny drag (5-6px) can
+                    // move the marquee yet still count as an egui click.
+                    marquee_was_dragging = self.selection.is_marquee_dragging();
                     let dragged_id = ctx.dragged_id();
                     let pointer_input = ctx.input(|i| PointerSelectionInput {
                         pos: i.pointer.interact_pos(),
@@ -264,7 +300,7 @@ impl AbdmApp {
                         other_drag_active: dragged_id.is_some(),
                     });
                     self.selection.handle_pointer(
-                        body_rect,
+                        canvas_rect,
                         &row_rects,
                         &visible_ids,
                         pointer_input,
@@ -293,6 +329,25 @@ impl AbdmApp {
                         }
                         other => self.execute_row_action(ctx, other),
                     }
+                }
+
+                // Clicking empty canvas clears the selection. The pressed point
+                // (not the release point) decides whether the gesture began on
+                // a row band or its painted spacing.
+                let press_origin = ctx.input(|i| i.pointer.press_origin());
+                let press_on_row = press_origin
+                    .is_some_and(|pos| row_rects.iter().any(|(_, band)| band.contains(pos)));
+                let additive = ctx.input(|i| i.modifiers.any());
+                if should_clear_on_blank_click(
+                    blank_click.clicked(),
+                    press_on_row,
+                    marquee_was_dragging,
+                    additive,
+                    dialog_open,
+                ) && !self.selection.is_empty()
+                {
+                    self.selection.clear();
+                    ctx.request_repaint();
                 }
             });
     }

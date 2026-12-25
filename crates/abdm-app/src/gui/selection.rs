@@ -8,6 +8,21 @@ use super::widgets::SelectGesture;
 
 const MARQUEE_DRAG_THRESHOLD: f32 = 5.0;
 
+/// Whether a primary click that egui resolved to the results background (i.e.
+/// no row cell, scrollbar, header control or resize handle claimed it) should
+/// clear the current selection. Additive clicks, gestures whose press began on
+/// a row band (including its painted spacing), marquee drags that already
+/// changed the selection, and clicks while a dialog is open never clear.
+pub(super) fn should_clear_on_blank_click(
+    blank_clicked: bool,
+    press_on_row: bool,
+    marquee_was_dragging: bool,
+    additive: bool,
+    dialog_open: bool,
+) -> bool {
+    blank_clicked && !press_on_row && !marquee_was_dragging && !additive && !dialog_open
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PointerSelectionInput {
     pub pos: Option<Pos2>,
@@ -193,11 +208,14 @@ impl SelectionState {
         self.ids.is_empty()
     }
 
-    /// Handles primary-button press/move/release inside the table body. Returns
-    /// the rectangle to paint this frame while a marquee is visibly active.
+    /// Handles primary-button press/move/release inside the results canvas
+    /// (the viewport below the table header, including blank space below the
+    /// rows). Returns the rectangle to paint this frame while a marquee is
+    /// visibly active. Clearing the selection on a blank click is decided by
+    /// the caller via [`should_clear_on_blank_click`].
     pub fn handle_pointer(
         &mut self,
-        body_rect: Rect,
+        canvas_rect: Rect,
         row_rects: &[(DownloadId, Rect)],
         visible: &[DownloadId],
         input: PointerSelectionInput,
@@ -207,11 +225,11 @@ impl SelectionState {
                 .marquee
                 .as_ref()
                 .filter(|m| m.moved)
-                .map(|m| m.rect().intersect(body_rect));
+                .map(|m| m.rect().intersect(canvas_rect));
         };
 
         if self.marquee.is_none() {
-            if input.pressed && body_rect.contains(pos) && !input.other_drag_active {
+            if input.pressed && canvas_rect.contains(pos) && !input.other_drag_active {
                 let initial_selection = self.ids.clone();
                 self.marquee = Some(MarqueeState {
                     start: pos,
@@ -279,7 +297,7 @@ impl SelectionState {
             self.marquee = None;
             None
         } else {
-            Some(marquee_rect.intersect(body_rect))
+            Some(marquee_rect.intersect(canvas_rect))
         }
     }
 }

@@ -164,6 +164,128 @@ fn escape_clear_reports_empty() {
 }
 
 #[test]
+fn blank_click_clears_only_for_plain_click_on_empty_background() {
+    // (blank_clicked, press_on_row, marquee_was_dragging, additive, dialog_open)
+    let cases = [
+        ((false, false, false, false, false), false),
+        ((true, false, false, false, false), true),
+        ((true, true, false, false, false), false),
+        ((true, false, true, false, false), false),
+        ((true, false, false, true, false), false),
+        ((true, false, false, false, true), false),
+    ];
+    for ((clicked, on_row, marquee, additive, dialog), expected) in cases {
+        assert_eq!(
+            should_clear_on_blank_click(clicked, on_row, marquee, additive, dialog),
+            expected,
+            "clicked={clicked} on_row={on_row} marquee={marquee} additive={additive} dialog={dialog}"
+        );
+    }
+}
+
+#[test]
+fn marquee_starts_from_blank_canvas_below_rows() {
+    let mut state = SelectionState::default();
+    state.select_single(1);
+    let canvas = rect(0.0, 0.0, 400.0, 300.0);
+    let rows = [
+        (1, rect(0.0, 0.0, 400.0, 32.0)),
+        (2, rect(0.0, 38.0, 400.0, 32.0)),
+        (3, rect(0.0, 76.0, 400.0, 32.0)),
+    ];
+    let visible = [1, 2, 3];
+
+    let painted = state.handle_pointer(
+        canvas,
+        &rows,
+        &visible,
+        PointerSelectionInput {
+            pos: Some(Pos2::new(20.0, 200.0)),
+            pressed: true,
+            down: true,
+            released: false,
+            additive: false,
+            other_drag_active: false,
+        },
+    );
+    assert!(painted.is_none());
+    assert!(!state.is_marquee_dragging());
+
+    let painted = state.handle_pointer(
+        canvas,
+        &rows,
+        &visible,
+        PointerSelectionInput {
+            pos: Some(Pos2::new(20.0, 50.0)),
+            pressed: false,
+            down: true,
+            released: false,
+            additive: false,
+            other_drag_active: false,
+        },
+    );
+    assert!(painted.is_some());
+    assert!(state.is_marquee_dragging());
+    assert_eq!(state.ids(), &HashSet::from([2, 3]));
+
+    state.handle_pointer(
+        canvas,
+        &rows,
+        &visible,
+        PointerSelectionInput {
+            pos: Some(Pos2::new(20.0, 50.0)),
+            pressed: false,
+            down: false,
+            released: true,
+            additive: false,
+            other_drag_active: false,
+        },
+    );
+    assert!(!state.is_marquee_dragging());
+    assert_eq!(state.ids(), &HashSet::from([2, 3]));
+}
+
+#[test]
+fn blank_press_without_movement_leaves_selection_to_click_handler() {
+    let mut state = SelectionState::default();
+    state.select_single(1);
+    let canvas = rect(0.0, 0.0, 400.0, 300.0);
+    let rows = [
+        (1, rect(0.0, 0.0, 400.0, 32.0)),
+        (2, rect(0.0, 38.0, 400.0, 32.0)),
+    ];
+    let visible = [1, 2];
+    state.handle_pointer(
+        canvas,
+        &rows,
+        &visible,
+        PointerSelectionInput {
+            pos: Some(Pos2::new(20.0, 200.0)),
+            pressed: true,
+            down: true,
+            released: false,
+            additive: false,
+            other_drag_active: false,
+        },
+    );
+    state.handle_pointer(
+        canvas,
+        &rows,
+        &visible,
+        PointerSelectionInput {
+            pos: Some(Pos2::new(21.0, 200.0)),
+            pressed: false,
+            down: false,
+            released: true,
+            additive: false,
+            other_drag_active: false,
+        },
+    );
+    assert_eq!(state.ids(), &HashSet::from([1]));
+    assert!(!state.is_marquee_dragging());
+}
+
+#[test]
 fn retain_visible_and_remove_keep_anchor_and_lead_consistent() {
     let mut state = SelectionState::default();
     state.select_all_visible(&[1, 2, 3]);

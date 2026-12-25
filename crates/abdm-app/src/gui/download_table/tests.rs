@@ -255,3 +255,192 @@ fn clicking_row_label_reaches_cell_response() {
         "clicking row text must reach the cell response instead of being swallowed by Label"
     );
 }
+
+struct BlankClickProbe {
+    pane: egui::Rect,
+    results: egui::Rect,
+    row_rect: egui::Rect,
+    row_band: egui::Rect,
+    row_gap: f32,
+    cell_clicked: bool,
+    blank_clicked: bool,
+}
+
+fn primary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn run_blank_click_table_frame(ctx: &egui::Context, events: Vec<egui::Event>) -> BlankClickProbe {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(700.0, 520.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut probe = BlankClickProbe {
+        pane: egui::Rect::NOTHING,
+        results: egui::Rect::NOTHING,
+        row_rect: egui::Rect::NOTHING,
+        row_band: egui::Rect::NOTHING,
+        row_gap: 0.0,
+        cell_clicked: false,
+        blank_clicked: false,
+    };
+    let _ = ctx.run(raw, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            let item_spacing_y = ui.spacing().item_spacing.y;
+            let pane = ui.available_rect_before_wrap();
+            let results = results_canvas_rect(pane, item_spacing_y);
+            let blank = ui.interact(
+                results,
+                ui.id().with("downloads_table_blank_click"),
+                Sense::click(),
+            );
+            let mut first_cell = egui::Rect::NOTHING;
+            let mut cell_clicked = false;
+            egui::ScrollArea::horizontal()
+                .id_salt("blank_click_test_hscroll")
+                .auto_shrink([false, false])
+                .drag_to_scroll(false)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().max(600.0));
+                    TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .drag_to_scroll(false)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::remainder().at_least(190.0))
+                        .column(Column::initial(90.0).at_least(90.0))
+                        .sense(Sense::click())
+                        .header(TABLE_HEADER_HEIGHT, |mut header| {
+                            header.col(|ui| {
+                                ui.label("Name");
+                            });
+                            header.col(|ui| {
+                                ui.label("Size");
+                            });
+                        })
+                        .body(|mut body| {
+                            for index in 0..2 {
+                                body.row(32.0, |mut r| {
+                                    let (_, cell) = r.col(|ui| {
+                                        ui.add(egui::Label::new(format!("row-{index}")).truncate());
+                                    });
+                                    if index == 0 {
+                                        first_cell = cell.rect;
+                                    }
+                                    if cell.clicked() {
+                                        cell_clicked = true;
+                                    }
+                                    r.col(|ui| {
+                                        ui.label("1 MB");
+                                    });
+                                });
+                            }
+                        });
+                });
+            probe.pane = pane;
+            probe.results = results;
+            probe.row_rect = first_cell;
+            probe.row_band = row_hit_band(first_cell, item_spacing_y);
+            probe.row_gap = item_spacing_y;
+            probe.cell_clicked = cell_clicked;
+            probe.blank_clicked = blank.clicked();
+        });
+    });
+    probe
+}
+
+#[test]
+fn blank_canvas_click_is_resolved_to_background_not_row_cells() {
+    let ctx = egui::Context::default();
+    crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Light);
+
+    // First frame registers widget rects; responses read last frame's rects.
+    let _ = run_blank_click_table_frame(&ctx, Vec::new());
+    let probe = run_blank_click_table_frame(&ctx, Vec::new());
+    assert!(
+        probe.results.is_positive(),
+        "results canvas must be laid out"
+    );
+    assert!(probe.row_rect.is_positive(), "row cell must be laid out");
+    assert!(probe.row_gap > 0.0);
+    assert!(
+        (probe.row_rect.top() - probe.results.top()).abs() <= 1.0,
+        "results canvas top {} must align with the first row top {}",
+        probe.results.top(),
+        probe.row_rect.top()
+    );
+
+    // 1. Clicking a row cell stays with the row cell; the blank layer does not fire.
+    let row_pos = probe.row_rect.center();
+    run_blank_click_table_frame(&ctx, vec![egui::Event::PointerMoved(row_pos)]);
+    run_blank_click_table_frame(
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(row_pos),
+            primary_button(row_pos, true),
+        ],
+    );
+    let clicked = run_blank_click_table_frame(&ctx, vec![primary_button(row_pos, false)]);
+    assert!(
+        clicked.cell_clicked,
+        "row click must stay with the row cell"
+    );
+    assert!(
+        !clicked.blank_clicked,
+        "row click must not reach the blank layer"
+    );
+
+    // 2. Clicking empty canvas below the rows reaches the blank layer only.
+    let blank_pos = egui::pos2(probe.pane.center().x, probe.results.bottom() - 40.0);
+    assert!(!probe.row_band.contains(blank_pos));
+    run_blank_click_table_frame(&ctx, vec![egui::Event::PointerMoved(blank_pos)]);
+    run_blank_click_table_frame(
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(blank_pos),
+            primary_button(blank_pos, true),
+        ],
+    );
+    let clicked = run_blank_click_table_frame(&ctx, vec![primary_button(blank_pos, false)]);
+    assert!(!clicked.cell_clicked);
+    assert!(
+        clicked.blank_clicked,
+        "clicking empty canvas below the rows must reach the blank layer"
+    );
+
+    // 3. Clicking the item-spacing gap between rows resolves to the blank
+    // layer, but the expanded row band (the guard render_table uses) must
+    // classify it as a row hit so it never clears or changes selection.
+    let gap_pos = egui::pos2(
+        probe.row_rect.center().x,
+        probe.row_rect.bottom() + probe.row_gap * 0.4,
+    );
+    run_blank_click_table_frame(&ctx, vec![egui::Event::PointerMoved(gap_pos)]);
+    run_blank_click_table_frame(
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(gap_pos),
+            primary_button(gap_pos, true),
+        ],
+    );
+    let clicked = run_blank_click_table_frame(&ctx, vec![primary_button(gap_pos, false)]);
+    assert!(!clicked.cell_clicked);
+    assert!(
+        clicked.blank_clicked,
+        "row spacing resolves to the background layer"
+    );
+    assert!(
+        clicked.row_band.contains(gap_pos),
+        "gap click must be guarded as a row hit so it neither selects nor clears"
+    );
+}
