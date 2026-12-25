@@ -81,6 +81,18 @@ impl RowStatusKind {
         )
     }
 
+    pub fn is_waiting(self) -> bool {
+        matches!(self, RowStatusKind::Waiting)
+    }
+
+    pub fn can_be_paused(self) -> bool {
+        self.is_active() || self.is_waiting()
+    }
+
+    pub fn can_be_resumed(self) -> bool {
+        !self.is_finished() && !self.is_active() && !self.is_waiting()
+    }
+
     pub fn is_finished(self) -> bool {
         matches!(self, RowStatusKind::Finished)
     }
@@ -448,5 +460,19 @@ mod tests {
             SortOrder::Desc,
         );
         assert_eq!(by_speed_desc[0].id, 1);
+    }
+
+    #[test]
+    fn waiting_row_can_be_paused_and_not_resumed() {
+        assert!(RowStatusKind::Waiting.is_waiting());
+        assert!(!RowStatusKind::Waiting.is_active());
+        assert!(RowStatusKind::Waiting.can_be_paused());
+        assert!(!RowStatusKind::Waiting.can_be_resumed());
+        assert!(RowStatusKind::Downloading.can_be_paused());
+        assert!(!RowStatusKind::Downloading.can_be_resumed());
+        assert!(!RowStatusKind::Paused.can_be_paused());
+        assert!(RowStatusKind::Paused.can_be_resumed());
+        assert!(!RowStatusKind::Finished.can_be_paused());
+        assert!(!RowStatusKind::Finished.can_be_resumed());
     }
 }

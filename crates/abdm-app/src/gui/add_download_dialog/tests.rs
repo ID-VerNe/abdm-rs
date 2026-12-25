@@ -1,0 +1,462 @@
+use std::path::Path;
+
+use abdm_core::default_categories;
+
+use super::batch::{
+    clipboard_url_from_text, expand_wildcard, extract_urls_from_text, parse_url_list_text,
+    preview_wildcard, WildcardError, WildcardPadding, WildcardRangeKind, WildcardSpec,
+    MAX_WILDCARD_BATCH_SIZE,
+};
+use super::*;
+use crate::i18n::{get, Locale};
+
+#[test]
+fn url_change_auto_populates_filename_category_folder_and_schedules_probe() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url(""),
+        dl_dir,
+        8,
+        &cats,
+    );
+    assert!(state.filename.is_empty());
+    assert!(state.category_id.is_none());
+    assert!(state.auto_probe_due.is_none());
+
+    state.url = "https://github.com/amir1376/ab-download-manager/releases/download/v1.12.0/ABDownloadManager_1.12.0_windows_x64.exe".to_string();
+    state.on_url_changed(&cats, dl_dir);
+
+    assert_eq!(state.filename, "ABDownloadManager_1.12.0_windows_x64.exe");
+    assert_eq!(state.category_id, Some(1)); // Programs
+    assert!(state.folder.ends_with("Programs"));
+    assert!(state.auto_probe_due.is_some());
+}
+
+#[test]
+fn browser_prefill_keeps_advanced_collapsed_and_records_attachments() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut prefill = AddDownloadPrefill::from_url("https://example.com/file.zip");
+    prefill
+        .headers
+        .insert("Referer".into(), "https://example.com/".into());
+    prefill
+        .headers
+        .insert("User-Agent".into(), "Mozilla/5.0".into());
+    prefill.download_page = Some("https://example.com/".into());
+
+    let state = AddDialogState::from_prefill(prefill, dl_dir, 8, &cats);
+
+    assert!(!state.show_advanced, "extension prefills must start folded");
+    assert_eq!(state.browser_header_count, 2);
+    assert!(state.browser_has_page);
+    assert!(state.headers_text.contains("User-Agent: Mozilla/5.0"));
+}
+
+#[test]
+fn clipboard_text_extracts_first_http_url() {
+    assert_eq!(
+        clipboard_url_from_text("  https://example.com/a.zip\n").as_deref(),
+        Some("https://example.com/a.zip")
+    );
+    assert_eq!(
+        clipboard_url_from_text("下载链接：https://example.com/file.bin 请查收").as_deref(),
+        Some("https://example.com/file.bin")
+    );
+    assert_eq!(
+        clipboard_url_from_text("(http://example.com/x?q=1).").as_deref(),
+        Some("http://example.com/x?q=1")
+    );
+    assert!(clipboard_url_from_text("just some text").is_none());
+    assert!(clipboard_url_from_text("ftp://example.com/a").is_none());
+    assert!(clipboard_url_from_text("").is_none());
+}
+
+#[test]
+fn clipboard_multiline_extracts_all_valid_urls_and_deduplicates() {
+    let text = "\
+        https://example.com/a.zip\n\
+        not-a-url\n\
+        http://example.com/b.iso\n\
+        https://example.com/a.zip\n\
+        ftp://example.com/ignored.tar\n\
+        (https://example.com/c.mp4), https://example.com/d.pdf.\n\
+        下载：https://example.com/e.exe！\n";
+    let urls = extract_urls_from_text(text);
+    assert_eq!(
+        urls,
+        vec![
+            "https://example.com/a.zip",
+            "http://example.com/b.iso",
+            "https://example.com/c.mp4",
+            "https://example.com/d.pdf",
+            "https://example.com/e.exe！".trim_end_matches('！'),
+        ]
+    );
+}
+
+#[test]
+fn parse_url_list_text_loads_valid_urls_and_counts_invalid_lines() {
+    let content = "\u{feff}https://example.com/one.zip\n\
+        \n\
+        invalid line here\n\
+        http://example.com/two.zip\n\
+        https://example.com/one.zip\n\
+        ftp://example.com/nope.zip\n\
+        https://example.com/three.zip\n";
+    let res = parse_url_list_text(content);
+    assert_eq!(
+        res.urls,
+        vec![
+            "https://example.com/one.zip",
+            "http://example.com/two.zip",
+            "https://example.com/three.zip",
+        ]
+    );
+    assert_eq!(res.skipped_invalid, 2);
+    assert_eq!(res.skipped_duplicates, 1);
+}
+
+#[test]
+fn wildcard_numeric_expansion_with_zero_padding() {
+    let spec = WildcardSpec {
+        pattern: "https://example.com/part_*.zip".into(),
+        kind: WildcardRangeKind::Numeric,
+        start: "01".into(),
+        end: "05".into(),
+        padding: WildcardPadding::Auto,
+    };
+    let urls = expand_wildcard(&spec).unwrap();
+    assert_eq!(
+        urls,
+        vec![
+            "https://example.com/part_01.zip",
+            "https://example.com/part_02.zip",
+            "https://example.com/part_03.zip",
+            "https://example.com/part_04.zip",
+            "https://example.com/part_05.zip",
+        ]
+    );
+
+    let fixed_spec = WildcardSpec {
+        pattern: "https://example.com/img_*.png".into(),
+        kind: WildcardRangeKind::Numeric,
+        start: "1".into(),
+        end: "3".into(),
+        padding: WildcardPadding::Fixed(3),
+    };
+    assert_eq!(
+        expand_wildcard(&fixed_spec).unwrap(),
+        vec![
+            "https://example.com/img_001.png",
+            "https://example.com/img_002.png",
+            "https://example.com/img_003.png",
+        ]
+    );
+}
+
+#[test]
+fn wildcard_alphabetic_expansion_and_case_validation() {
+    let lower = WildcardSpec {
+        pattern: "https://example.com/vol_*.pdf".into(),
+        kind: WildcardRangeKind::Alphabetic,
+        start: "a".into(),
+        end: "d".into(),
+        padding: WildcardPadding::Auto,
+    };
+    assert_eq!(
+        expand_wildcard(&lower).unwrap(),
+        vec![
+            "https://example.com/vol_a.pdf",
+            "https://example.com/vol_b.pdf",
+            "https://example.com/vol_c.pdf",
+            "https://example.com/vol_d.pdf",
+        ]
+    );
+
+    let mismatch = WildcardSpec {
+        pattern: "https://example.com/vol_*.pdf".into(),
+        kind: WildcardRangeKind::Alphabetic,
+        start: "a".into(),
+        end: "Z".into(),
+        padding: WildcardPadding::Auto,
+    };
+    assert_eq!(expand_wildcard(&mismatch), Err(WildcardError::CaseMismatch));
+}
+
+#[test]
+fn wildcard_enforces_1000_item_cap_and_rejects_invalid_specs() {
+    let ok_1000 = WildcardSpec {
+        pattern: "https://example.com/f_*.bin".into(),
+        kind: WildcardRangeKind::Numeric,
+        start: "1".into(),
+        end: "1000".into(),
+        padding: WildcardPadding::None,
+    };
+    let preview = preview_wildcard(&ok_1000).unwrap();
+    assert_eq!(preview.count, MAX_WILDCARD_BATCH_SIZE);
+    assert!(preview.truncated);
+    assert_eq!(preview.sample_urls.len(), 5);
+    assert_eq!(expand_wildcard(&ok_1000).unwrap().len(), 1000);
+
+    let over_1000 = WildcardSpec {
+        end: "1001".into(),
+        ..ok_1000.clone()
+    };
+    assert_eq!(
+        preview_wildcard(&over_1000),
+        Err(WildcardError::LimitExceeded {
+            count: 1001,
+            max: MAX_WILDCARD_BATCH_SIZE,
+        })
+    );
+
+    let no_star = WildcardSpec {
+        pattern: "https://example.com/fixed.bin".into(),
+        ..ok_1000.clone()
+    };
+    assert_eq!(expand_wildcard(&no_star), Err(WildcardError::MissingWildcard));
+
+    let reversed = WildcardSpec {
+        start: "10".into(),
+        end: "5".into(),
+        ..ok_1000.clone()
+    };
+    assert_eq!(expand_wildcard(&reversed), Err(WildcardError::ReversedRange));
+
+    let bad_scheme = WildcardSpec {
+        pattern: "ftp://example.com/f_*.bin".into(),
+        start: "1".into(),
+        end: "2".into(),
+        ..ok_1000
+    };
+    assert_eq!(
+        expand_wildcard(&bad_scheme),
+        Err(WildcardError::InvalidResultUrl)
+    );
+}
+
+#[test]
+fn multi_prefills_open_review_table_preserving_browser_metadata_without_auto_probe() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+
+    let mut p1 = AddDownloadPrefill::from_url("https://example.com/a.zip");
+    p1.suggested_name = Some("bad:name?.zip".into());
+    p1.download_page = Some("https://example.com/page1".into());
+    p1.headers.insert("Authorization".into(), "Bearer tok1".into());
+
+    let mut p2 = AddDownloadPrefill::from_url("https://example.com/stream.m3u8");
+    p2.download_page = Some("https://example.com/watch".into());
+    p2.headers.insert("Cookie".into(), "sid=abc".into());
+    p2.is_hls = true;
+
+    let state = AddDialogState::from_prefills(vec![p1, p2], dl_dir, 8, &cats);
+    assert_eq!(state.mode, AddDialogMode::Multi);
+    assert_eq!(state.batch_items.len(), 2);
+    assert!(state.auto_probe_due.is_none());
+    assert!(!state.needs_fast_repaint());
+
+    assert!(state.batch_items[0].selected);
+    assert!(!state.batch_items[0].filename.contains(':'));
+    assert!(!state.batch_items[0].filename.contains('?'));
+    assert_eq!(
+        state.batch_items[0].headers.get("Authorization").map(String::as_str),
+        Some("Bearer tok1")
+    );
+    assert_eq!(
+        state.batch_items[0].download_page.as_deref(),
+        Some("https://example.com/page1")
+    );
+    assert!(!state.batch_items[0].is_hls);
+
+    assert!(state.batch_items[1].selected);
+    assert!(state.batch_items[1].is_hls);
+    assert_eq!(
+        state.batch_items[1].headers.get("Cookie").map(String::as_str),
+        Some("sid=abc")
+    );
+    assert_eq!(
+        state.batch_items[1].download_page.as_deref(),
+        Some("https://example.com/watch")
+    );
+}
+
+#[test]
+fn bulk_folder_and_category_update_only_selected_items() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let prefills = vec![
+        AddDownloadPrefill::from_url("https://example.com/1.dat"),
+        AddDownloadPrefill::from_url("https://example.com/2.dat"),
+    ];
+    let mut state = AddDialogState::from_prefills(prefills, dl_dir, 8, &cats);
+    state.batch_items[1].selected = false;
+
+    state.apply_shared_folder_to_selected(r"D:\Custom");
+    assert_eq!(state.batch_items[0].folder, r"D:\Custom");
+    assert_eq!(state.batch_items[1].folder, dl_dir);
+
+    let first_cat = cats[0].id;
+    state.apply_shared_category_to_selected(Some(first_cat), &cats);
+    assert_eq!(state.batch_items[0].category_id, Some(first_cat));
+    assert_ne!(state.batch_items[1].category_id, Some(first_cat));
+}
+
+#[test]
+fn import_url_list_text_loads_into_review_table_and_reports_skipped() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let s = get(Locale::En);
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url(""),
+        dl_dir,
+        8,
+        &cats,
+    );
+    let loaded = state.import_url_list_text(
+        "https://example.com/a.zip\nnot_a_url\nhttps://example.com/b.zip\n",
+        dl_dir,
+        &cats,
+        s,
+    );
+    assert_eq!(loaded, 2);
+    assert_eq!(state.mode, AddDialogMode::Multi);
+    assert_eq!(state.batch_items.len(), 2);
+    let (is_err, notice) = state.batch_notice.as_ref().unwrap();
+    assert!(!is_err);
+    assert!(notice.contains('2'));
+    assert!(notice.contains('1'));
+}
+
+#[test]
+fn load_wildcard_into_batch_populates_review_table_and_switches_mode() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let s = get(Locale::En);
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url(""),
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.mode = AddDialogMode::Wildcard;
+    state.wildcard = WildcardSpec {
+        pattern: "https://example.com/part_*.zip".into(),
+        kind: WildcardRangeKind::Numeric,
+        start: "01".into(),
+        end: "03".into(),
+        padding: WildcardPadding::Auto,
+    };
+    assert!(state.load_wildcard_into_batch(dl_dir, &cats, s));
+    assert_eq!(state.mode, AddDialogMode::Multi);
+    assert_eq!(state.batch_items.len(), 3);
+    assert_eq!(state.batch_items[0].filename, "part_01.zip");
+    assert_eq!(state.batch_items[2].filename, "part_03.zip");
+    assert!(state.auto_probe_due.is_none());
+}
+
+#[test]
+fn batch_validation_reports_localized_errors_in_en_and_zh_cn() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+
+    for loc in [Locale::En, Locale::ZhCn] {
+        let s = get(loc);
+        let prefills = vec![
+            AddDownloadPrefill::from_url("https://example.com/1.zip"),
+            AddDownloadPrefill::from_url("https://example.com/2.zip"),
+        ];
+        let mut state = AddDialogState::from_prefills(prefills, dl_dir, 8, &cats);
+        assert!(state.validate(s).is_empty());
+
+        state.set_all_batch_selected(false);
+        assert_eq!(state.validate(s), vec![s.add_dialog.err_no_items_selected]);
+
+        state.set_all_batch_selected(true);
+        state.batch_items[0].url = "ftp://bad.example/1.zip".into();
+        state.batch_items[1].folder = "   ".into();
+        let errs = state.validate(s);
+        assert_eq!(
+            errs,
+            vec![
+                s.add_dialog.err_batch_item_url_invalid,
+                s.add_dialog.err_batch_item_folder_empty,
+            ]
+        );
+
+        let limit_msg = WildcardError::LimitExceeded {
+            count: 1001,
+            max: MAX_WILDCARD_BATCH_SIZE,
+        }
+        .message(s);
+        assert!(limit_msg.contains("1001"));
+        assert!(limit_msg.contains("1000"));
+    }
+}
+
+#[test]
+fn validate_reports_missing_or_invalid_fields() {
+    let s = get(Locale::En);
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url(""),
+        dl_dir,
+        8,
+        &cats,
+    );
+
+    assert_eq!(state.validate(s), vec![s.add_dialog.err_url_empty]);
+
+    state.url = "ftp://example.com/file.bin".into();
+    assert_eq!(state.validate(s), vec![s.add_dialog.err_url_invalid]);
+
+    state.url = "https://example.com/file.bin".into();
+    state.folder = "   ".into();
+    assert_eq!(state.validate(s), vec![s.add_dialog.err_folder_empty]);
+
+    state.folder = dl_dir.into();
+    state.headers_text = "Accept: */*\n: missing-key\nnot a header".into();
+    assert_eq!(state.validate(s), vec![s.add_dialog.err_header_invalid]);
+}
+
+#[test]
+fn validate_accepts_valid_url_folder_and_headers() {
+    let s = get(Locale::En);
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url(""),
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.url = "  https://example.com/file.bin  ".into();
+    state.headers_text = "Referer: https://example.com/\n\n  User-Agent: MyUA  \n".into();
+    assert!(state.validate(s).is_empty());
+}
+
+#[test]
+fn parsed_headers_skips_blank_and_invalid_lines() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url(""),
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.headers_text =
+        "Accept: */*\n\n  Referer: https://example.com/  \n: missing-key\nno colon here\n"
+            .into();
+
+    let headers = state.parsed_headers();
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers.get("Accept").map(String::as_str), Some("*/*"));
+    assert_eq!(
+        headers.get("Referer").map(String::as_str),
+        Some("https://example.com/")
+    );
+}

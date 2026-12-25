@@ -476,6 +476,8 @@ async fn collect_snapshot(
 ) -> MonitorSnapshot {
     let now = Instant::now();
     let job_snaps = manager.active_job_snapshots();
+    let waiting_ids: std::collections::HashSet<DownloadId> =
+        manager.waiting_ids().into_iter().collect();
     let mut active_ids = std::collections::HashSet::with_capacity(job_snaps.len());
     let mut active = Vec::with_capacity(job_snaps.len());
     let mut total_speed = 0u64;
@@ -495,7 +497,10 @@ async fn collect_snapshot(
                 active_count += 1;
                 total_speed = total_speed.saturating_add(eta_speed);
             }
-            active.push(build_processing_state(js, inst, avg, eta_speed, false));
+            let is_waiting = !js.status.is_active() && waiting_ids.contains(&id);
+            active.push(build_processing_state(
+                js, inst, avg, eta_speed, is_waiting,
+            ));
         }
         tr.retain_ids(&active_ids);
     }

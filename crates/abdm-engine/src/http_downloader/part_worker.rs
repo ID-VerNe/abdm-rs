@@ -5,7 +5,8 @@ use crate::error::{EngineError, EngineResult};
 use crate::http_client::{HttpDownloaderClient, RequestCredentials};
 use crate::http_downloader::pool::RangedPartState;
 use crate::job_common::{
-    classify_worker_error, compute_retry_backoff, consume_speed_limiters, sleep_with_cancel,
+    compute_retry_backoff, consume_speed_limiters, handle_worker_retry, sleep_with_cancel,
+    WorkerTarget,
 };
 use abdm_core::{DownloadId, PartDownloadStatus, SpeedLimiter};
 use parking_lot::RwLock;
@@ -76,40 +77,32 @@ pub(super) async fn run_single_part_worker(
             Ok(pair) => pair,
             Err(EngineError::Cancelled) => break Err(EngineError::Cancelled),
             Err(e) => {
-                tries += 1;
-                let (retry, out_err) = classify_worker_error(e, tries, PART_MAX_TRIES);
-                tracing::warn!(
-                    download_id = download_id,
-                    part_id = part_id,
-                    attempt = tries,
-                    max_tries = PART_MAX_TRIES,
-                    retry = retry,
-                    error = %out_err,
-                    "HTTP part connection failed"
-                );
-                if retry {
-                    continue;
+                if let Some(out_err) = handle_worker_retry(
+                    download_id,
+                    WorkerTarget::Part(part_id),
+                    e,
+                    &mut tries,
+                    PART_MAX_TRIES,
+                    "HTTP part connection failed",
+                ) {
+                    break Err(out_err);
                 }
-                break Err(out_err);
+                continue;
             }
         };
 
         if let Err(e) = info.expect_success() {
-            tries += 1;
-            let (retry, out_err) = classify_worker_error(e, tries, PART_MAX_TRIES);
-            tracing::warn!(
-                download_id = download_id,
-                part_id = part_id,
-                attempt = tries,
-                max_tries = PART_MAX_TRIES,
-                retry = retry,
-                error = %out_err,
-                "HTTP part response was unsuccessful"
-            );
-            if retry {
-                continue;
+            if let Some(out_err) = handle_worker_retry(
+                download_id,
+                WorkerTarget::Part(part_id),
+                e,
+                &mut tries,
+                PART_MAX_TRIES,
+                "HTTP part response was unsuccessful",
+            ) {
+                break Err(out_err);
             }
-            break Err(out_err);
+            continue;
         }
 
         if supports_concurrent && strict_mode {
@@ -169,21 +162,17 @@ pub(super) async fn run_single_part_worker(
             Ok(()) => break Ok(()),
             Err(EngineError::Cancelled) => break Err(EngineError::Cancelled),
             Err(e) => {
-                tries += 1;
-                let (retry, out_err) = classify_worker_error(e, tries, PART_MAX_TRIES);
-                tracing::warn!(
-                    download_id = download_id,
-                    part_id = part_id,
-                    attempt = tries,
-                    max_tries = PART_MAX_TRIES,
-                    retry = retry,
-                    error = %out_err,
-                    "HTTP part stream failed"
-                );
-                if retry {
-                    continue;
+                if let Some(out_err) = handle_worker_retry(
+                    download_id,
+                    WorkerTarget::Part(part_id),
+                    e,
+                    &mut tries,
+                    PART_MAX_TRIES,
+                    "HTTP part stream failed",
+                ) {
+                    break Err(out_err);
                 }
-                break Err(out_err);
+                continue;
             }
         }
     };

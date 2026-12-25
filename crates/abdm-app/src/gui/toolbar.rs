@@ -43,7 +43,7 @@ impl AbdmApp {
 
                     let resumable: Vec<abdm_core::DownloadId> = selected_rows
                         .iter()
-                        .filter(|r| !r.status.is_finished() && !r.status.is_active())
+                        .filter(|r| r.status.can_be_resumed())
                         .map(|r| r.id)
                         .collect();
                     let can_resume = !resumable.is_empty();
@@ -56,17 +56,17 @@ impl AbdmApp {
                         }
                     }
 
-                    let active: Vec<abdm_core::DownloadId> = selected_rows
+                    let pausable: Vec<abdm_core::DownloadId> = selected_rows
                         .iter()
-                        .filter(|r| r.status.is_active())
+                        .filter(|r| r.status.can_be_paused())
                         .map(|r| r.id)
                         .collect();
-                    let can_pause = !active.is_empty();
+                    let can_pause = !pausable.is_empty();
                     if secondary_button_enabled(ui, s.toolbar.pause, can_pause, p)
                         .on_hover_text(s.fmt_shortcut_hint(s.toolbar.pause, "Space"))
                         .clicked()
                     {
-                        for id in active {
+                        for id in pausable {
                             self.spawn_pause(id);
                         }
                     }

@@ -24,11 +24,11 @@ use abdm_core::{
     QueueStorage, SpeedLimiter, StoragePaths, TransactionalFileSaver,
 };
 use parking_lot::RwLock;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
+use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex, Notify};
 
 /// Registry creating the appropriate [`DownloadJob`] for each [`DownloadItem`] variant.
 #[derive(Clone)]
@@ -111,9 +111,12 @@ pub struct DownloadManager {
     retry_base_delay: Duration,
     jobs: Arc<RwLock<HashMap<DownloadId, Arc<dyn DownloadJob>>>>,
     contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>>,
-    download_index: Arc<RwLock<DownloadIndex>>,
+download_index: Arc<RwLock<DownloadIndex>>,
     index_init_lock: AsyncMutex<()>,
+    waiting_queue: Arc<RwLock<VecDeque<DownloadId>>>,
     add_lock: AsyncMutex<()>,
+    start_lock: Arc<AsyncMutex<()>>,
+    promote_notify: Arc<Notify>,
     event_tx: broadcast::Sender<DownloadManagerEvent>,
     job_event_tx: mpsc::UnboundedSender<JobEvent>,
     event_pump_handle: RwLock<Option<tokio::task::JoinHandle<()>>>,
@@ -193,8 +196,12 @@ impl DownloadManager {
             Arc::new(RwLock::new(HashMap::new()));
         let contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>> =
             Arc::new(RwLock::new(HashMap::new()));
-        let download_index: Arc<RwLock<DownloadIndex>> =
+let download_index: Arc<RwLock<DownloadIndex>> =
             Arc::new(RwLock::new(DownloadIndex::default()));
+        let waiting_queue: Arc<RwLock<VecDeque<DownloadId>>> =
+            Arc::new(RwLock::new(VecDeque::new()));
+        let start_lock = Arc::new(AsyncMutex::new(()));
+        let promote_notify = Arc::new(Notify::new());
 
         let manager = Arc::new(Self {
             download_storage,
@@ -207,9 +214,12 @@ impl DownloadManager {
             retry_base_delay,
             jobs: Arc::clone(&jobs),
             contexts: Arc::clone(&contexts),
-            download_index: Arc::clone(&download_index),
+download_index: Arc::clone(&download_index),
             index_init_lock: AsyncMutex::new(()),
+            waiting_queue,
             add_lock: AsyncMutex::new(()),
+            start_lock,
+            promote_notify: Arc::clone(&promote_notify),
             event_tx: event_tx.clone(),
             job_event_tx,
             event_pump_handle: RwLock::new(None),
@@ -221,77 +231,104 @@ impl DownloadManager {
         let pump_tx = event_tx;
         let pump_jobs = Arc::clone(&jobs);
         let pump_contexts = Arc::clone(&contexts);
+        let pump_manager: Weak<Self> = Arc::downgrade(&manager);
         let pump_index = Arc::clone(&download_index);
+        let pump_promote_notify = Arc::clone(&promote_notify);
         let pump_handle = tokio::spawn(async move {
-            while let Some(ev) = job_event_rx.recv().await {
-                let id = match &ev {
-                    JobEvent::Starting(i)
-                    | JobEvent::Started(i)
-                    | JobEvent::Paused(i)
-                    | JobEvent::Completed(i)
-                    | JobEvent::Changed(i) => i.id(),
-                    JobEvent::Failed { item, .. } => item.id(),
-                };
-                let context = pump_contexts.read().get(&id).cloned().unwrap_or_default();
-                let out = match ev {
-                    JobEvent::Starting(item) => {
-                        tracing::info!(download_id = id, name = %item.name(), "Download starting");
-                        if pump_jobs.read().contains_key(&id) {
-                            upsert_download_index(&pump_index, item.clone());
-                        }
-                        DownloadManagerEvent::JobStarting { item, context }
-                    }
-                    JobEvent::Started(item) => {
-                        tracing::info!(download_id = id, name = %item.name(), "Download started");
-                        if pump_jobs.read().contains_key(&id) {
-                            upsert_download_index(&pump_index, item.clone());
-                        }
-                        DownloadManagerEvent::JobStarted { item, context }
-                    }
-                    JobEvent::Paused(item) => {
-                        tracing::info!(download_id = id, name = %item.name(), "Download paused");
-                        if pump_jobs.read().contains_key(&id) {
-                            upsert_download_index(&pump_index, item.clone());
-                        }
-                        DownloadManagerEvent::JobPaused { item, context }
-                    }
-                    JobEvent::Failed { item, reason } => {
-                        tracing::warn!(
-                            download_id = id,
-                            name = %item.name(),
-                            reason = %reason,
-                            "Download failed"
+            loop {
+                tokio::select! {
+                    ev = job_event_rx.recv() => {
+                        let Some(ev) = ev else {
+                            break;
+                        };
+                        let id = match &ev {
+                            JobEvent::Starting(i)
+                            | JobEvent::Started(i)
+                            | JobEvent::Paused(i)
+                            | JobEvent::Completed(i)
+                            | JobEvent::Changed(i) => i.id(),
+                            JobEvent::Failed { item, .. } => item.id(),
+                        };
+                        let should_promote = matches!(
+                            ev,
+                            JobEvent::Completed(_) | JobEvent::Paused(_) | JobEvent::Failed { .. }
                         );
-                        if pump_jobs.read().contains_key(&id) {
-                            upsert_download_index(&pump_index, item.clone());
-                        }
-                        DownloadManagerEvent::JobError {
-                            item,
-                            context,
-                            reason,
+                        let context = pump_contexts.read().get(&id).cloned().unwrap_or_default();
+                        let out = match ev {
+                            JobEvent::Starting(item) => {
+                                tracing::info!(download_id = id, name = %item.name(), "Download starting");
+                                if pump_jobs.read().contains_key(&id) {
+                                    upsert_download_index(&pump_index, item.clone());
+                                }
+                                DownloadManagerEvent::JobStarting { item, context }
+                            }
+                            JobEvent::Started(item) => {
+                                tracing::info!(download_id = id, name = %item.name(), "Download started");
+                                if pump_jobs.read().contains_key(&id) {
+                                    upsert_download_index(&pump_index, item.clone());
+                                }
+                                DownloadManagerEvent::JobStarted { item, context }
+                            }
+                            JobEvent::Paused(item) => {
+                                tracing::info!(download_id = id, name = %item.name(), "Download paused");
+                                if pump_jobs.read().contains_key(&id) {
+                                    upsert_download_index(&pump_index, item.clone());
+                                }
+                                DownloadManagerEvent::JobPaused { item, context }
+                            }
+                            JobEvent::Failed { item, reason } => {
+                                tracing::warn!(
+                                    download_id = id,
+                                    name = %item.name(),
+                                    reason = %reason,
+                                    "Download failed"
+                                );
+                                if pump_jobs.read().contains_key(&id) {
+                                    upsert_download_index(&pump_index, item.clone());
+                                }
+                                DownloadManagerEvent::JobError {
+                                    item,
+                                    context,
+                                    reason,
+                                }
+                            }
+                            JobEvent::Completed(item) => {
+                                tracing::info!(
+                                    download_id = id,
+                                    name = %item.name(),
+                                    "Download completed"
+                                );
+                                // Drop finished job handle from active map (item remains in storage).
+                                if pump_jobs.write().remove(&id).is_some() {
+                                    upsert_download_index(&pump_index, item.clone());
+                                }
+                                DownloadManagerEvent::JobCompleted { item, context }
+                            }
+                            JobEvent::Changed(item) => {
+                                tracing::debug!(download_id = id, status = ?item.status(), "Download state changed");
+                                if pump_jobs.read().contains_key(&id) {
+                                    upsert_download_index(&pump_index, item.clone());
+                                }
+                                DownloadManagerEvent::JobChanged { item, context }
+                            }
+                        };
+                        let _ = pump_tx.send(out);
+                        if should_promote {
+                            if let Some(mgr) = pump_manager.upgrade() {
+                                mgr.promote_waiting().await;
+                            } else {
+                                break;
+                            }
                         }
                     }
-                    JobEvent::Completed(item) => {
-                        tracing::info!(
-                            download_id = id,
-                            name = %item.name(),
-                            "Download completed"
-                        );
-                        // Drop finished job handle from active map (item remains in storage).
-                        if pump_jobs.write().remove(&id).is_some() {
-                            upsert_download_index(&pump_index, item.clone());
+                    () = pump_promote_notify.notified() => {
+                        if let Some(mgr) = pump_manager.upgrade() {
+                            mgr.promote_waiting().await;
+                        } else {
+                            break;
                         }
-                        DownloadManagerEvent::JobCompleted { item, context }
                     }
-                    JobEvent::Changed(item) => {
-                        tracing::debug!(download_id = id, status = ?item.status(), "Download state changed");
-                        if pump_jobs.read().contains_key(&id) {
-                            upsert_download_index(&pump_index, item.clone());
-                        }
-                        DownloadManagerEvent::JobChanged { item, context }
-                    }
-                };
-                let _ = pump_tx.send(out);
+                }
             }
         });
         *manager.event_pump_handle.write() = Some(pump_handle);
@@ -362,6 +399,7 @@ impl DownloadManager {
             .set_bytes_per_second(new_settings.global_speed_limit);
         *self.settings.write() = new_settings;
         self.reload_settings();
+        self.promote_notify.notify_one();
     }
 
     pub fn limit_global_speed(&self, bytes_per_second: u64) {
@@ -552,12 +590,54 @@ impl DownloadManager {
     }
 
     /// Resume a download by ID (lazily recreating its job if needed).
+    ///
+    /// When `max_concurrent_downloads > 0` and active downloads are already at
+    /// or above the limit, the download is placed in the FIFO waiting queue
+    /// instead of starting immediately.
     pub async fn resume(&self, id: DownloadId) -> EngineResult<()> {
+        let _guard = self.start_lock.lock().await;
         self.queue_scheduler.clear_item_skipped(id);
-        let result = match self.get_or_create_job(id).await {
-            Ok(job) => job.resume().await,
-            Err(e) => Err(e),
+        let job = match self.get_or_create_job(id).await {
+            Ok(job) => job,
+            Err(e) => {
+                tracing::warn!(download_id = id, "Failed to start/resume download: {e}");
+                return Err(e);
+            }
         };
+
+        if job.status().is_active() {
+            self.remove_from_waiting(id);
+            return Ok(());
+        }
+
+        let limit = self.settings.read().max_concurrent_downloads as usize;
+        if limit > 0 && self.get_active_count() >= limit {
+            let newly_enqueued = {
+                let mut waiting = self.waiting_queue.write();
+                if waiting.contains(&id) {
+                    false
+                } else {
+                    waiting.push_back(id);
+                    true
+                }
+            };
+            if newly_enqueued {
+                tracing::info!(
+                    download_id = id,
+                    limit = limit,
+                    "Concurrency limit reached; download queued as waiting"
+                );
+                let context = self.contexts.read().get(&id).cloned().unwrap_or_default();
+                let _ = self.event_tx.send(DownloadManagerEvent::JobChanged {
+                    item: job.download_item(),
+                    context,
+                });
+            }
+            return Ok(());
+        }
+
+        self.remove_from_waiting(id);
+        let result = job.resume().await;
         if let Err(e) = &result {
             tracing::warn!(download_id = id, "Failed to start/resume download: {e}");
         }
@@ -575,7 +655,9 @@ impl DownloadManager {
                 self.queue_scheduler.mark_item_skipped(qid, id);
             }
         }
+        let was_waiting = self.remove_from_waiting(id);
         let job = self.jobs.read().get(&id).cloned();
+        let was_active = job.as_ref().is_some_and(|j| j.status().is_active());
         if let Some(j) = job {
             if let Err(e) = j.pause().await {
                 tracing::warn!(download_id = id, "Failed to pause download: {e}");
@@ -584,12 +666,21 @@ impl DownloadManager {
             if self.jobs.read().contains_key(&id) {
                 upsert_download_index(&self.download_index, j.download_item());
             }
+            if was_waiting && !was_active {
+                let context = self.contexts.read().get(&id).cloned().unwrap_or_default();
+                let _ = self.event_tx.send(DownloadManagerEvent::JobPaused {
+                    item: j.download_item(),
+                    context,
+                });
+            }
         }
+        self.promote_waiting().await;
         Ok(())
     }
 
-    /// Pause all active downloads concurrently.
+    /// Pause all active and waiting downloads concurrently.
     pub async fn pause_all(&self) -> EngineResult<()> {
+        let drained_waiting: Vec<DownloadId> = self.waiting_queue.write().drain(..).collect();
         let active_jobs: Vec<Arc<dyn DownloadJob>> = self
             .jobs
             .read()
@@ -597,6 +688,14 @@ impl DownloadManager {
             .filter(|j| j.status().is_active())
             .cloned()
             .collect();
+        let waiting_jobs: Vec<Arc<dyn DownloadJob>> = {
+            let jobs = self.jobs.read();
+            drained_waiting
+                .iter()
+                .filter_map(|id| jobs.get(id).cloned())
+                .filter(|j| !j.status().is_active())
+                .collect()
+        };
         futures_util::future::join_all(active_jobs.into_iter().map(|job| async move {
             if let Err(e) = job.pause().await {
                 tracing::warn!(download_id = job.id(), "Failed to pause download: {e}");
@@ -605,6 +704,22 @@ impl DownloadManager {
             }
         }))
         .await;
+        for job in waiting_jobs {
+            if let Err(e) = job.pause().await {
+                tracing::warn!(
+                    download_id = job.id(),
+                    "Failed to pause waiting download: {e}"
+                );
+                continue;
+            }
+            let id = job.id();
+            let context = self.contexts.read().get(&id).cloned().unwrap_or_default();
+            let _ = self.event_tx.send(DownloadManagerEvent::JobPaused {
+                item: job.download_item(),
+                context,
+            });
+        }
+        self.promote_waiting().await;
         Ok(())
     }
 
@@ -614,6 +729,7 @@ impl DownloadManager {
     }
 
     async fn remove_inner(&self, id: DownloadId, also_remove_file: bool) -> EngineResult<()> {
+        self.remove_from_waiting(id);
         let item_opt = self.download_storage.get_by_id(id).await?;
         let Some(item) = item_opt else {
             return Ok(());
@@ -668,11 +784,13 @@ impl DownloadManager {
         let _ = self
             .event_tx
             .send(DownloadManagerEvent::JobRemoved { item, context });
+        self.promote_waiting().await;
         Ok(())
     }
 
     /// Reset a download back to `Added` with cleared parts.
     pub async fn reset(&self, id: DownloadId) -> EngineResult<()> {
+        self.remove_from_waiting(id);
         let result = match self.get_or_create_job(id).await {
             Ok(job) => job.reset().await,
             Err(e) => Err(e),
@@ -680,6 +798,7 @@ impl DownloadManager {
         if let Err(e) = &result {
             tracing::warn!(download_id = id, "Failed to reset download: {e}");
         }
+        self.promote_waiting().await;
         result
     }
 
@@ -744,6 +863,56 @@ impl DownloadManager {
             .count()
     }
 
+    /// Returns `true` if download `id` is currently queued in the concurrency waiting queue.
+    pub fn is_waiting(&self, id: DownloadId) -> bool {
+        self.waiting_queue.read().contains(&id)
+    }
+
+    /// Returns a FIFO snapshot of download IDs currently waiting for a concurrency slot.
+    pub fn waiting_ids(&self) -> Vec<DownloadId> {
+        self.waiting_queue.read().iter().copied().collect()
+    }
+
+    fn remove_from_waiting(&self, id: DownloadId) -> bool {
+        let mut waiting = self.waiting_queue.write();
+        let before = waiting.len();
+        waiting.retain(|&wid| wid != id);
+        waiting.len() != before
+    }
+
+    async fn promote_waiting(&self) {
+        let _guard = self.start_lock.lock().await;
+        loop {
+            let limit = self.settings.read().max_concurrent_downloads as usize;
+            if limit > 0 && self.get_active_count() >= limit {
+                break;
+            }
+            let next_id = self.waiting_queue.write().pop_front();
+            let Some(id) = next_id else {
+                break;
+            };
+            let job = match self.get_or_create_job(id).await {
+                Ok(job) => job,
+                Err(e) => {
+                    tracing::warn!(
+                        download_id = id,
+                        "Skipping waiting download during promotion: {e}"
+                    );
+                    continue;
+                }
+            };
+            if job.status().is_active() || job.status() == DownloadJobStatus::Finished {
+                continue;
+            }
+            if let Err(e) = job.resume().await {
+                tracing::warn!(
+                    download_id = id,
+                    "Failed to promote waiting download: {e}"
+                );
+            }
+        }
+    }
+
     pub fn active_job_snapshots(&self) -> Vec<JobProgressSnapshot> {
         self.jobs
             .read()
@@ -774,7 +943,7 @@ impl DownloadManager {
                     reason,
                     is_normal: false,
                 }),
-            ) => {
+            ) if !self.is_waiting(id) => {
                 return Ok(DownloadManagerEvent::JobError {
                     item,
                     context,
@@ -786,7 +955,7 @@ impl DownloadManager {
                 Some(DownloadJobStatus::Canceled {
                     is_normal: true, ..
                 }),
-            ) => {
+            ) if !self.is_waiting(id) => {
                 return Ok(DownloadManagerEvent::JobPaused { item, context });
             }
             _ => {}
@@ -817,6 +986,7 @@ impl DownloadManager {
     /// Gracefully stop scheduler tasks, then pause and persist all active jobs.
     pub async fn shutdown(&self) -> EngineResult<()> {
         self.queue_scheduler.shutdown().await;
+        self.waiting_queue.write().clear();
         let jobs: Vec<Arc<dyn DownloadJob>> = self.jobs.read().values().cloned().collect();
         tracing::info!(jobs = jobs.len(), "Shutting down download manager");
         for job in jobs {
