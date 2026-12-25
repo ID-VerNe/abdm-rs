@@ -1,5 +1,6 @@
 //! Windows system appearance (Light/Dark mode) and user locale detection.
 
+#[cfg(windows)]
 use crate::registry::{self, RegRoot};
 
 /// Standard Windows Personalize registry subkey.
@@ -78,7 +79,6 @@ fn locale_from_env() -> Option<String> {
     None
 }
 
-#[cfg(any(windows, test))]
 fn normalize_locale_tag(raw: &str) -> Option<String> {
     let base = raw
         .trim()

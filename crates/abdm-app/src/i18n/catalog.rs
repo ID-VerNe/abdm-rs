@@ -14,6 +14,7 @@ pub struct Strings {
     pub status_bar: StatusBarStrings,
     pub empty: EmptyStateStrings,
     pub add_dialog: AddDialogStrings,
+    pub edit_dialog: EditDialogStrings,
     pub progress: ProgressStrings,
     pub settings: SettingsStrings,
     pub queue: QueueStrings,
@@ -111,6 +112,7 @@ pub struct TableStrings {
     pub menu_open_file: &'static str,
     pub menu_show_in_folder: &'static str,
     pub menu_copy_link: &'static str,
+    pub menu_edit_link: &'static str,
     pub menu_details: &'static str,
     pub menu_reset: &'static str,
     pub menu_delete: &'static str,
@@ -175,6 +177,43 @@ pub struct AddDialogStrings {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct EditDialogStrings {
+    pub title: &'static str,
+    pub item_label: &'static str,
+    pub protocol_http: &'static str,
+    pub protocol_hls: &'static str,
+    pub url: &'static str,
+    pub url_placeholder: &'static str,
+    pub probe: &'static str,
+    pub probing: &'static str,
+    pub download_page: &'static str,
+    pub download_page_placeholder: &'static str,
+    pub open_download_page: &'static str,
+    pub user_agent: &'static str,
+    pub user_agent_placeholder: &'static str,
+    pub username: &'static str,
+    pub username_placeholder: &'static str,
+    pub password: &'static str,
+    pub password_placeholder: &'static str,
+    pub show_password: &'static str,
+    pub hide_password: &'static str,
+    pub headers: &'static str,
+    pub headers_placeholder: &'static str,
+    pub capture_from_browser: &'static str,
+    pub capture_stop: &'static str,
+    pub capture_waiting_hint: &'static str,
+    pub save: &'static str,
+    pub save_and_resume: &'static str,
+    pub cancel: &'static str,
+    pub err_url_empty: &'static str,
+    pub err_url_invalid: &'static str,
+    pub err_header_invalid: &'static str,
+    pub err_protocol_mismatch_http: &'static str,
+    pub err_protocol_mismatch_hls: &'static str,
+    pub err_completed_not_editable: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct ProgressStrings {
     pub completed_heading: &'static str,
     pub status: &'static str,
@@ -194,6 +233,7 @@ pub struct ProgressStrings {
     pub show_in_folder: &'static str,
     pub pause: &'static str,
     pub resume: &'static str,
+    pub edit_link: &'static str,
     pub reset: &'static str,
     pub close: &'static str,
 }

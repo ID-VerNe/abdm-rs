@@ -6,7 +6,7 @@ use abdm_engine::{CompletedDownloadItemState, ProcessingDownloadItemState};
 use egui::RichText;
 
 use super::widgets::{
-    dialog_footer_divider, dialog_footer_frame, inline_banner, primary_button, progress_bar,
+    dialog_footer_divider, dialog_footer_frame, primary_button, progress_bar,
     render_segmented_part_bar_labeled, secondary_button, RowAction,
 };
 use super::AbdmApp;
@@ -148,6 +148,8 @@ impl AbdmApp {
                     _ => None,
                 };
 
+                let mut body_actions = Vec::new();
+                let mut footer_actions = Vec::new();
                 let (clicked, os_closed) = Self::show_progress_viewport(
                     ctx,
                     &mut self.progress_window_meta,
@@ -158,11 +160,23 @@ impl AbdmApp {
                         size: PROGRESS_DEFAULT_SIZE,
                         min_size: PROGRESS_MIN_SIZE,
                     },
-                    |ui| render_active_progress_body(ui, a, error_reason, elapsed_ms, s, p),
+                    |ui| {
+                        render_active_progress_body(
+                            ui,
+                            a,
+                            error_reason,
+                            elapsed_ms,
+                            s,
+                            p,
+                            &mut body_actions,
+                        )
+                    },
                     Some(Box::new(|ui: &mut egui::Ui| {
-                        render_active_progress_footer(ui, a, s, p, &mut actions)
+                        render_active_progress_footer(ui, a, s, p, &mut footer_actions)
                     })),
                 );
+                actions.extend(body_actions);
+                actions.extend(footer_actions);
                 close_clicked = clicked;
                 closed_by_os = os_closed;
             } else if let Some(c) = completed {
@@ -293,6 +307,7 @@ fn render_active_progress_body(
     elapsed_ms: u64,
     s: &Strings,
     p: ThemePalette,
+    actions: &mut Vec<RowAction>,
 ) {
     ui.add(egui::Label::new(RichText::new(&a.name).strong()).truncate())
         .on_hover_text(&a.name);
@@ -307,13 +322,23 @@ fn render_active_progress_body(
             "{}: {}\n{}",
             s.progress.error_label, err, s.progress.error_fix_hint
         );
-        inline_banner(
-            ui,
-            &banner,
-            p.error,
-            p.error_bg,
-            p.error.linear_multiply(0.45),
-        );
+        egui::Frame::NONE
+            .fill(p.error_bg)
+            .stroke(egui::Stroke::new(1.0_f32, p.error.linear_multiply(0.45)))
+            .corner_radius(egui::CornerRadius::same(
+                crate::theme::CONTROL_CORNER_RADIUS,
+            ))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(&banner).color(p.error)).wrap());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, s.progress.edit_link, p).clicked() {
+                        actions.push(RowAction::EditDownload(a.id));
+                    }
+                });
+            });
         ui.add_space(8.0);
     }
 
@@ -407,6 +432,9 @@ fn render_active_progress_footer(
             }
         } else if a.can_be_resumed() && primary_button(ui, s.progress.resume, true, p).clicked() {
             actions.push(RowAction::Resume(a.id));
+        }
+        if secondary_button(ui, s.progress.edit_link, p).clicked() {
+            actions.push(RowAction::EditDownload(a.id));
         }
         if secondary_button(ui, s.progress.reset, p).clicked() {
             actions.push(RowAction::Reset(a.id));

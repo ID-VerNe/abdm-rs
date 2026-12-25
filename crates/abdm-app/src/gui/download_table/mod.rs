@@ -250,7 +250,8 @@ impl AbdmApp {
                     || self.category_dialog.is_some()
                     || self.queue_dialog.is_some()
                     || self.settings_dialog.is_some()
-                    || self.add_dialog.is_some();
+                    || self.add_dialog.is_some()
+                    || self.edit_dialog.is_some();
                 let marquee_paint = if dialog_open {
                     self.selection.cancel_marquee();
                     None

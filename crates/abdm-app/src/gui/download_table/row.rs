@@ -77,6 +77,14 @@ pub(super) fn render_download_row(
                 actions.push(RowAction::OpenProgress(row.id));
                 ui.close_menu();
             }
+            if !row.status.is_finished()
+                && ui
+                    .button(optical_button_text(ui, s.table.menu_edit_link))
+                    .clicked()
+            {
+                actions.push(RowAction::EditDownload(row.id));
+                ui.close_menu();
+            }
             if row.status.is_finished()
                 && ui
                     .button(optical_button_text(ui, s.table.menu_open_file))

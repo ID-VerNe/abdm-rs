@@ -409,4 +409,68 @@ impl Strings {
             Locale::ZhCn => format!("添加下载失败：{err}。"),
         }
     }
+
+    pub fn fmt_edit_window_title(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("{} - {name}", self.edit_dialog.title),
+            Locale::ZhCn => format!("{} - {name}", self.edit_dialog.title),
+        }
+    }
+
+    pub fn fmt_edit_captured_note(&self, header_count: usize, has_page: bool) -> String {
+        match (self.locale, header_count > 0, has_page) {
+            (Locale::En, true, true) => format!(
+                "Captured fresh link from browser ({header_count} header(s) and referer page). Review and click Save or Save & Resume."
+            ),
+            (Locale::En, true, false) => format!(
+                "Captured fresh link from browser ({header_count} header(s)). Review and click Save or Save & Resume."
+            ),
+            (Locale::En, false, true) => {
+                "Captured fresh link and referer page from browser. Review and click Save or Save & Resume.".to_string()
+            }
+            (Locale::En, false, false) => {
+                "Captured fresh link from browser. Review and click Save or Save & Resume.".to_string()
+            }
+            (Locale::ZhCn, true, true) => format!(
+                "已从浏览器捕获新链接（附带 {header_count} 项请求头与来源页面），请确认后点击“保存”或“保存并继续”。"
+            ),
+            (Locale::ZhCn, true, false) => format!(
+                "已从浏览器捕获新链接（附带 {header_count} 项请求头），请确认后点击“保存”或“保存并继续”。"
+            ),
+            (Locale::ZhCn, false, true) => {
+                "已从浏览器捕获新链接与来源页面，请确认后点击“保存”或“保存并继续”。".to_string()
+            }
+            (Locale::ZhCn, false, false) => {
+                "已从浏览器捕获新链接，请确认后点击“保存”或“保存并继续”。".to_string()
+            }
+        }
+    }
+
+    pub fn fmt_edit_saved(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Updated link for \"{name}\"."),
+            Locale::ZhCn => format!("已更新“{name}”的链接与凭据。"),
+        }
+    }
+
+    pub fn fmt_edit_saved_and_resumed(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Updated link and resumed \"{name}\"."),
+            Locale::ZhCn => format!("已更新“{name}”的链接并继续下载。"),
+        }
+    }
+
+    pub fn fmt_edit_save_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not update download: {err}."),
+            Locale::ZhCn => format!("更新下载凭据失败：{err}。"),
+        }
+    }
+
+    pub fn fmt_edit_load_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not load download details: {err}."),
+            Locale::ZhCn => format!("无法加载下载详情：{err}。"),
+        }
+    }
 }

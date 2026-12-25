@@ -2,6 +2,7 @@ mod add_download_dialog;
 mod category_dialog;
 mod delete_confirm;
 mod download_table;
+mod edit_download_dialog;
 mod progress_dialog;
 mod queue_dialog;
 mod selection;
@@ -48,6 +49,7 @@ use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::{AddDialogState, AddDialogWindowMeta};
 use category_dialog::CategoryDialogState;
 use delete_confirm::DeleteConfirmState;
+use edit_download_dialog::{EditDialogState, EditDialogWindowMeta};
 use progress_dialog::ProgressWindowMeta;
 use queue_dialog::QueueDialogState;
 use selection::SelectionState;
@@ -160,6 +162,9 @@ pub struct AbdmApp {
     add_dialog: Option<AddDialogState>,
     add_dialog_window: AddDialogWindowMeta,
     focus_add_dialog_frames: u8,
+    edit_dialog: Option<EditDialogState>,
+    edit_dialog_window: EditDialogWindowMeta,
+    focus_edit_dialog_frames: u8,
     settings_dialog: Option<SettingsDraft>,
     queue_dialog: Option<QueueDialogState>,
     category_dialog: Option<CategoryDialogState>,
@@ -402,6 +407,9 @@ impl AbdmApp {
             add_dialog: None,
             add_dialog_window: AddDialogWindowMeta::default(),
             focus_add_dialog_frames: 0,
+            edit_dialog: None,
+            edit_dialog_window: EditDialogWindowMeta::default(),
+            focus_edit_dialog_frames: 0,
             settings_dialog: None,
             queue_dialog: None,
             category_dialog: None,
@@ -634,6 +642,7 @@ impl eframe::App for AbdmApp {
         self.render_table(ctx, &rows, &filtered);
 
         self.render_add_download_dialog(ctx);
+        self.render_edit_download_dialog(ctx);
         self.render_progress_windows(ctx);
         self.render_settings_window(ctx);
         self.render_queue_dialog(ctx);
@@ -645,8 +654,13 @@ impl eframe::App for AbdmApp {
             .add_dialog
             .as_ref()
             .is_some_and(|d| d.needs_fast_repaint());
+        let edit_needs_fast_repaint = self
+            .edit_dialog
+            .as_ref()
+            .is_some_and(|d| d.needs_fast_repaint());
         let repaint_interval = if self.snapshot.active_count > 0
             || add_needs_fast_repaint
+            || edit_needs_fast_repaint
             || !self.pending_progress_opens.is_empty()
         {
             Duration::from_millis(120)

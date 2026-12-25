@@ -73,7 +73,7 @@ fn add_dialog_viewport_id() -> egui::ViewportId {
 /// Centers a native dialog over the main window when it sits on a real screen;
 /// otherwise (e.g. the main window is minimized or hidden in the background,
 /// where Windows parks it far off-screen) centers it on the primary monitor.
-fn centered_dialog_position(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
+pub(super) fn centered_dialog_position(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
     let (outer_center, monitor_size) = ctx.input(|i| {
         let vp = i.viewport();
         (vp.outer_rect.map(|r| r.center()), vp.monitor_size)

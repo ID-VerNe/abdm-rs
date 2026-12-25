@@ -106,6 +106,7 @@ mod tests {
         assert_non_empty("table.menu_open_file", s.table.menu_open_file);
         assert_non_empty("table.menu_show_in_folder", s.table.menu_show_in_folder);
         assert_non_empty("table.menu_copy_link", s.table.menu_copy_link);
+        assert_non_empty("table.menu_edit_link", s.table.menu_edit_link);
         assert_non_empty("table.menu_details", s.table.menu_details);
         assert_non_empty("table.menu_reset", s.table.menu_reset);
         assert_non_empty("table.menu_delete", s.table.menu_delete);
@@ -163,6 +164,77 @@ mod tests {
         assert_non_empty("add_dialog.err_header_invalid", s.add_dialog.err_header_invalid);
         assert_non_empty("add_dialog.hint_auto_filename", s.add_dialog.hint_auto_filename);
 
+        // Edit dialog
+        assert_non_empty("edit_dialog.title", s.edit_dialog.title);
+        assert_non_empty("edit_dialog.item_label", s.edit_dialog.item_label);
+        assert_non_empty("edit_dialog.protocol_http", s.edit_dialog.protocol_http);
+        assert_non_empty("edit_dialog.protocol_hls", s.edit_dialog.protocol_hls);
+        assert_non_empty("edit_dialog.url", s.edit_dialog.url);
+        assert_non_empty("edit_dialog.url_placeholder", s.edit_dialog.url_placeholder);
+        assert_non_empty("edit_dialog.probe", s.edit_dialog.probe);
+        assert_non_empty("edit_dialog.probing", s.edit_dialog.probing);
+        assert_non_empty("edit_dialog.download_page", s.edit_dialog.download_page);
+        assert_non_empty(
+            "edit_dialog.download_page_placeholder",
+            s.edit_dialog.download_page_placeholder,
+        );
+        assert_non_empty(
+            "edit_dialog.open_download_page",
+            s.edit_dialog.open_download_page,
+        );
+        assert_non_empty("edit_dialog.user_agent", s.edit_dialog.user_agent);
+        assert_non_empty(
+            "edit_dialog.user_agent_placeholder",
+            s.edit_dialog.user_agent_placeholder,
+        );
+        assert_non_empty("edit_dialog.username", s.edit_dialog.username);
+        assert_non_empty(
+            "edit_dialog.username_placeholder",
+            s.edit_dialog.username_placeholder,
+        );
+        assert_non_empty("edit_dialog.password", s.edit_dialog.password);
+        assert_non_empty(
+            "edit_dialog.password_placeholder",
+            s.edit_dialog.password_placeholder,
+        );
+        assert_non_empty("edit_dialog.show_password", s.edit_dialog.show_password);
+        assert_non_empty("edit_dialog.hide_password", s.edit_dialog.hide_password);
+        assert_non_empty("edit_dialog.headers", s.edit_dialog.headers);
+        assert_non_empty(
+            "edit_dialog.headers_placeholder",
+            s.edit_dialog.headers_placeholder,
+        );
+        assert_non_empty(
+            "edit_dialog.capture_from_browser",
+            s.edit_dialog.capture_from_browser,
+        );
+        assert_non_empty("edit_dialog.capture_stop", s.edit_dialog.capture_stop);
+        assert_non_empty(
+            "edit_dialog.capture_waiting_hint",
+            s.edit_dialog.capture_waiting_hint,
+        );
+        assert_non_empty("edit_dialog.save", s.edit_dialog.save);
+        assert_non_empty("edit_dialog.save_and_resume", s.edit_dialog.save_and_resume);
+        assert_non_empty("edit_dialog.cancel", s.edit_dialog.cancel);
+        assert_non_empty("edit_dialog.err_url_empty", s.edit_dialog.err_url_empty);
+        assert_non_empty("edit_dialog.err_url_invalid", s.edit_dialog.err_url_invalid);
+        assert_non_empty(
+            "edit_dialog.err_header_invalid",
+            s.edit_dialog.err_header_invalid,
+        );
+        assert_non_empty(
+            "edit_dialog.err_protocol_mismatch_http",
+            s.edit_dialog.err_protocol_mismatch_http,
+        );
+        assert_non_empty(
+            "edit_dialog.err_protocol_mismatch_hls",
+            s.edit_dialog.err_protocol_mismatch_hls,
+        );
+        assert_non_empty(
+            "edit_dialog.err_completed_not_editable",
+            s.edit_dialog.err_completed_not_editable,
+        );
+
         // Progress
         assert_non_empty("progress.completed_heading", s.progress.completed_heading);
         assert_non_empty("progress.status", s.progress.status);
@@ -182,6 +254,7 @@ mod tests {
         assert_non_empty("progress.show_in_folder", s.progress.show_in_folder);
         assert_non_empty("progress.pause", s.progress.pause);
         assert_non_empty("progress.resume", s.progress.resume);
+        assert_non_empty("progress.edit_link", s.progress.edit_link);
         assert_non_empty("progress.reset", s.progress.reset);
         assert_non_empty("progress.close", s.progress.close);
 
@@ -499,6 +572,15 @@ mod tests {
             assert!(s.fmt_queued_item("a.zip").contains("a.zip"));
             assert!(s.fmt_added_item("a.zip").contains("a.zip"));
             assert!(s.fmt_add_failed("disk full").contains("disk full"));
+            assert!(s.fmt_edit_window_title("a.zip").contains("a.zip"));
+            assert!(s.fmt_edit_captured_note(3, true).contains('3'));
+            assert!(s.fmt_edit_captured_note(2, false).contains('2'));
+            assert_non_empty("fmt_edit_captured_note(0, true)", &s.fmt_edit_captured_note(0, true));
+            assert_non_empty("fmt_edit_captured_note(0, false)", &s.fmt_edit_captured_note(0, false));
+            assert!(s.fmt_edit_saved("a.zip").contains("a.zip"));
+            assert!(s.fmt_edit_saved_and_resumed("a.zip").contains("a.zip"));
+            assert!(s.fmt_edit_save_failed("io").contains("io"));
+            assert!(s.fmt_edit_load_failed("missing").contains("missing"));
         }
     }
 }

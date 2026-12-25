@@ -1609,3 +1609,90 @@ async fn hls_pause_resume_rename_remove_and_reset_lifecycle() {
 
     mgr.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hls_active_update_credentials_restarts_and_preserves_segments() {
+    let st = default_mock_state();
+    let expected_slow = {
+        let mut buf = Vec::new();
+        for i in 0..HLS_SLOW_SEGMENTS {
+            buf.extend_from_slice(&hls_slow_segment_bytes(i));
+        }
+        buf
+    };
+    let addr = start_mock_server(st).await;
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mgr = make_manager(
+        &tmp,
+        DownloadSettings {
+            default_thread_count: 1,
+            ..Default::default()
+        },
+    );
+    mgr.boot().await.unwrap();
+
+    let hls_id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Hls(
+            HlsDownloadItem::from_credentials(
+                HlsDownloadCredentials::new(format!("http://{addr}/hls/slow.m3u8")),
+                0,
+                out_dir.to_string_lossy().into_owned(),
+                "active-hls-edit.ts",
+            ),
+        )))
+        .await
+        .unwrap();
+
+    mgr.start(hls_id).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if mgr
+            .get_job(hls_id)
+            .is_some_and(|j| j.status().is_active() && j.progress_snapshot().downloaded_bytes > 0)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for active HLS download progress"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let bytes_before = mgr
+        .get_job(hls_id)
+        .unwrap()
+        .progress_snapshot()
+        .downloaded_bytes;
+    assert!(bytes_before > 0);
+
+    // Updating the link on an active HLS download pauses, persists, and resumes without losing segments.
+    let updated_link = format!("http://{addr}/hls/slow.m3u8?refreshed=1");
+    let mut updated_creds = HlsDownloadCredentials::new(updated_link.clone());
+    updated_creds.download_page = Some("https://example.com/watch".into());
+    updated_creds.user_agent = Some("ABDM-Test-UA/1.0".into());
+
+    let updated = mgr
+        .update_credentials(hls_id, DownloadCredentials::Hls(updated_creds))
+        .await
+        .unwrap();
+    assert_eq!(updated.link(), updated_link);
+    assert_eq!(updated.download_page(), Some("https://example.com/watch"));
+    assert_eq!(updated.user_agent(), Some("ABDM-Test-UA/1.0"));
+
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(hls_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+
+    let out_path = out_dir.join("active-hls-edit.ts");
+    assert_eq!(
+        sha256_hex(&std::fs::read(&out_path).unwrap()),
+        sha256_hex(&expected_slow)
+    );
+
+    mgr.shutdown().await.unwrap();
+}
