@@ -1,13 +1,15 @@
 //! Embedded axum mock HTTP server integration tests for `abdm-engine`.
 
 use abdm_core::{
-    DownloadCredentials, DownloadItem, DownloadJobStatus, DownloadSettings, DownloadStatus,
-    HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
-    NewDownloadItemProps, OnDuplicateStrategy, Parts, StoragePaths,
+    DownloadCredentials, DownloadId, DownloadItem, DownloadJobStatus, DownloadListStorage,
+    DownloadSettings, DownloadStatus, FileDownloadListStorage, FilePartListStorage,
+    FileQueueStorage, HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials,
+    HttpDownloadItem, NewDownloadItemProps, OnDuplicateStrategy, Parts, StoragePaths,
+    TransactionalFileSaver,
 };
 use abdm_engine::{
     DownloadManager, DownloadManagerConfig, DownloadManagerEvent, DownloadMonitor, EngineError,
-    HttpClientConfig, RequestCredentials,
+    HttpClientConfig, HttpDownloaderClient, RequestCredentials,
 };
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
@@ -1607,5 +1609,233 @@ async fn hls_pause_resume_rename_remove_and_reset_lifecycle() {
     mgr.remove(quick_hls, true).await.unwrap();
     assert!(!out_dir.join("quick.ts").exists());
 
+    mgr.shutdown().await.unwrap();
+}
+
+struct CountingDownloadListStorage {
+    inner: FileDownloadListStorage,
+    get_all_calls: Arc<AtomicUsize>,
+}
+
+impl CountingDownloadListStorage {
+    fn new(inner: FileDownloadListStorage, get_all_calls: Arc<AtomicUsize>) -> Self {
+        Self {
+            inner,
+            get_all_calls,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl DownloadListStorage for CountingDownloadListStorage {
+    async fn get_all(&self) -> abdm_core::Result<Vec<DownloadItem>> {
+        self.get_all_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.get_all().await
+    }
+
+    async fn get_by_id(&self, id: DownloadId) -> abdm_core::Result<Option<DownloadItem>> {
+        self.inner.get_by_id(id).await
+    }
+
+    async fn add(&self, item: &DownloadItem) -> abdm_core::Result<()> {
+        self.inner.add(item).await
+    }
+
+    async fn update(&self, item: &DownloadItem) -> abdm_core::Result<()> {
+        self.inner.update(item).await
+    }
+
+    async fn remove_by_id(&self, id: DownloadId) -> abdm_core::Result<()> {
+        self.inner.remove_by_id(id).await
+    }
+
+    async fn get_last_id(&self) -> abdm_core::Result<DownloadId> {
+        self.inner.get_last_id().await
+    }
+
+    async fn next_id(&self) -> abdm_core::Result<DownloadId> {
+        self.inner.next_id().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn monitor_idle_pause_cached_index_and_lifecycle_updates() {
+    let st = default_mock_state();
+    let addr = start_mock_server(st).await;
+
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::new(tmp.path().join("store"));
+    paths.ensure_dirs().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let saver = TransactionalFileSaver::new();
+    let file_store = FileDownloadListStorage::new(paths.downloads_dir(), saver.clone());
+    for id in 0..5i64 {
+        let mut item = DownloadItem::Http(HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new(format!("https://example.test/completed_{id}.bin")),
+            1024 + id,
+            out_dir.to_string_lossy().into_owned(),
+            format!("completed_{id}.bin"),
+        ));
+        item.set_id(id);
+        item.set_status(DownloadStatus::Completed);
+        item.set_complete_time(Some(1_700_000_000_000 + id));
+        file_store.add(&item).await.unwrap();
+    }
+
+    let get_all_calls = Arc::new(AtomicUsize::new(0));
+    let counting_store: Arc<dyn DownloadListStorage> = Arc::new(CountingDownloadListStorage::new(
+        file_store,
+        Arc::clone(&get_all_calls),
+    ));
+    let part_store = Arc::new(FilePartListStorage::new(paths.parts_dir(), saver.clone()));
+    let queue_store = Arc::new(FileQueueStorage::new(paths.queues_dir(), saver));
+    let data_dir = paths.base_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let client = HttpDownloaderClient::new(HttpClientConfig::default()).unwrap();
+
+    let mgr = DownloadManager::new(
+        counting_store,
+        part_store,
+        queue_store,
+        DownloadSettings::default(),
+        client,
+        data_dir,
+        Duration::from_millis(50),
+    );
+    mgr.boot().await.unwrap();
+    assert_eq!(
+        get_all_calls.load(Ordering::SeqCst),
+        1,
+        "boot should perform exactly one get_all scan"
+    );
+
+    let monitor = DownloadMonitor::start(Arc::clone(&mgr), Duration::from_millis(40));
+    let initial = monitor.snapshot();
+    assert!(initial.active.is_empty());
+    assert_eq!(initial.completed.len(), 5);
+    assert_eq!(
+        get_all_calls.load(Ordering::SeqCst),
+        1,
+        "DownloadMonitor::start should reuse DownloadManager's cached index without extra get_all"
+    );
+
+    // While idle across multiple poll intervals, monitor must neither scan storage nor wake up.
+    let mut rx = monitor.subscribe();
+    let _ = rx.borrow_and_update();
+    tokio::time::sleep(Duration::from_millis(240)).await;
+    assert_eq!(
+        get_all_calls.load(Ordering::SeqCst),
+        1,
+        "idle monitor must perform zero get_all scans"
+    );
+    assert!(
+        !rx.has_changed().unwrap(),
+        "idle monitor must not publish periodic snapshots while idle"
+    );
+
+    // Starting an active download must automatically resume periodic snapshots without extra get_all.
+    let slow_item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(format!("http://{addr}/slow-stream.bin")),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "slow-mon.bin",
+    );
+    let slow_id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(slow_item)))
+        .await
+        .unwrap();
+    assert_eq!(get_all_calls.load(Ordering::SeqCst), 1);
+
+    mgr.start(slow_id).await.unwrap();
+    let mut active_updates = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while active_updates < 3 && Instant::now() < deadline {
+        if tokio::time::timeout(Duration::from_millis(500), rx.changed())
+            .await
+            .is_ok()
+        {
+            let snap = rx.borrow_and_update().clone();
+            if snap.active_count >= 1 {
+                active_updates += 1;
+            }
+        }
+    }
+    assert!(
+        active_updates >= 3,
+        "expected periodic monitor snapshots to resume during active download; got {active_updates}"
+    );
+    assert_eq!(
+        get_all_calls.load(Ordering::SeqCst),
+        1,
+        "active download polling must reuse cached completed items with zero get_all calls"
+    );
+
+    mgr.remove(slow_id, true).await.unwrap();
+
+    // Completing a new download updates MonitorSnapshot::completed with zero extra get_all calls.
+    let fast_item = HttpDownloadItem::from_credentials(
+        HttpDownloadCredentials::new(format!("http://{addr}/file.bin")),
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "fast-mon.bin",
+    );
+    let fast_id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Http(fast_item)))
+        .await
+        .unwrap();
+    mgr.start(fast_id).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(fast_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap = monitor.snapshot();
+        if snap.completed.len() == 6
+            && snap
+                .completed
+                .iter()
+                .any(|c| c.id == fast_id && c.name == "fast-mon.bin")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "monitor did not reflect completed item {fast_id} automatically"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(get_all_calls.load(Ordering::SeqCst), 1);
+
+    // Removing a completed item updates MonitorSnapshot::completed with zero extra get_all calls.
+    mgr.remove(0, true).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap = monitor.snapshot();
+        if snap.completed.len() == 5 && snap.completed.iter().all(|c| c.id != 0) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "monitor did not drop removed completed item 0 automatically"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(get_all_calls.load(Ordering::SeqCst), 1);
+
+    // Once all downloads are inactive again, periodic polling pauses again.
+    let _ = rx.borrow_and_update();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !rx.has_changed().unwrap(),
+        "monitor should return to idle pause after downloads finish"
+    );
+    assert_eq!(get_all_calls.load(Ordering::SeqCst), 1);
+
+    monitor.stop();
     mgr.shutdown().await.unwrap();
 }
