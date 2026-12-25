@@ -11,7 +11,7 @@ use abdm_core::{
     auto_categorize, expand_path_vars, extract_file_name_from_url, sanitize_windows_filename,
     Category, CategoryStorage, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,
     HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
-    NewDownloadItemProps, OnDuplicateStrategy,
+    NewDownloadItemProps, OnDuplicateStrategy, QueueEvent,
 };
 use abdm_engine::DownloadManager;
 use async_trait::async_trait;
@@ -96,7 +96,7 @@ impl AddDownloadPrefill {
     }
 }
 
-/// Events delivered from the integration HTTP bridge or async UI tasks to the GUI thread.
+/// Events delivered from the integration HTTP bridge, engine scheduler, or async UI tasks to the GUI thread.
 #[derive(Debug, Clone)]
 pub enum UiIncomingEvent {
     OpenAddDialog(Vec<AddDownloadPrefill>),
@@ -117,6 +117,7 @@ pub enum UiIncomingEvent {
     SilentBrowserDownloadAdded {
         id: DownloadId,
     },
+    QueueEvent(QueueEvent),
 }
 
 type RepaintCallback = Box<dyn Fn() + Send + Sync>;
@@ -162,8 +163,6 @@ pub struct AppIntegrationBackend {
     item_categories: Arc<RwLock<HashMap<DownloadId, i64>>>,
     /// Optional persistent category storage for saving `Category::items` updates.
     category_storage: Option<Arc<dyn CategoryStorage>>,
-    /// Queue start callback (so headless `start_queue` works cleanly).
-    queue_start_tx: Option<tokio::sync::mpsc::UnboundedSender<i64>>,
 }
 
 impl AppIntegrationBackend {
@@ -183,7 +182,6 @@ impl AppIntegrationBackend {
             dedup: RequestDeduplicator::default(),
             item_categories: Arc::new(RwLock::new(HashMap::new())),
             category_storage: None,
-            queue_start_tx: None,
         }
     }
 
@@ -194,11 +192,6 @@ impl AppIntegrationBackend {
 
     pub fn with_category_storage(mut self, storage: Arc<dyn CategoryStorage>) -> Self {
         self.category_storage = Some(storage);
-        self
-    }
-
-    pub fn with_queue_start_sender(mut self, tx: tokio::sync::mpsc::UnboundedSender<i64>) -> Self {
-        self.queue_start_tx = Some(tx);
         self
     }
 
@@ -372,15 +365,10 @@ impl AppIntegrationBackend {
 
         if start_queue {
             if let Some(qid) = prefill.queue_id {
-                if let Some(tx) = &self.queue_start_tx {
-                    if tx.send(qid).is_err() {
-                        tracing::warn!(
-                            queue_id = qid,
-                            download_id = id,
-                            "Failed to request queue start: UI queue listener is unavailable"
-                        );
-                    }
-                }
+                self.manager
+                    .start_queue(qid)
+                    .await
+                    .map_err(|e| BridgeError::Backend(e.to_string()))?;
             }
         } else if start_download {
             self.manager
@@ -803,5 +791,33 @@ mod tests {
             fallback_folder,
             downloads_root.to_string_lossy().into_owned()
         );
+    }
+
+    #[tokio::test]
+    async fn backend_headless_start_queue_starts_engine_queue() {
+        let (_tmp, backend, _ui_events) = make_test_backend().await;
+        let main_id = backend.list_queues().await.unwrap()[0].id;
+        assert!(!backend.manager.is_queue_running(main_id));
+
+        let id = backend
+            .add_download_headless(NewDownloadTask {
+                download_source: DownloadCredentialsFromIntegration::http(
+                    "https://example.com/queued.bin",
+                ),
+                folder: None,
+                name: Some("queued.bin".into()),
+                queue_id: Some(main_id),
+                category_id: None,
+                start_download: false,
+                start_queue: true,
+            })
+            .await
+            .unwrap();
+        assert!(id >= 0);
+        assert!(backend.manager.is_queue_running(main_id));
+
+        backend.manager.stop_queue(main_id).await.unwrap();
+        assert!(!backend.manager.is_queue_running(main_id));
+        backend.manager.shutdown().await.unwrap();
     }
 }

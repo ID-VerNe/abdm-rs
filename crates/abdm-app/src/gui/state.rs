@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use abdm_core::{Category, DownloadId, DownloadJobStatus, QueueModel};
+use abdm_core::{Category, DownloadId, DownloadJobStatus, QueueEvent, QueueModel};
 use abdm_engine::MonitorSnapshot;
 use abdm_win::keep_awake::KeepAwakeGuard;
 use parking_lot::RwLock;
@@ -59,7 +59,9 @@ pub(super) fn resolve_incoming_toast(
             message: strings.fmt_added_from_browser(id),
             refresh_snapshot: true,
         }),
-        UiIncomingEvent::OpenAddDialog(_) | UiIncomingEvent::FocusWindow => None,
+        UiIncomingEvent::OpenAddDialog(_)
+        | UiIncomingEvent::FocusWindow
+        | UiIncomingEvent::QueueEvent(_) => None,
     }
 }
 
@@ -403,43 +405,6 @@ pub(super) fn build_rows_from_snapshot(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct QueueTickPlan {
-    pub stop_queue: bool,
-    pub spawn_item: Option<DownloadId>,
-}
-
-/// Decides whether one running queue should start a single item or be removed
-/// from the running set this frame.
-pub(super) fn plan_queue_tick(
-    queue: &QueueModel,
-    active_ids: &HashSet<DownloadId>,
-    unfinished_can_resume: &HashMap<DownloadId, bool>,
-) -> QueueTickPlan {
-    let current_in_q = queue
-        .queue_items
-        .iter()
-        .filter(|id| active_ids.contains(id))
-        .count();
-    let limit = queue.max_concurrent.max(1) as usize;
-    let mut remaining_unfinished = 0usize;
-    let mut spawn_item = None;
-
-    for &item_id in &queue.queue_items {
-        if let Some(&can_resume) = unfinished_can_resume.get(&item_id) {
-            remaining_unfinished += 1;
-            if current_in_q < limit && can_resume {
-                spawn_item = Some(item_id);
-                break;
-            }
-        }
-    }
-    QueueTickPlan {
-        stop_queue: queue.stop_queue_on_empty && remaining_unfinished == 0,
-        spawn_item,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EscapeTarget {
     DeleteConfirm,
     CategoryDialog,
@@ -583,51 +548,6 @@ impl AbdmApp {
         }
     }
 
-    pub(super) fn tick_queues(&mut self) {
-        while let Ok(qid) = self.queue_start_rx.try_recv() {
-            self.running_queues.insert(qid);
-        }
-        if self.running_queues.is_empty() {
-            return;
-        }
-        let qm = self.manager.queue_manager();
-        let active_ids: HashSet<DownloadId> = self
-            .snapshot
-            .active
-            .iter()
-            .filter(|a| a.status.is_active())
-            .map(|a| a.id)
-            .collect();
-        let unfinished_can_resume: HashMap<DownloadId, bool> = self
-            .snapshot
-            .active
-            .iter()
-            .map(|a| (a.id, a.can_be_resumed()))
-            .collect();
-
-        let mut to_stop = Vec::new();
-        let mut to_spawn = Vec::new();
-        for &qid in &self.running_queues.clone() {
-            let Some(q) = qm.get_queue(qid) else {
-                to_stop.push(qid);
-                continue;
-            };
-            let plan = plan_queue_tick(&q, &active_ids, &unfinished_can_resume);
-            if let Some(item_id) = plan.spawn_item {
-                to_spawn.push(item_id);
-            }
-            if plan.stop_queue {
-                to_stop.push(qid);
-            }
-        }
-        for item_id in to_spawn {
-            self.spawn_start(item_id);
-        }
-        for qid in to_stop {
-            self.running_queues.remove(&qid);
-        }
-    }
-
     pub(super) fn update_keep_awake(&mut self) {
         let active = self.snapshot.active_count > 0;
         if active && self.keep_awake.is_none() {
@@ -658,6 +578,7 @@ impl AbdmApp {
                         self.restore_main_window(ctx);
                     }
                 }
+                UiIncomingEvent::QueueEvent(ev) => self.handle_queue_event(ctx, ev),
                 other => {
                     if let Some(action) = resolve_incoming_toast(other, self.strings) {
                         if action.refresh_snapshot {
@@ -674,6 +595,39 @@ impl AbdmApp {
             self.refresh_snapshot_now();
             ctx.request_repaint();
         }
+    }
+
+    fn handle_queue_event(&mut self, ctx: &egui::Context, ev: QueueEvent) {
+        let s = self.strings;
+        let qm = self.manager.queue_manager();
+        let queue_name = |qid: i64| {
+            qm.get_queue(qid)
+                .map(|q| q.name)
+                .unwrap_or_else(|| format!("#{qid}"))
+        };
+        let (kind, msg) = match ev {
+            QueueEvent::OnQueueStartTimeReached { queue_id, .. } => (
+                ToastKind::Success,
+                s.fmt_queue_scheduled_started(&queue_name(queue_id)),
+            ),
+            QueueEvent::QueueEndTimeReached { queue_id, .. } => (
+                ToastKind::Info,
+                s.fmt_queue_scheduled_stopped(&queue_name(queue_id)),
+            ),
+            QueueEvent::OnQueueBecomesEmpty { queue_id } => (
+                ToastKind::Info,
+                s.fmt_queue_completed_empty(&queue_name(queue_id)),
+            ),
+        };
+        if self.tray_hidden {
+            if let Some(tray) = &self.tray_icon {
+                tray.notify(s.tray.tooltip, &msg);
+            }
+        }
+        self.set_toast(kind, msg);
+        self.rows_cache.mark_dirty();
+        self.refresh_snapshot_now();
+        ctx.request_repaint();
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, rows: &[&RowSummary]) {
@@ -940,14 +894,6 @@ mod tests {
         }
     }
 
-    fn queue(id: i64, items: Vec<DownloadId>, max_concurrent: u32) -> QueueModel {
-        let mut q = QueueModel::new(id, "Q");
-        q.queue_items = items;
-        q.max_concurrent = max_concurrent;
-        q.stop_queue_on_empty = true;
-        q
-    }
-
     #[test]
     fn build_rows_maps_active_and_completed_fields() {
         let snapshot = MonitorSnapshot {
@@ -1048,63 +994,6 @@ mod tests {
         );
         assert_eq!(rows[0].speed, 100);
         assert_eq!(rows[0].category_name, "None");
-    }
-
-    #[test]
-    fn queue_tick_spawns_first_resumable_item_within_limit() {
-        let q = queue(1, vec![1, 2, 3], 2);
-        let active_ids = HashSet::from([1]);
-        // 1 active, 2 paused/resumable, 3 error/resumable: 2 should start first.
-        let unfinished = HashMap::from([(2, true), (3, true)]);
-        let plan = plan_queue_tick(&q, &active_ids, &unfinished);
-        assert_eq!(plan.spawn_item, Some(2));
-        assert!(!plan.stop_queue);
-    }
-
-    #[test]
-    fn queue_tick_respects_limit_and_treats_zero_as_one() {
-        let q = queue(1, vec![1, 2, 3], 0);
-        let active_ids = HashSet::from([1]);
-        let unfinished = HashMap::from([(1, false), (2, true)]);
-        let plan = plan_queue_tick(&q, &active_ids, &unfinished);
-        assert_eq!(
-            plan.spawn_item, None,
-            "zero max_concurrent clamps to one active slot"
-        );
-        assert!(!plan.stop_queue);
-
-        // Active item outside this queue does not consume this queue's slot.
-        let other_active = HashSet::from([99]);
-        let plan = plan_queue_tick(&q, &other_active, &unfinished);
-        assert_eq!(plan.spawn_item, Some(2));
-    }
-
-    #[test]
-    fn queue_tick_skips_active_and_non_resumable_items_until_resumable_one() {
-        let q = queue(1, vec![1, 2, 3], 3);
-        let active_ids = HashSet::from([1]);
-        // 1 running (cannot resume), 2 waiting (cannot resume), 3 paused -> start 3.
-        let unfinished = HashMap::from([(1, false), (2, false), (3, true)]);
-        let plan = plan_queue_tick(&q, &active_ids, &unfinished);
-        assert_eq!(plan.spawn_item, Some(3));
-        assert!(!plan.stop_queue);
-    }
-
-    #[test]
-    fn queue_tick_stops_empty_queue_only_when_flag_enabled() {
-        let pending = queue(1, vec![1, 2], 2);
-        let active_ids = HashSet::new();
-        // Items are already completed/removed from the active snapshot.
-        let unresolved = HashMap::new();
-        let plan = plan_queue_tick(&pending, &active_ids, &unresolved);
-        assert!(plan.stop_queue);
-        assert_eq!(plan.spawn_item, None);
-
-        let mut keep = pending.clone();
-        keep.stop_queue_on_empty = false;
-        let plan = plan_queue_tick(&keep, &active_ids, &unresolved);
-        assert!(!plan.stop_queue);
-        assert_eq!(plan.spawn_item, None);
     }
 
     #[test]

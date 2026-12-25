@@ -507,6 +507,9 @@ mod tests {
             assert!(move_err.contains("Main") && move_err.contains("not found"));
             assert!(s.fmt_remove_from_queue_failed("locked").contains("locked"));
             assert!(s.fmt_reset_failed("io error").contains("io error"));
+            assert!(s.fmt_queue_scheduled_started("Night").contains("Night"));
+            assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
+            assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
         }
     }
 
