@@ -153,25 +153,27 @@ impl AbdmApp {
                             }
                         });
 
-                    let is_running = self.running_queues.contains(&state.selected_id);
+                    let is_running = self.manager.is_queue_running(state.selected_id);
                     if is_running {
                         if secondary_button(ui, s.queue.stop, p).clicked() {
-                            self.running_queues.remove(&state.selected_id);
+                            self.spawn_stop_queue(state.selected_id);
+                            ctx.request_repaint();
                         }
                     } else if secondary_button(ui, s.queue.start, p).clicked() {
-                        self.running_queues.insert(state.selected_id);
+                        self.spawn_start_queue(state.selected_id);
+                        ctx.request_repaint();
                     }
 
                     if qm.can_delete(state.selected_id) {
                         if danger_outline_button(ui, s.queue.delete, p).clicked() {
                             match self.rt.block_on(qm.delete_queue(state.selected_id)) {
                                 Ok(_) => {
-                                    self.running_queues.remove(&state.selected_id);
                                     if let Ok(main) = qm.get_main_queue() {
                                         state = QueueDialogState::from_model(&main);
                                         state.feedback =
                                             Some((true, s.queue.deleted.to_string()));
                                     }
+                                    ctx.request_repaint();
                                 }
                                 Err(e) => {
                                     tracing::warn!(
