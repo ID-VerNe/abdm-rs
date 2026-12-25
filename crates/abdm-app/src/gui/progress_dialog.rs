@@ -488,6 +488,9 @@ fn render_completed_progress_footer(
         if secondary_button(ui, s.progress.show_in_folder, p).clicked() {
             actions.push(RowAction::OpenFolder(PathBuf::from(&c.save_location)));
         }
+        if secondary_button(ui, s.progress.verify_checksum, p).clicked() {
+            actions.push(RowAction::VerifyChecksum(vec![c.id]));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if secondary_button(ui, s.progress.close, p).clicked() {
                 close_clicked = true;

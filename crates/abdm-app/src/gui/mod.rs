@@ -1,5 +1,6 @@
 mod add_download_dialog;
 mod category_dialog;
+mod checksum_dialog;
 mod delete_confirm;
 mod download_table;
 mod edit_download_dialog;
@@ -48,6 +49,7 @@ use crate::updater;
 use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::{AddDialogState, AddDialogWindowMeta, BatchAddResult};
 use category_dialog::CategoryDialogState;
+use checksum_dialog::{ChecksumDialogState, ChecksumWindowMeta};
 use delete_confirm::DeleteConfirmState;
 use edit_download_dialog::{EditDialogState, EditDialogWindowMeta};
 use progress_dialog::ProgressWindowMeta;
@@ -166,6 +168,9 @@ pub struct AbdmApp {
     edit_dialog: Option<EditDialogState>,
     edit_dialog_window: EditDialogWindowMeta,
     focus_edit_dialog_frames: u8,
+    checksum_dialog: Option<ChecksumDialogState>,
+    checksum_dialog_window: ChecksumWindowMeta,
+    focus_checksum_dialog_frames: u8,
     settings_dialog: Option<SettingsDraft>,
     queue_dialog: Option<QueueDialogState>,
     category_dialog: Option<CategoryDialogState>,
@@ -421,6 +426,9 @@ impl AbdmApp {
             edit_dialog: None,
             edit_dialog_window: EditDialogWindowMeta::default(),
             focus_edit_dialog_frames: 0,
+            checksum_dialog: None,
+            checksum_dialog_window: ChecksumWindowMeta::default(),
+            focus_checksum_dialog_frames: 0,
             settings_dialog: None,
             queue_dialog: None,
             category_dialog: None,
@@ -631,6 +639,9 @@ impl AbdmApp {
         }
         self.shutdown_done = true;
         tracing::info!("Shutting down abdm-rs");
+        if let Some(dialog) = self.checksum_dialog.as_mut() {
+            dialog.cancel_running();
+        }
         if let Some(task) = self.queue_event_task.take() {
             task.abort();
         }
@@ -695,6 +706,7 @@ impl eframe::App for AbdmApp {
 
         self.render_add_download_dialog(ctx);
         self.render_edit_download_dialog(ctx);
+        self.render_checksum_dialog(ctx);
         self.render_progress_windows(ctx);
         self.render_settings_window(ctx);
         self.render_queue_dialog(ctx);
@@ -710,9 +722,14 @@ impl eframe::App for AbdmApp {
             .edit_dialog
             .as_ref()
             .is_some_and(|d| d.needs_fast_repaint());
+        let checksum_needs_fast_repaint = self
+            .checksum_dialog
+            .as_ref()
+            .is_some_and(|d| d.needs_fast_repaint());
         let repaint_interval = if self.snapshot.active_count > 0
             || add_needs_fast_repaint
             || edit_needs_fast_repaint
+            || checksum_needs_fast_repaint
             || !self.pending_progress_opens.is_empty()
         {
             Duration::from_millis(120)

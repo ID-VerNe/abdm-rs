@@ -119,6 +119,7 @@ mod tests {
         assert_non_empty("table.menu_pause", s.table.menu_pause);
         assert_non_empty("table.menu_open_file", s.table.menu_open_file);
         assert_non_empty("table.menu_show_in_folder", s.table.menu_show_in_folder);
+        assert_non_empty("table.menu_verify_checksum", s.table.menu_verify_checksum);
         assert_non_empty("table.menu_copy_link", s.table.menu_copy_link);
         assert_non_empty("table.menu_edit_link", s.table.menu_edit_link);
         assert_non_empty("table.menu_details", s.table.menu_details);
@@ -168,6 +169,11 @@ mod tests {
             "add_dialog.download_page_placeholder",
             s.add_dialog.download_page_placeholder,
         );
+        assert_non_empty("add_dialog.checksum", s.add_dialog.checksum);
+        assert_non_empty(
+            "add_dialog.checksum_placeholder",
+            s.add_dialog.checksum_placeholder,
+        );
         assert_non_empty("add_dialog.speed_limit_kbps", s.add_dialog.speed_limit_kbps);
         assert_non_empty("add_dialog.speed_limit_hint", s.add_dialog.speed_limit_hint);
         assert_non_empty(
@@ -188,6 +194,10 @@ mod tests {
         assert_non_empty(
             "add_dialog.err_header_invalid",
             s.add_dialog.err_header_invalid,
+        );
+        assert_non_empty(
+            "add_dialog.err_checksum_invalid",
+            s.add_dialog.err_checksum_invalid,
         );
         assert_non_empty(
             "add_dialog.hint_auto_filename",
@@ -696,6 +706,9 @@ mod tests {
         assert_non_empty("toast.settings_saved", s.toast.settings_saved);
         assert_non_empty("toast.settings_applied", s.toast.settings_applied);
         assert_non_empty("toast.link_copied", s.toast.link_copied);
+        assert_non_empty("toast.checksum_copied", s.toast.checksum_copied);
+        assert_non_empty("toast.checksum_saved", s.toast.checksum_saved);
+        assert_non_empty("toast.checksum_cleared", s.toast.checksum_cleared);
         assert_non_empty("toast.queue_started", s.toast.queue_started);
         assert_non_empty("toast.queue_stopped", s.toast.queue_stopped);
         assert_non_empty("toast.download_reset", s.toast.download_reset);
@@ -706,6 +719,60 @@ mod tests {
         assert_non_empty("tray.exit", s.tray.exit);
         assert_non_empty("tray.balloon_title", s.tray.balloon_title);
         assert_non_empty("tray.balloon_body", s.tray.balloon_body);
+
+        // Checksum dialog & related strings
+        assert_non_empty("edit_dialog.checksum", s.edit_dialog.checksum);
+        assert_non_empty(
+            "edit_dialog.checksum_placeholder",
+            s.edit_dialog.checksum_placeholder,
+        );
+        assert_non_empty(
+            "edit_dialog.err_checksum_invalid",
+            s.edit_dialog.err_checksum_invalid,
+        );
+        assert_non_empty("progress.verify_checksum", s.progress.verify_checksum);
+        assert_non_empty("checksum.title", s.checksum.title);
+        assert_non_empty("checksum.algorithm", s.checksum.algorithm);
+        assert_non_empty("checksum.check_all", s.checksum.check_all);
+        assert_non_empty("checksum.recheck", s.checksum.recheck);
+        assert_non_empty("checksum.cancel_check", s.checksum.cancel_check);
+        assert_non_empty("checksum.close", s.checksum.close);
+        assert_non_empty("checksum.expected_label", s.checksum.expected_label);
+        assert_non_empty(
+            "checksum.expected_placeholder",
+            s.checksum.expected_placeholder,
+        );
+        assert_non_empty("checksum.computed_label", s.checksum.computed_label);
+        assert_non_empty("checksum.save", s.checksum.save);
+        assert_non_empty("checksum.save_tooltip", s.checksum.save_tooltip);
+        assert_non_empty("checksum.copy", s.checksum.copy);
+        assert_non_empty("checksum.copy_tooltip", s.checksum.copy_tooltip);
+        assert_non_empty("checksum.status_idle", s.checksum.status_idle);
+        assert_non_empty("checksum.status_checking", s.checksum.status_checking);
+        assert_non_empty("checksum.status_matches", s.checksum.status_matches);
+        assert_non_empty(
+            "checksum.status_does_not_match",
+            s.checksum.status_does_not_match,
+        );
+        assert_non_empty("checksum.status_computed", s.checksum.status_computed);
+        assert_non_empty(
+            "checksum.status_missing_file",
+            s.checksum.status_missing_file,
+        );
+        assert_non_empty("checksum.status_error", s.checksum.status_error);
+        assert_non_empty(
+            "checksum.err_invalid_expected",
+            s.checksum.err_invalid_expected,
+        );
+        assert_non_empty(
+            "checksum.missing_file_detail",
+            s.checksum.missing_file_detail,
+        );
+        assert_non_empty(
+            "checksum.no_completed_selected",
+            s.checksum.no_completed_selected,
+        );
+        assert_non_empty("checksum.no_expected_hint", s.checksum.no_expected_hint);
     }
 
     #[test]

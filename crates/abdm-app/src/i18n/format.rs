@@ -634,4 +634,38 @@ impl Strings {
             Locale::ZhCn => format!("队列“{queue_name}”已完成并停止。"),
         }
     }
+
+    pub fn fmt_menu_verify_checksum_count(&self, count: usize) -> String {
+        if count <= 1 {
+            return self.table.menu_verify_checksum.to_string();
+        }
+        match self.locale {
+            Locale::En => format!("{} ({count})", self.table.menu_verify_checksum),
+            Locale::ZhCn => format!("{}（{count}）", self.table.menu_verify_checksum),
+        }
+    }
+
+    pub fn fmt_checksum_window_title(&self, count: usize) -> String {
+        if count <= 1 {
+            return self.checksum.title.to_string();
+        }
+        match self.locale {
+            Locale::En => format!("{} ({count} files)", self.checksum.title),
+            Locale::ZhCn => format!("{}（{count} 个文件）", self.checksum.title),
+        }
+    }
+
+    pub fn fmt_checksum_checking_pct(&self, percent: u8) -> String {
+        match self.locale {
+            Locale::En => format!("{} ({percent}%)", self.checksum.status_checking),
+            Locale::ZhCn => format!("{}（{percent}%）", self.checksum.status_checking),
+        }
+    }
+
+    pub fn fmt_checksum_save_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not save checksum: {err}"),
+            Locale::ZhCn => format!("无法保存校验和：{err}"),
+        }
+    }
 }

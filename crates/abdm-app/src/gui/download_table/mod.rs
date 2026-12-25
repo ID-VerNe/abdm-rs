@@ -129,6 +129,11 @@ impl AbdmApp {
                 }
 
                 let visible_ids: Vec<DownloadId> = filtered.iter().map(|row| row.id).collect();
+                let selected_completed_ids: Vec<DownloadId> = filtered
+                    .iter()
+                    .filter(|row| row.status.is_finished() && self.selection.contains(row.id))
+                    .map(|row| row.id)
+                    .collect();
                 let mut pending_actions: Vec<RowAction> = Vec::new();
                 let suppress_click = self.selection.is_marquee_dragging();
                 let click_gesture = if suppress_click {
@@ -232,6 +237,7 @@ impl AbdmApp {
                                                 palette: p,
                                                 click_gesture,
                                                 is_selected: is_sel,
+                                                selected_completed_ids: &selected_completed_ids,
                                             },
                                             &mut pending_actions,
                                             &mut row_rect,

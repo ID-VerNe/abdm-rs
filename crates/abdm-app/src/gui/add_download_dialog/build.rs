@@ -11,6 +11,7 @@ pub(super) struct DownloadBuildSpec<'a> {
     pub(super) file_name: &'a str,
     pub(super) headers: HashMap<String, String>,
     pub(super) download_page: Option<String>,
+    pub(super) file_checksum: Option<String>,
     pub(super) is_hls: bool,
     pub(super) threads: u32,
     pub(super) speed_limit_kbps: u64,
@@ -23,6 +24,7 @@ pub(super) fn build_download_item(spec: DownloadBuildSpec<'_>) -> DownloadItem {
         file_name,
         headers,
         download_page,
+        file_checksum,
         is_hls,
         threads,
         speed_limit_kbps,
@@ -62,5 +64,6 @@ pub(super) fn build_download_item(spec: DownloadBuildSpec<'_>) -> DownloadItem {
     };
     item.set_preferred_connection_count(Some(threads.max(1)));
     item.set_speed_limit(speed_limit_kbps.saturating_mul(1024));
+    item.set_file_checksum(file_checksum);
     item
 }
