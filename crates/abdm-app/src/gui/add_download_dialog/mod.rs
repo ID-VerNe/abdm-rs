@@ -14,6 +14,7 @@ mod wildcard_view;
 use self::batch::extract_urls_from_text;
 use super::{AbdmApp, ToastKind};
 use crate::backend::AddDownloadPrefill;
+use crate::i18n::{BatchAddKind, Strings};
 
 pub(super) use model::{AddAction, AddDialogMode, AddDialogState, BatchAddResult, ProbeResult};
 
@@ -80,6 +81,67 @@ pub(super) fn centered_dialog_position(ctx: &egui::Context, size: egui::Vec2) ->
     }
 }
 
+pub(super) fn should_open_single_batch_progress(
+    res: &BatchAddResult,
+    show_download_progress_dialog: bool,
+) -> bool {
+    matches!(res.action, AddAction::StartNow)
+        && res.added_items.len() == 1
+        && res.start_failed == 0
+        && show_download_progress_dialog
+}
+
+pub(super) fn resolve_batch_add_toast(res: &BatchAddResult, s: &Strings) -> (ToastKind, String) {
+    let added = res.added_items.len();
+    if added == 0 && res.failed > 0 {
+        let err = res.first_error.as_deref().unwrap_or(s.common.unknown);
+        return (ToastKind::Error, s.fmt_add_failed(err));
+    }
+
+    if matches!(res.action, AddAction::StartNow) {
+        let started = added
+            .saturating_sub(res.start_failed)
+            .saturating_sub(res.waiting);
+        if started == 0 && res.waiting == 0 && res.start_failed > 0 {
+            let err = res.first_error.as_deref().unwrap_or(s.common.unknown);
+            return (
+                ToastKind::Error,
+                s.fmt_batch_start_all_failed(added, res.failed, err),
+            );
+        }
+        let kind = if res.failed > 0 || res.start_failed > 0 || res.waiting > 0 {
+            ToastKind::Info
+        } else {
+            ToastKind::Success
+        };
+        return (
+            kind,
+            s.fmt_batch_add_summary(
+                BatchAddKind::StartNow,
+                added,
+                res.waiting,
+                res.start_failed,
+                res.failed,
+            ),
+        );
+    }
+
+    let action_kind = match res.action {
+        AddAction::StartNow => BatchAddKind::StartNow,
+        AddAction::AddToQueue => BatchAddKind::AddToQueue,
+        AddAction::DownloadLater => BatchAddKind::DownloadLater,
+    };
+    let kind = if res.failed > 0 {
+        ToastKind::Info
+    } else {
+        ToastKind::Success
+    };
+    (
+        kind,
+        s.fmt_batch_add_summary(action_kind, added, 0, 0, res.failed),
+    )
+}
+
 impl AbdmApp {
     pub(super) fn open_add_dialog_with_prefills(&mut self, mut prefills: Vec<AddDownloadPrefill>) {
         if prefills.is_empty() {
@@ -126,10 +188,10 @@ impl AbdmApp {
                 if let Some(&(first_id, _)) = res.added_items.first() {
                     self.selection.select_single(first_id);
                 }
-                if matches!(res.action, AddAction::StartNow)
-                    && res.added_items.len() == 1
-                    && self.settings.show_download_progress_dialog
-                {
+                if should_open_single_batch_progress(
+                    &res,
+                    self.settings.show_download_progress_dialog,
+                ) {
                     let id = res.added_items[0].0;
                     self.open_progress_windows.insert(id);
                     self.pending_progress_opens
@@ -151,27 +213,7 @@ impl AbdmApp {
         }
         ctx.request_repaint();
 
-        let succeeded = res.added_items.len();
-        if succeeded == 0 && res.failed > 0 {
-            let err = res
-                .first_error
-                .unwrap_or_else(|| s.common.unknown.to_string());
-            self.set_toast(ToastKind::Error, s.fmt_add_failed(&err));
-        } else {
-            let (verb_en, verb_zh) = match res.action {
-                AddAction::StartNow => ("Started", "已开始"),
-                AddAction::AddToQueue => ("Queued", "已加入队列"),
-                AddAction::DownloadLater => ("Added", "已添加"),
-            };
-            let kind = if res.failed > 0 {
-                ToastKind::Info
-            } else {
-                ToastKind::Success
-            };
-            self.set_toast(
-                kind,
-                s.fmt_batch_add_summary(verb_en, verb_zh, succeeded, res.failed),
-            );
-        }
+        let (kind, msg) = resolve_batch_add_toast(&res, s);
+        self.set_toast(kind, msg);
     }
 }

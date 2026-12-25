@@ -1,5 +1,12 @@
 use super::{Locale, Strings};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchAddKind {
+    StartNow,
+    AddToQueue,
+    DownloadLater,
+}
+
 /// Dynamic message formatters so callers avoid manual string concatenation.
 impl Strings {
     pub fn fmt_bridge_pill_online(&self, port: u16) -> String {
@@ -387,6 +394,13 @@ impl Strings {
         }
     }
 
+    pub fn fmt_waiting_item(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Added \"{name}\" (waiting for an available slot)."),
+            Locale::ZhCn => format!("已添加“{name}”（等待空闲下载槽位）。"),
+        }
+    }
+
     pub fn fmt_queued_item(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("Queued \"{name}\"."),
@@ -511,6 +525,13 @@ impl Strings {
         }
     }
 
+    pub fn fmt_edit_saved_and_waiting(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Updated link for \"{name}\" (waiting for an available slot)."),
+            Locale::ZhCn => format!("已更新“{name}”的链接（等待空闲下载槽位）。"),
+        }
+    }
+
     pub fn fmt_edit_save_failed(&self, err: &str) -> String {
         match self.locale {
             Locale::En => format!("Could not update download: {err}."),
@@ -597,19 +618,98 @@ impl Strings {
 
     pub fn fmt_batch_add_summary(
         &self,
-        action_verb_en: &str,
-        action_verb_zh: &str,
-        succeeded: usize,
-        failed: usize,
+        kind: BatchAddKind,
+        added: usize,
+        waiting: usize,
+        start_failed: usize,
+        add_failed: usize,
     ) -> String {
-        match (self.locale, failed > 0) {
-            (Locale::En, false) => format!("{action_verb_en} {succeeded} download(s)."),
-            (Locale::En, true) => {
-                format!("{action_verb_en} {succeeded} download(s); {failed} failed.")
+        match kind {
+            BatchAddKind::StartNow => {
+                let started = added.saturating_sub(start_failed).saturating_sub(waiting);
+                match self.locale {
+                    Locale::En => {
+                        let mut parts = Vec::new();
+                        if started > 0 {
+                            parts.push(format!("Started {started} download(s)"));
+                            if waiting > 0 {
+                                parts.push(format!("{waiting} waiting"));
+                            }
+                        } else if waiting > 0 {
+                            parts.push(format!("{waiting} download(s) waiting"));
+                        } else {
+                            parts.push(format!("Added {added} download(s)"));
+                        }
+                        if start_failed > 0 {
+                            parts.push(format!("{start_failed} failed to start"));
+                        }
+                        if add_failed > 0 {
+                            parts.push(format!("{add_failed} failed to add"));
+                        }
+                        format!("{}.", parts.join("; "))
+                    }
+                    Locale::ZhCn => {
+                        let mut parts = Vec::new();
+                        if started > 0 {
+                            parts.push(format!("已开始 {started} 个下载任务"));
+                            if waiting > 0 {
+                                parts.push(format!("{waiting} 个等待中"));
+                            }
+                        } else if waiting > 0 {
+                            parts.push(format!("{waiting} 个下载任务等待中"));
+                        } else {
+                            parts.push(format!("已添加 {added} 个下载任务"));
+                        }
+                        if start_failed > 0 {
+                            parts.push(format!("{start_failed} 个启动失败"));
+                        }
+                        if add_failed > 0 {
+                            parts.push(format!("{add_failed} 个添加失败"));
+                        }
+                        format!("{}。", parts.join("，"))
+                    }
+                }
             }
-            (Locale::ZhCn, false) => format!("{action_verb_zh} {succeeded} 个下载任务。"),
+            BatchAddKind::AddToQueue => match (self.locale, add_failed > 0) {
+                (Locale::En, false) => format!("Queued {added} download(s)."),
+                (Locale::En, true) => {
+                    format!("Queued {added} download(s); {add_failed} failed.")
+                }
+                (Locale::ZhCn, false) => format!("已加入队列 {added} 个下载任务。"),
+                (Locale::ZhCn, true) => {
+                    format!("已加入队列 {added} 个下载任务，{add_failed} 个失败。")
+                }
+            },
+            BatchAddKind::DownloadLater => match (self.locale, add_failed > 0) {
+                (Locale::En, false) => format!("Added {added} download(s)."),
+                (Locale::En, true) => {
+                    format!("Added {added} download(s); {add_failed} failed.")
+                }
+                (Locale::ZhCn, false) => format!("已添加 {added} 个下载任务。"),
+                (Locale::ZhCn, true) => {
+                    format!("已添加 {added} 个下载任务，{add_failed} 个失败。")
+                }
+            },
+        }
+    }
+
+    pub fn fmt_batch_start_all_failed(&self, added: usize, add_failed: usize, err: &str) -> String {
+        match (self.locale, add_failed > 0) {
+            (Locale::En, false) => {
+                format!("Added {added} download(s), but none could start: {err}.")
+            }
+            (Locale::En, true) => {
+                format!(
+                    "Added {added} download(s), but none could start ({add_failed} failed to add): {err}."
+                )
+            }
+            (Locale::ZhCn, false) => {
+                format!("已添加 {added} 个下载任务，但均未能启动：{err}。")
+            }
             (Locale::ZhCn, true) => {
-                format!("{action_verb_zh} {succeeded} 个下载任务，{failed} 个失败。")
+                format!(
+                    "已添加 {added} 个下载任务，但均未能启动（{add_failed} 个添加失败）：{err}。"
+                )
             }
         }
     }

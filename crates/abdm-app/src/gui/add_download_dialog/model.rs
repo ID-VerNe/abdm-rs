@@ -28,6 +28,8 @@ pub(in crate::gui) struct BatchAddResult {
     pub action: AddAction,
     pub added_items: Vec<(DownloadId, Option<i64>)>,
     pub failed: usize,
+    pub start_failed: usize,
+    pub waiting: usize,
     pub first_error: Option<String>,
 }
 

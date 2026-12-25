@@ -10,7 +10,7 @@ use abdm_engine::RequestCredentials;
 use tokio::sync::mpsc;
 
 use super::add_download_dialog::{centered_dialog_position, ProbeResult};
-use super::{AbdmApp, ToastKind};
+use super::{AbdmApp, StartToastMessages, ToastKind};
 pub(super) use state::EditDialogState;
 
 const EDIT_DIALOG_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(620.0, 500.0);
@@ -135,19 +135,19 @@ impl AbdmApp {
                     .get_job_status(id)
                     .is_some_and(|st| st.is_active());
                 if resume_after && !already_active {
-                    self.spawn_resume(id);
-                }
-                self.rows_cache.mark_dirty();
-                self.refresh_snapshot_now();
-                ctx.request_repaint();
-                if resume_after {
-                    self.set_toast(
-                        ToastKind::Success,
-                        s.fmt_edit_saved_and_resumed(updated.name()),
+                    self.spawn_resume(
+                        id,
+                        Some(StartToastMessages {
+                            started: s.fmt_edit_saved_and_resumed(updated.name()),
+                            waiting: s.fmt_edit_saved_and_waiting(updated.name()),
+                        }),
                     );
                 } else {
                     self.set_toast(ToastKind::Success, s.fmt_edit_saved(updated.name()));
                 }
+                self.rows_cache.mark_dirty();
+                self.refresh_snapshot_now();
+                ctx.request_repaint();
             }
             Err(e) => {
                 tracing::warn!(

@@ -111,7 +111,6 @@ impl AbdmApp {
                                     .clicked()
                                 {
                                     self.spawn_stop_queue(q.id);
-                                    self.set_toast(super::ToastKind::Info, s.toast.queue_stopped);
                                     ctx.request_repaint();
                                     ui.close_menu();
                                 }
@@ -120,7 +119,6 @@ impl AbdmApp {
                                 .clicked()
                             {
                                 self.spawn_start_queue(q.id);
-                                self.set_toast(super::ToastKind::Success, s.toast.queue_started);
                                 ctx.request_repaint();
                                 ui.close_menu();
                             }

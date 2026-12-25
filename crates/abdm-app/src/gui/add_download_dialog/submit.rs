@@ -7,7 +7,7 @@ use abdm_core::{
 use abdm_engine::RequestCredentials;
 use tokio::sync::mpsc;
 
-use super::super::{AbdmApp, ToastKind};
+use super::super::{AbdmApp, StartToastMessages, ToastKind};
 use super::build::{build_download_item, DownloadBuildSpec};
 use super::model::{AddAction, AddDialogState, BatchAddResult, ProbeResult};
 
@@ -103,13 +103,18 @@ impl AbdmApp {
                 }
                 self.selection.select_single(id);
                 if matches!(action, AddAction::StartNow) {
-                    self.spawn_start(id);
+                    self.spawn_start(
+                        id,
+                        Some(StartToastMessages {
+                            started: s.fmt_started_item(&file_name),
+                            waiting: s.fmt_waiting_item(&file_name),
+                        }),
+                    );
                     if self.settings.show_download_progress_dialog {
                         self.open_progress_windows.insert(id);
                         self.pending_progress_opens
                             .insert(id, std::time::Instant::now());
                     }
-                    self.set_toast(ToastKind::Success, s.fmt_started_item(&file_name));
                 } else if matches!(action, AddAction::AddToQueue) {
                     self.set_toast(ToastKind::Success, s.fmt_queued_item(&file_name));
                 } else {
@@ -176,6 +181,8 @@ impl AbdmApp {
         self.rt.spawn(async move {
             let mut added_items = Vec::with_capacity(entries.len());
             let mut failed = 0usize;
+            let mut start_failed = 0usize;
+            let mut waiting = 0usize;
             let mut first_error: Option<String> = None;
 
             for (folder, props, cat_id) in entries {
@@ -188,11 +195,22 @@ impl AbdmApp {
                 match mgr.add_download(props).await {
                     Ok(id) => {
                         if matches!(action, AddAction::StartNow) {
-                            if let Err(e) = mgr.start(id).await {
-                                tracing::warn!(
-                                    download_id = id,
-                                    "Failed to start batch download: {e}"
-                                );
+                            match mgr.start(id).await {
+                                Ok(()) => {
+                                    if mgr.is_waiting(id) {
+                                        waiting += 1;
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        download_id = id,
+                                        "Failed to start batch download: {e}"
+                                    );
+                                    start_failed += 1;
+                                    if first_error.is_none() {
+                                        first_error = Some(e.to_string());
+                                    }
+                                }
                             }
                         }
                         added_items.push((id, cat_id));
@@ -211,6 +229,8 @@ impl AbdmApp {
                 action,
                 added_items,
                 failed,
+                start_failed,
+                waiting,
                 first_error,
             });
             repaint_ctx.request_repaint();
