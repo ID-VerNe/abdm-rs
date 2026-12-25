@@ -1,0 +1,393 @@
+use std::collections::{HashMap, HashSet};
+
+use abdm_core::{
+    auto_categorize, extract_file_name_from_url, sanitize_windows_filename, validate_http_url,
+    Category, OnDuplicateStrategy,
+};
+use abdm_engine::is_hls_content_type;
+
+use super::batch::{expand_wildcard, parse_url_list_text, WildcardSpec};
+use super::batch_row::BatchDownloadRow;
+use super::model::{AddDialogMode, AddDialogState, ProbeResult};
+use crate::backend::AddDownloadPrefill;
+use crate::cli::parse_header_arg;
+use crate::i18n::Strings;
+use crate::view_model::format_bytes;
+
+impl AddDialogState {
+    pub fn from_prefill(
+        prefill: AddDownloadPrefill,
+        default_folder: &str,
+        default_threads: u32,
+        categories: &[Category],
+    ) -> Self {
+        let filename = prefill
+            .suggested_name
+            .clone()
+            .or_else(|| extract_file_name_from_url(&prefill.url))
+            .unwrap_or_default();
+        let matched_cat = prefill
+            .category_id
+            .and_then(|cid| categories.iter().find(|c| c.id == cid))
+            .or_else(|| {
+                if filename.is_empty() {
+                    None
+                } else {
+                    auto_categorize(categories, &filename, Some(&prefill.url))
+                }
+            });
+        let folder = prefill
+            .folder
+            .clone()
+            .or_else(|| {
+                matched_cat
+                    .and_then(|c| c.get_download_path())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| default_folder.to_string());
+        let browser_header_count = prefill.headers.len();
+        let browser_has_page = prefill.download_page.is_some();
+        let headers_text = prefill
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let has_initial_url = validate_http_url(prefill.url.trim()).is_ok();
+        let auto_probe_due = has_initial_url.then(std::time::Instant::now);
+        let filename_manual = prefill.suggested_name.is_some();
+        let folder_manual = prefill.folder.is_some();
+        let category_manual = prefill.category_id.is_some();
+
+        Self {
+            mode: AddDialogMode::Single,
+            last_url: prefill.url.clone(),
+            last_probed_url: String::new(),
+            auto_probe_due,
+            filename_manual,
+            category_manual,
+            folder_manual,
+            url: prefill.url,
+            filename,
+            folder,
+            category_id: matched_cat.map(|c| c.id),
+            queue_id: prefill.queue_id,
+            threads: default_threads.max(1),
+            headers_text,
+            download_page: prefill.download_page.unwrap_or_default(),
+            speed_limit_kbps: 0,
+            duplicate_strategy: OnDuplicateStrategy::AddNumber,
+            is_hls: prefill.is_hls,
+            show_advanced: false,
+            browser_header_count,
+            browser_has_page,
+            submitted_once: false,
+            probing: false,
+            probe_result: None,
+            probe_rx: None,
+            batch_items: Vec::new(),
+            batch_notice: None,
+            wildcard: WildcardSpec::default(),
+        }
+    }
+
+    pub fn from_prefills(
+        prefills: Vec<AddDownloadPrefill>,
+        default_folder: &str,
+        default_threads: u32,
+        categories: &[Category],
+    ) -> Self {
+        if prefills.is_empty() {
+            return Self::from_prefill(
+                AddDownloadPrefill::from_url(""),
+                default_folder,
+                default_threads,
+                categories,
+            );
+        }
+        if prefills.len() == 1 {
+            let single = prefills.into_iter().next().unwrap();
+            return Self::from_prefill(single, default_folder, default_threads, categories);
+        }
+
+        let mut state = Self::from_prefill(
+            AddDownloadPrefill::from_url(""),
+            default_folder,
+            default_threads,
+            categories,
+        );
+        state.queue_id = prefills.first().and_then(|p| p.queue_id);
+        state.load_prefills_into_batch(prefills, default_folder, categories, true);
+        state
+    }
+
+    pub fn load_prefills_into_batch(
+        &mut self,
+        prefills: Vec<AddDownloadPrefill>,
+        default_folder: &str,
+        categories: &[Category],
+        replace: bool,
+    ) -> usize {
+        if replace {
+            self.batch_items.clear();
+        }
+        let mut seen: HashSet<String> = self
+            .batch_items
+            .iter()
+            .map(|r| r.url.trim().to_string())
+            .collect();
+        let mut added = 0usize;
+        for prefill in prefills {
+            let trimmed = prefill.url.trim().to_string();
+            if trimmed.is_empty() || !seen.insert(trimmed) {
+                continue;
+            }
+            self.batch_items.push(BatchDownloadRow::from_prefill(
+                prefill,
+                default_folder,
+                categories,
+            ));
+            added += 1;
+        }
+        // Disable automatic probing when operating in batch mode.
+        self.auto_probe_due = None;
+        self.probing = false;
+        self.probe_rx = None;
+        self.submitted_once = false;
+        self.mode = AddDialogMode::Multi;
+        added
+    }
+
+    pub fn import_url_list_text(
+        &mut self,
+        text: &str,
+        default_folder: &str,
+        categories: &[Category],
+        s: &Strings,
+    ) -> usize {
+        let parsed = parse_url_list_text(text);
+        if parsed.urls.is_empty() {
+            self.batch_notice = Some((true, s.add_dialog.err_import_no_valid_urls.to_string()));
+            self.mode = AddDialogMode::Multi;
+            return 0;
+        }
+        let prefills: Vec<AddDownloadPrefill> = parsed
+            .urls
+            .into_iter()
+            .map(AddDownloadPrefill::from_url)
+            .collect();
+        let loaded = self.load_prefills_into_batch(prefills, default_folder, categories, false);
+        self.batch_notice = Some((false, s.fmt_import_summary(loaded, parsed.skipped_invalid)));
+        loaded
+    }
+
+    pub fn load_wildcard_into_batch(
+        &mut self,
+        default_folder: &str,
+        categories: &[Category],
+        s: &Strings,
+    ) -> bool {
+        match expand_wildcard(&self.wildcard) {
+            Ok(urls) => {
+                let prefills: Vec<AddDownloadPrefill> =
+                    urls.into_iter().map(AddDownloadPrefill::from_url).collect();
+                let loaded =
+                    self.load_prefills_into_batch(prefills, default_folder, categories, false);
+                self.batch_notice = Some((false, s.fmt_import_summary(loaded, 0)));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn set_all_batch_selected(&mut self, selected: bool) {
+        for item in &mut self.batch_items {
+            item.selected = selected;
+        }
+    }
+
+    pub fn apply_shared_folder_to_selected(&mut self, folder: &str) {
+        for item in &mut self.batch_items {
+            if item.selected {
+                item.folder = folder.to_string();
+                item.folder_manual = true;
+            }
+        }
+    }
+
+    pub fn apply_shared_category_to_selected(
+        &mut self,
+        category_id: Option<i64>,
+        cats: &[Category],
+    ) {
+        let cat_path = category_id
+            .and_then(|cid| cats.iter().find(|c| c.id == cid))
+            .filter(|c| c.use_path)
+            .map(|c| c.path.clone());
+        if let Some(ref path) = cat_path {
+            self.folder = path.clone();
+        }
+        for item in &mut self.batch_items {
+            if item.selected {
+                item.category_id = category_id;
+                item.category_manual = true;
+                if let Some(ref path) = cat_path {
+                    item.folder = path.clone();
+                    item.folder_manual = false;
+                }
+            }
+        }
+    }
+
+    pub fn selected_batch_count(&self) -> usize {
+        self.batch_items.iter().filter(|r| r.selected).count()
+    }
+
+    pub fn needs_fast_repaint(&self) -> bool {
+        self.mode == AddDialogMode::Single && (self.probing || self.auto_probe_due.is_some())
+    }
+
+    fn apply_auto_metadata(&mut self, file_name: &str, categories: &[Category]) {
+        if !self.filename_manual && !file_name.trim().is_empty() {
+            self.filename = sanitize_windows_filename(file_name);
+        }
+        let target_name = if !self.filename.trim().is_empty() {
+            self.filename.as_str()
+        } else {
+            file_name
+        };
+        if !target_name.trim().is_empty() {
+            if let Some(cat) = auto_categorize(categories, target_name, Some(self.url.trim())) {
+                if !self.category_manual {
+                    self.category_id = Some(cat.id);
+                }
+                if !self.folder_manual {
+                    if let Some(path) = cat.get_download_path() {
+                        self.folder = path.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn on_url_changed(&mut self, categories: &[Category], default_folder: &str) {
+        if self.mode != AddDialogMode::Single || self.url == self.last_url {
+            return;
+        }
+        self.last_url = self.url.clone();
+        self.probe_result = None;
+        let trimmed = self.url.trim().to_string();
+        if validate_http_url(&trimmed).is_ok() {
+            if let Some(extracted) = extract_file_name_from_url(&trimmed) {
+                self.apply_auto_metadata(&extracted, categories);
+            }
+            if trimmed.to_ascii_lowercase().contains(".m3u8") {
+                self.is_hls = true;
+            }
+            if trimmed != self.last_probed_url {
+                self.auto_probe_due =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+            }
+        } else {
+            self.auto_probe_due = None;
+            if !self.category_manual {
+                self.category_id = None;
+            }
+            if !self.folder_manual {
+                self.folder = default_folder.to_string();
+            }
+        }
+    }
+
+    pub fn validate(&self, s: &Strings) -> Vec<&'static str> {
+        let mut errs = Vec::new();
+        match self.mode {
+            AddDialogMode::Single => {
+                let url = self.url.trim();
+                if url.is_empty() {
+                    errs.push(s.add_dialog.err_url_empty);
+                } else if validate_http_url(url).is_err() {
+                    errs.push(s.add_dialog.err_url_invalid);
+                }
+                if self.folder.trim().is_empty() {
+                    errs.push(s.add_dialog.err_folder_empty);
+                }
+                for line in self.headers_text.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() && parse_header_arg(trimmed).is_none() {
+                        errs.push(s.add_dialog.err_header_invalid);
+                        break;
+                    }
+                }
+            }
+            AddDialogMode::Multi => {
+                let selected: Vec<&BatchDownloadRow> =
+                    self.batch_items.iter().filter(|r| r.selected).collect();
+                if selected.is_empty() {
+                    errs.push(s.add_dialog.err_no_items_selected);
+                } else {
+                    if selected
+                        .iter()
+                        .any(|r| validate_http_url(r.url.trim()).is_err())
+                    {
+                        errs.push(s.add_dialog.err_batch_item_url_invalid);
+                    }
+                    if selected.iter().any(|r| r.folder.trim().is_empty()) {
+                        errs.push(s.add_dialog.err_batch_item_folder_empty);
+                    }
+                }
+            }
+            AddDialogMode::Wildcard => {}
+        }
+        errs
+    }
+
+    pub fn parsed_headers(&self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        for line in self.headers_text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = parse_header_arg(trimmed) {
+                map.insert(k, v);
+            }
+        }
+        map
+    }
+
+    pub(super) fn poll_probe(&mut self, s: &Strings, categories: &[Category]) {
+        if self.mode != AddDialogMode::Single {
+            return;
+        }
+        let Some(rx) = &mut self.probe_rx else {
+            return;
+        };
+        if let Ok(res) = rx.try_recv() {
+            self.probing = false;
+            self.probe_rx = None;
+            match res {
+                ProbeResult::Ok(info) => {
+                    if let Some(fname) = info.file_name {
+                        self.apply_auto_metadata(&fname, categories);
+                    }
+                    if info.mime_type.as_deref().is_some_and(is_hls_content_type) {
+                        self.is_hls = true;
+                    }
+                    let size_str = info
+                        .total_length
+                        .or(info.content_length)
+                        .filter(|&n| n > 0)
+                        .map(|n| format_bytes(n as u64))
+                        .unwrap_or_else(|| s.common.unknown.to_string());
+                    self.probe_result =
+                        Some((true, s.fmt_probe_result(&size_str, info.resume_support)));
+                }
+                ProbeResult::Err(err) => {
+                    self.probe_result = Some((false, s.fmt_probe_failed(&err)));
+                }
+            }
+        }
+    }
+}
