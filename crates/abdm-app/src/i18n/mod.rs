@@ -604,6 +604,9 @@ mod tests {
             assert!(s.fmt_batch_item_attachments(2, true, true).contains('2'));
             assert!(s.fmt_batch_add_summary("Started", "已开始", 5, 0).contains('5'));
             assert!(s.fmt_batch_add_summary("Added", "已添加", 3, 2).contains('2'));
+            assert!(s.fmt_queue_scheduled_started("Night").contains("Night"));
+            assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
+            assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
         }
     }
 }

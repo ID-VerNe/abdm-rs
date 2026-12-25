@@ -124,8 +124,7 @@ pub struct AbdmApp {
     active_bridge_port: Arc<AtomicU16>,
     bridge_handle: Option<IntegrationServerHandle>,
     backend: Arc<AppIntegrationBackend>,
-    running_queues: HashSet<i64>,
-    queue_start_rx: mpsc::UnboundedReceiver<i64>,
+    queue_event_task: Option<tokio::task::JoinHandle<()>>,
     delete_result_tx: mpsc::UnboundedSender<DeleteBatchResult>,
     delete_result_rx: mpsc::UnboundedReceiver<DeleteBatchResult>,
     batch_add_result_tx: mpsc::UnboundedSender<BatchAddResult>,
@@ -314,7 +313,6 @@ impl AbdmApp {
             egui_ctx.request_repaint();
         });
 
-        let (queue_start_tx, queue_start_rx) = mpsc::unbounded_channel();
         let (delete_result_tx, delete_result_rx) = mpsc::unbounded_channel();
         let (batch_add_result_tx, batch_add_result_rx) = mpsc::unbounded_channel();
         let active_bridge_port = Arc::new(AtomicU16::new(0));
@@ -327,9 +325,20 @@ impl AbdmApp {
                 Arc::clone(&active_bridge_port),
             )
             .with_item_categories(Arc::clone(&item_categories))
-            .with_category_storage(Arc::clone(&category_storage) as Arc<dyn CategoryStorage>)
-            .with_queue_start_sender(queue_start_tx),
+            .with_category_storage(Arc::clone(&category_storage) as Arc<dyn CategoryStorage>),
         );
+
+        let mut queue_rx = manager.subscribe_queue_events();
+        let queue_ui_events = ui_events.clone();
+        let queue_event_task = Some(rt.spawn(async move {
+            loop {
+                match queue_rx.recv().await {
+                    Ok(ev) => queue_ui_events.push(crate::backend::UiIncomingEvent::QueueEvent(ev)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
 
         let theme_pref = ThemePreference::from_id(&settings.theme);
         let current_theme = theme_pref.resolve(is_system_dark_mode());
@@ -372,8 +381,7 @@ impl AbdmApp {
             active_bridge_port,
             bridge_handle: None,
             backend,
-            running_queues: HashSet::new(),
-            queue_start_rx,
+            queue_event_task,
             delete_result_tx,
             delete_result_rx,
             batch_add_result_tx,
@@ -536,6 +544,26 @@ impl AbdmApp {
         });
     }
 
+    pub(super) fn spawn_start_queue(&self, queue_id: i64) {
+        let mgr = Arc::clone(&self.manager);
+        let ui_events = self.ui_events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = mgr.start_queue(queue_id).await {
+                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+            }
+        });
+    }
+
+    pub(super) fn spawn_stop_queue(&self, queue_id: i64) {
+        let mgr = Arc::clone(&self.manager);
+        let ui_events = self.ui_events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = mgr.stop_queue(queue_id).await {
+                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+            }
+        });
+    }
+
     pub(super) fn start_bridge_server(&mut self) -> Option<String> {
         self.stop_bridge_server();
         let port = self.port_override.unwrap_or(self.settings.api_port);
@@ -577,6 +605,9 @@ impl AbdmApp {
         }
         self.shutdown_done = true;
         tracing::info!("Shutting down abdm-rs");
+        if let Some(task) = self.queue_event_task.take() {
+            task.abort();
+        }
         drop(self.tray_icon.take());
         self.stop_bridge_server();
         if let Some(monitor) = self.monitor.take() {
@@ -616,7 +647,6 @@ impl eframe::App for AbdmApp {
         self.handle_incoming_events(ctx);
         self.handle_delete_results(ctx);
         self.handle_batch_add_results(ctx);
-        self.tick_queues();
         self.update_keep_awake();
         self.tick_update_scheduler(ctx);
 

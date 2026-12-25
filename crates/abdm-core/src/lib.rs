@@ -33,7 +33,7 @@ pub use proxy::{
     ProxyWithRules,
 };
 pub use queue::{
-    move_queue_items, DayOfWeek, QueueEvent, QueueManager, QueueModel, ScheduleTimes,
+    move_queue_items, DayOfWeek, QueueChange, QueueEvent, QueueManager, QueueModel, ScheduleTimes,
     DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME, RESERVED_UNTIL_QUEUE_ID,
 };
 pub use settings::{
