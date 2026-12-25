@@ -497,6 +497,18 @@ impl Strings {
         }
     }
 
+    pub fn fmt_browser_capture_merged(&self, added: usize) -> String {
+        match (self.locale, added) {
+            (Locale::En, 0) => {
+                "Browser capture already in the batch list (0 new links added).".to_string()
+            }
+            (Locale::En, 1) => "Merged 1 incoming browser link into the batch list.".to_string(),
+            (Locale::En, n) => format!("Merged {n} incoming browser links into the batch list."),
+            (Locale::ZhCn, 0) => "传入的浏览器链接已在批量列表中（新增 0 条）。".to_string(),
+            (Locale::ZhCn, n) => format!("已将 {n} 条传入的浏览器链接合并到批量列表。"),
+        }
+    }
+
     pub fn fmt_edit_saved(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("Updated link for \"{name}\"."),

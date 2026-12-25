@@ -448,3 +448,227 @@ fn parsed_headers_skips_blank_and_invalid_lines() {
         Some("https://example.com/")
     );
 }
+
+#[test]
+fn is_blank_single_detects_only_unedited_empty_single_form() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+
+    let blank = AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    assert!(blank.is_blank_single());
+
+    let mut with_url =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    with_url.url = "https://example.com/a.zip".into();
+    assert!(!with_url.is_blank_single());
+
+    let mut with_filename =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    with_filename.filename = "custom.zip".into();
+    assert!(!with_filename.is_blank_single());
+
+    let mut with_headers =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    with_headers.headers_text = "Authorization: Bearer tok".into();
+    assert!(!with_headers.is_blank_single());
+
+    let mut with_page =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    with_page.download_page = "https://example.com/page".into();
+    assert!(!with_page.is_blank_single());
+
+    let mut wildcard =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    wildcard.mode = AddDialogMode::Wildcard;
+    assert!(!wildcard.is_blank_single());
+
+    let multi = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/1.zip"),
+            AddDownloadPrefill::from_url("https://example.com/2.zip"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+    assert!(!multi.is_blank_single());
+}
+
+#[test]
+fn merge_incoming_prefills_promotes_edited_single_and_preserves_fields() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let s = get(Locale::En);
+
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url("https://example.com/draft.bin"),
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.filename = "my-custom-name.bin".into();
+    state.folder = r"D:\CustomFolder".into();
+    state.category_id = Some(cats[0].id);
+    state.headers_text = "Referer: https://example.com/ref\nX-Token: secret".into();
+    state.download_page = "https://example.com/origin".into();
+    state.is_hls = true;
+
+    let mut incoming = AddDownloadPrefill::from_url("https://example.com/browser.zip");
+    incoming
+        .headers
+        .insert("Cookie".into(), "session=xyz".into());
+
+    let added = state.merge_incoming_prefills(vec![incoming], dl_dir, &cats, s);
+    assert_eq!(added, 1);
+    assert_eq!(state.mode, AddDialogMode::Multi);
+    assert!(state.auto_probe_due.is_none());
+    assert_eq!(state.batch_items.len(), 2);
+
+    let first = &state.batch_items[0];
+    assert_eq!(first.url, "https://example.com/draft.bin");
+    assert_eq!(first.filename, "my-custom-name.bin");
+    assert_eq!(first.folder, r"D:\CustomFolder");
+    assert_eq!(first.category_id, Some(cats[0].id));
+    assert_eq!(
+        first.headers.get("Referer").map(String::as_str),
+        Some("https://example.com/ref")
+    );
+    assert_eq!(
+        first.headers.get("X-Token").map(String::as_str),
+        Some("secret")
+    );
+    assert_eq!(
+        first.download_page.as_deref(),
+        Some("https://example.com/origin")
+    );
+    assert!(first.is_hls);
+
+    let second = &state.batch_items[1];
+    assert_eq!(second.url, "https://example.com/browser.zip");
+    assert_eq!(
+        second.headers.get("Cookie").map(String::as_str),
+        Some("session=xyz")
+    );
+
+    let (is_err, notice) = state.batch_notice.as_ref().unwrap();
+    assert!(!is_err);
+    assert!(notice.contains('1'));
+}
+
+#[test]
+fn merge_incoming_prefills_keeps_partially_typed_single_url_for_validation() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let s = get(Locale::En);
+
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    state.url = "not-yet-complete-url".into();
+
+    let added = state.merge_incoming_prefills(
+        vec![AddDownloadPrefill::from_url("https://example.com/new.zip")],
+        dl_dir,
+        &cats,
+        s,
+    );
+    assert_eq!(added, 1);
+    assert_eq!(state.mode, AddDialogMode::Multi);
+    assert_eq!(state.batch_items.len(), 2);
+    assert_eq!(state.batch_items[0].url, "not-yet-complete-url");
+    assert_eq!(state.batch_items[1].url, "https://example.com/new.zip");
+    assert_eq!(
+        state.validate(s),
+        vec![s.add_dialog.err_batch_item_url_invalid]
+    );
+}
+
+#[test]
+fn merge_incoming_prefills_into_multi_deduplicates_without_clearing_edits() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let s = get(Locale::En);
+
+    let mut state = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/one.zip"),
+            AddDownloadPrefill::from_url("https://example.com/two.zip"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.batch_items[0].filename = "edited-one.zip".into();
+    state.batch_items[1].selected = false;
+
+    let added = state.merge_incoming_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/one.zip"),
+            AddDownloadPrefill::from_url("https://example.com/three.zip"),
+        ],
+        dl_dir,
+        &cats,
+        s,
+    );
+    assert_eq!(added, 1);
+    assert_eq!(state.mode, AddDialogMode::Multi);
+    assert_eq!(state.batch_items.len(), 3);
+    assert_eq!(state.batch_items[0].filename, "edited-one.zip");
+    assert!(!state.batch_items[1].selected);
+    assert_eq!(state.batch_items[2].url, "https://example.com/three.zip");
+
+    let dup_added = state.merge_incoming_prefills(
+        vec![AddDownloadPrefill::from_url(
+            "https://example.com/three.zip",
+        )],
+        dl_dir,
+        &cats,
+        s,
+    );
+    assert_eq!(dup_added, 0);
+    assert_eq!(state.batch_items.len(), 3);
+    let (is_err, notice) = state.batch_notice.as_ref().unwrap();
+    assert!(!is_err);
+    assert!(notice.contains('0'));
+}
+
+#[test]
+fn merge_incoming_prefills_into_wildcard_appends_batch_without_leaving_wildcard() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let s = get(Locale::ZhCn);
+
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    state.mode = AddDialogMode::Wildcard;
+    state.wildcard.pattern = "https://example.com/part_*.zip".into();
+
+    let added = state.merge_incoming_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/a.zip"),
+            AddDownloadPrefill::from_url("https://example.com/b.zip"),
+            AddDownloadPrefill::from_url("https://example.com/a.zip"),
+        ],
+        dl_dir,
+        &cats,
+        s,
+    );
+    assert_eq!(added, 2);
+    assert_eq!(state.mode, AddDialogMode::Wildcard);
+    assert_eq!(state.wildcard.pattern, "https://example.com/part_*.zip");
+    assert_eq!(state.batch_items.len(), 2);
+    assert_eq!(state.batch_items[0].url, "https://example.com/a.zip");
+    assert_eq!(state.batch_items[1].url, "https://example.com/b.zip");
+    let (is_err, notice) = state.batch_notice.as_ref().unwrap();
+    assert!(!is_err);
+    assert!(notice.contains('2'));
+}
+
+#[test]
+fn browser_capture_merge_notice_formats_in_en_and_zh_cn() {
+    for loc in [Locale::En, Locale::ZhCn] {
+        let s = get(loc);
+        assert!(s.fmt_browser_capture_merged(0).contains('0'));
+        assert!(s.fmt_browser_capture_merged(1).contains('1'));
+        assert!(s.fmt_browser_capture_merged(3).contains('3'));
+    }
+}
