@@ -18,6 +18,10 @@ pub(super) struct CategoryDialogState {
 }
 
 impl CategoryDialogState {
+    pub(super) fn selected_id(&self) -> Option<i64> {
+        self.selected_id
+    }
+
     fn new_empty(default_folder: &str) -> Self {
         Self {
             selected_id: None,

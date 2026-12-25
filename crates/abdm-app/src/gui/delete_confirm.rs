@@ -3,7 +3,67 @@ use egui::{RichText, Vec2};
 
 use super::widgets::{danger_button, dialog_screen_limit, modal_scrim, secondary_button};
 use super::AbdmApp;
+use crate::i18n::Strings;
 use crate::view_model::RowSummary;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ConfirmActionState {
+    ResetDownload {
+        id: DownloadId,
+        name: String,
+    },
+    DeleteQueue {
+        id: i64,
+        name: String,
+        item_count: usize,
+        is_running: bool,
+    },
+    DeleteCategory {
+        id: i64,
+        name: String,
+        item_count: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ConfirmActionPresentation {
+    pub title: &'static str,
+    pub prompt: String,
+    pub impact: String,
+    pub confirm_label: &'static str,
+}
+
+impl ConfirmActionState {
+    pub(super) fn presentation(&self, s: &Strings) -> ConfirmActionPresentation {
+        match self {
+            Self::ResetDownload { name, .. } => ConfirmActionPresentation {
+                title: s.delete_confirm.reset_title,
+                prompt: s.fmt_reset_prompt(name),
+                impact: s.delete_confirm.reset_impact.to_string(),
+                confirm_label: s.delete_confirm.reset_action,
+            },
+            Self::DeleteQueue {
+                name,
+                item_count,
+                is_running,
+                ..
+            } => ConfirmActionPresentation {
+                title: s.delete_confirm.delete_queue_title,
+                prompt: s.fmt_delete_queue_prompt(name),
+                impact: s.fmt_delete_queue_impact(*item_count, *is_running),
+                confirm_label: s.delete_confirm.delete,
+            },
+            Self::DeleteCategory {
+                name, item_count, ..
+            } => ConfirmActionPresentation {
+                title: s.delete_confirm.delete_category_title,
+                prompt: s.fmt_delete_category_prompt(name),
+                impact: s.fmt_delete_category_impact(*item_count),
+                confirm_label: s.delete_confirm.delete,
+            },
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct DeleteTarget {
@@ -122,11 +182,65 @@ impl AbdmApp {
             self.delete_confirm = Some(del);
         }
     }
+
+    pub(super) fn render_confirm_action(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirm_action.take() else {
+            return;
+        };
+        let p = self.palette;
+        let s = self.strings;
+        let pres = action.presentation(s);
+        let mut keep_open = true;
+        let mut cancel_clicked = false;
+        let mut confirmed = false;
+
+        let limit = dialog_screen_limit(ctx);
+        modal_scrim(ctx, p);
+        egui::Window::new(pres.title)
+            .id(egui::Id::new("abdm_confirm_action_modal"))
+            .order(egui::Order::Foreground)
+            .open(&mut keep_open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(390.0_f32.min(limit.x))
+            .max_width(limit.x)
+            .max_height(limit.y)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add(egui::Label::new(pres.prompt).wrap());
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(pres.impact).small().color(p.muted)).wrap());
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if danger_button(ui, pres.confirm_label, p).clicked() {
+                            confirmed = true;
+                        }
+                        if secondary_button(ui, s.delete_confirm.cancel, p).clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        if confirmed {
+            match action {
+                ConfirmActionState::ResetDownload { id, .. } => self.spawn_reset(id),
+                ConfirmActionState::DeleteQueue { id, .. } => self.confirm_delete_queue(ctx, id),
+                ConfirmActionState::DeleteCategory { id, .. } => {
+                    self.confirm_delete_category(ctx, id)
+                }
+            }
+        } else if keep_open && !cancel_clicked {
+            self.confirm_action = Some(action);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{get, Locale};
 
     #[test]
     fn unfinished_warning_flag_covers_unfinished_and_mixed_selections() {
@@ -156,5 +270,53 @@ mod tests {
         };
         assert!(mixed.any_finished());
         assert!(mixed.any_unfinished());
+    }
+
+    #[test]
+    fn confirm_action_presentation_includes_concrete_impact_in_all_locales() {
+        for loc in Locale::ALL {
+            let s = get(loc);
+
+            let reset = ConfirmActionState::ResetDownload {
+                id: 7,
+                name: "archive.tar.gz".into(),
+            }
+            .presentation(s);
+            assert_eq!(reset.title, s.delete_confirm.reset_title);
+            assert_eq!(reset.confirm_label, s.delete_confirm.reset_action);
+            assert!(reset.prompt.contains("archive.tar.gz"));
+            assert!(!reset.impact.trim().is_empty());
+
+            let running_queue = ConfirmActionState::DeleteQueue {
+                id: 2,
+                name: "Night".into(),
+                item_count: 5,
+                is_running: true,
+            }
+            .presentation(s);
+            assert_eq!(running_queue.title, s.delete_confirm.delete_queue_title);
+            assert!(running_queue.prompt.contains("Night"));
+            assert!(running_queue.impact.contains('5'));
+
+            let empty_queue = ConfirmActionState::DeleteQueue {
+                id: 3,
+                name: "Idle".into(),
+                item_count: 0,
+                is_running: false,
+            }
+            .presentation(s);
+            assert!(empty_queue.prompt.contains("Idle"));
+            assert_ne!(running_queue.impact, empty_queue.impact);
+
+            let cat = ConfirmActionState::DeleteCategory {
+                id: 9,
+                name: "Videos".into(),
+                item_count: 12,
+            }
+            .presentation(s);
+            assert_eq!(cat.title, s.delete_confirm.delete_category_title);
+            assert!(cat.prompt.contains("Videos"));
+            assert!(cat.impact.contains("12"));
+        }
     }
 }

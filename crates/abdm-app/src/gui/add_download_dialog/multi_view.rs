@@ -42,8 +42,7 @@ pub(super) fn render_multi_view(
             state.set_all_batch_selected(false);
         }
         if secondary_button_enabled(ui, s.add_dialog.clear_list, has_items, p).clicked() {
-            state.batch_items.clear();
-            state.batch_notice = None;
+            state.clear_batch_items(s);
         }
         let toggle_lbl = if state.show_advanced {
             s.add_dialog.advanced_hide
@@ -55,14 +54,39 @@ pub(super) fn render_multi_view(
         }
     });
 
-    if let Some((is_err, msg)) = &state.batch_notice {
+    if let Some((is_err, msg)) = state.batch_notice.clone() {
         ui.add_space(4.0);
-        let (fg, bg) = if *is_err {
+        let (fg, bg) = if is_err {
             (p.error, p.error_bg)
         } else {
             (p.info, p.info_bg)
         };
-        inline_banner(ui, msg, fg, bg, fg.linear_multiply(0.45));
+        if !is_err && state.cleared_batch_backup.is_some() {
+            let mut undo_clicked = false;
+            egui::Frame::NONE
+                .fill(bg)
+                .stroke(egui::Stroke::new(1.0_f32, fg.linear_multiply(0.45)))
+                .corner_radius(egui::CornerRadius::same(
+                    crate::theme::CONTROL_CORNER_RADIUS,
+                ))
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&msg).color(fg)).wrap());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if secondary_button(ui, s.add_dialog.undo_clear, p).clicked() {
+                                undo_clicked = true;
+                            }
+                        });
+                    });
+                });
+            if undo_clicked {
+                state.undo_clear_batch_items();
+            }
+        } else {
+            inline_banner(ui, &msg, fg, bg, fg.linear_multiply(0.45));
+        }
     }
 
     // Bulk settings card

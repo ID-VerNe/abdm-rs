@@ -183,6 +183,7 @@ pub struct AddDialogStrings {
     pub import_filter_text: &'static str,
     pub paste_urls: &'static str,
     pub clear_list: &'static str,
+    pub undo_clear: &'static str,
     pub select_all: &'static str,
     pub select_none: &'static str,
     pub bulk_settings_heading: &'static str,
@@ -282,6 +283,9 @@ pub struct ProgressStrings {
     pub resume: &'static str,
     pub edit_link: &'static str,
     pub reset: &'static str,
+    pub reset_confirm_prompt: &'static str,
+    pub confirm_reset: &'static str,
+    pub cancel: &'static str,
     pub close: &'static str,
 }
 
@@ -450,6 +454,11 @@ pub struct DeleteConfirmStrings {
     pub also_delete_file_hint: &'static str,
     pub cancel: &'static str,
     pub delete: &'static str,
+    pub reset_title: &'static str,
+    pub reset_action: &'static str,
+    pub reset_impact: &'static str,
+    pub delete_queue_title: &'static str,
+    pub delete_category_title: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

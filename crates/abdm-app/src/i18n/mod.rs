@@ -208,6 +208,7 @@ mod tests {
         );
         assert_non_empty("add_dialog.paste_urls", s.add_dialog.paste_urls);
         assert_non_empty("add_dialog.clear_list", s.add_dialog.clear_list);
+        assert_non_empty("add_dialog.undo_clear", s.add_dialog.undo_clear);
         assert_non_empty("add_dialog.select_all", s.add_dialog.select_all);
         assert_non_empty("add_dialog.select_none", s.add_dialog.select_none);
         assert_non_empty(
@@ -407,6 +408,12 @@ mod tests {
         assert_non_empty("progress.resume", s.progress.resume);
         assert_non_empty("progress.edit_link", s.progress.edit_link);
         assert_non_empty("progress.reset", s.progress.reset);
+        assert_non_empty(
+            "progress.reset_confirm_prompt",
+            s.progress.reset_confirm_prompt,
+        );
+        assert_non_empty("progress.confirm_reset", s.progress.confirm_reset);
+        assert_non_empty("progress.cancel", s.progress.cancel);
         assert_non_empty("progress.close", s.progress.close);
 
         // Settings
@@ -656,6 +663,17 @@ mod tests {
         );
         assert_non_empty("delete_confirm.cancel", s.delete_confirm.cancel);
         assert_non_empty("delete_confirm.delete", s.delete_confirm.delete);
+        assert_non_empty("delete_confirm.reset_title", s.delete_confirm.reset_title);
+        assert_non_empty("delete_confirm.reset_action", s.delete_confirm.reset_action);
+        assert_non_empty("delete_confirm.reset_impact", s.delete_confirm.reset_impact);
+        assert_non_empty(
+            "delete_confirm.delete_queue_title",
+            s.delete_confirm.delete_queue_title,
+        );
+        assert_non_empty(
+            "delete_confirm.delete_category_title",
+            s.delete_confirm.delete_category_title,
+        );
 
         assert_non_empty("update.section_title", s.update.section_title);
         assert_non_empty("update.check", s.update.check);
@@ -895,6 +913,25 @@ mod tests {
             assert!(s.fmt_queue_scheduled_started("Night").contains("Night"));
             assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
             assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
+            assert!(s.fmt_reset_prompt("iso.bin").contains("iso.bin"));
+            assert!(s.fmt_delete_queue_prompt("Night").contains("Night"));
+            assert!(s.fmt_delete_queue_impact(3, true).contains('3'));
+            assert_non_empty(
+                "fmt_delete_queue_impact(0, true)",
+                &s.fmt_delete_queue_impact(0, true),
+            );
+            assert!(s.fmt_delete_queue_impact(2, false).contains('2'));
+            assert_non_empty(
+                "fmt_delete_queue_impact(0, false)",
+                &s.fmt_delete_queue_impact(0, false),
+            );
+            assert!(s.fmt_delete_category_prompt("Video").contains("Video"));
+            assert!(s.fmt_delete_category_impact(4).contains('4'));
+            assert_non_empty(
+                "fmt_delete_category_impact(0)",
+                &s.fmt_delete_category_impact(0),
+            );
+            assert!(s.fmt_batch_cleared(5).contains('5'));
         }
     }
 

@@ -291,6 +291,7 @@ impl AbdmApp {
             self.start_probe(&root_ctx, &mut state);
         }
         if paste_clipboard_clicked {
+            state.cleared_batch_backup = None;
             match abdm_win::clipboard::read_text().ok().flatten() {
                 Some(text) => {
                     let urls = extract_urls_from_text(&text);
@@ -321,6 +322,7 @@ impl AbdmApp {
                 .add_filter(s.add_dialog.import_filter_text, &["txt", "lst", "urls"])
                 .pick_file();
             if let Some(path) = picked {
+                state.cleared_batch_backup = None;
                 match std::fs::read_to_string(&path) {
                     Ok(contents) => {
                         state.import_url_list_text(&contents, &default_folder, &cats_snapshot, s);
@@ -337,6 +339,9 @@ impl AbdmApp {
         }
 
         let closed = submit_action.is_some() || cancel_clicked || closed_by_os;
+        if closed {
+            state.cleared_batch_backup = None;
+        }
         self.focus_add_dialog_frames = if closed { 0 } else { focus_frames };
         if sent_focus {
             ctx.request_repaint();

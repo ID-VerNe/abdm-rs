@@ -2,12 +2,14 @@ use abdm_core::{DayOfWeek, QueueModel};
 use chrono::NaiveTime;
 use egui::{RichText, Vec2};
 
+use super::delete_confirm::ConfirmActionState;
 use super::widgets::{
     danger_outline_button, dialog_screen_limit, form_error_label, modal_scrim, optical_button_text,
     primary_button, secondary_button, section_heading,
 };
-use super::AbdmApp;
+use super::{AbdmApp, ToastKind};
 use crate::i18n::Strings;
+use crate::view_model::SidebarFilter;
 
 pub(super) struct QueueDialogState {
     selected_id: i64,
@@ -88,7 +90,9 @@ impl AbdmApp {
         let mut close_clicked = false;
 
         let limit = dialog_screen_limit(ctx);
-        modal_scrim(ctx, p);
+        if self.confirm_action.is_none() {
+            modal_scrim(ctx, p);
+        }
         egui::Window::new(s.queue.title)
             .open(&mut keep_open)
             .collapsible(false)
@@ -166,22 +170,17 @@ impl AbdmApp {
 
                     if qm.can_delete(state.selected_id) {
                         if danger_outline_button(ui, s.queue.delete, p).clicked() {
-                            match self.rt.block_on(qm.delete_queue(state.selected_id)) {
-                                Ok(_) => {
-                                    if let Ok(main) = qm.get_main_queue() {
-                                        state = QueueDialogState::from_model(&main);
-                                        state.feedback = Some((true, s.queue.deleted.to_string()));
-                                    }
-                                    ctx.request_repaint();
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        queue_id = state.selected_id,
-                                        "Failed to delete queue: {e}"
-                                    );
-                                    state.feedback = Some((false, e.to_string()));
-                                }
-                            }
+                            let (name, item_count) = queues
+                                .iter()
+                                .find(|q| q.id == state.selected_id)
+                                .map(|q| (q.name.clone(), q.queue_items.len()))
+                                .unwrap_or_else(|| (state.edit_name.clone(), 0));
+                            self.confirm_action = Some(ConfirmActionState::DeleteQueue {
+                                id: state.selected_id,
+                                name,
+                                item_count,
+                                is_running,
+                            });
                         }
                     } else {
                         ui.label(
@@ -263,6 +262,43 @@ impl AbdmApp {
 
         if keep_open && !close_clicked {
             self.queue_dialog = Some(state);
+        }
+    }
+
+    pub(super) fn confirm_delete_queue(&mut self, ctx: &egui::Context, queue_id: i64) {
+        let s = self.strings;
+        let qm = self.manager.queue_manager();
+        if !qm.can_delete(queue_id) || qm.get_queue(queue_id).is_none() {
+            return;
+        }
+        match self.rt.block_on(qm.delete_queue(queue_id)) {
+            Ok(true) => {
+                if self.filter == SidebarFilter::Queue(queue_id) {
+                    self.filter = SidebarFilter::All;
+                }
+                if let Some(dialog) = self.queue_dialog.as_mut() {
+                    if dialog.selected_id == queue_id {
+                        if let Ok(main) = qm.get_main_queue() {
+                            *dialog = QueueDialogState::from_model(&main);
+                        }
+                    }
+                    dialog.feedback = Some((true, s.queue.deleted.to_string()));
+                } else {
+                    self.set_toast(ToastKind::Success, s.queue.deleted);
+                }
+                self.rows_cache.mark_dirty();
+                ctx.request_repaint();
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(queue_id, "Failed to delete queue: {e}");
+                if let Some(dialog) = self.queue_dialog.as_mut() {
+                    dialog.feedback = Some((false, e.to_string()));
+                } else {
+                    self.set_toast(ToastKind::Error, e.to_string());
+                }
+                ctx.request_repaint();
+            }
         }
     }
 

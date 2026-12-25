@@ -48,7 +48,7 @@ use crate::updater;
 use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::{AddDialogState, AddDialogWindowMeta, BatchAddResult};
 use category_dialog::CategoryDialogState;
-use delete_confirm::DeleteConfirmState;
+use delete_confirm::{ConfirmActionState, DeleteConfirmState};
 use edit_download_dialog::{EditDialogState, EditDialogWindowMeta};
 use progress_dialog::ProgressWindowMeta;
 use queue_dialog::QueueDialogState;
@@ -176,6 +176,7 @@ pub struct AbdmApp {
     queue_dialog: Option<QueueDialogState>,
     category_dialog: Option<CategoryDialogState>,
     delete_confirm: Option<DeleteConfirmState>,
+    confirm_action: Option<ConfirmActionState>,
     toast: Option<(ToastKind, String, std::time::Instant)>,
     port_override: Option<u16>,
     shutdown_done: bool,
@@ -431,6 +432,7 @@ impl AbdmApp {
             queue_dialog: None,
             category_dialog: None,
             delete_confirm: None,
+            confirm_action: None,
             toast: None,
             port_override: opts.port_override,
             shutdown_done: false,
@@ -762,6 +764,7 @@ impl eframe::App for AbdmApp {
         self.render_queue_dialog(ctx);
         self.render_category_dialog(ctx);
         self.render_delete_confirm(ctx);
+        self.render_confirm_action(ctx);
         self.maybe_auto_restart_update(ctx);
 
         let add_needs_fast_repaint = self

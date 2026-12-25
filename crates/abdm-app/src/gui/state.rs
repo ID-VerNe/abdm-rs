@@ -8,7 +8,7 @@ use abdm_engine::MonitorSnapshot;
 use abdm_win::keep_awake::KeepAwakeGuard;
 use parking_lot::RwLock;
 
-use super::delete_confirm::{DeleteConfirmState, DeleteTarget};
+use super::delete_confirm::{ConfirmActionState, DeleteConfirmState, DeleteTarget};
 use super::selection::SelectionState;
 use super::widgets::{map_job_status, RowAction};
 use super::{AbdmApp, ToastKind};
@@ -75,8 +75,10 @@ pub(super) struct DeleteBatchResult {
     pub results: Vec<DeleteResult>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn should_block_main_shortcuts(
     has_delete_confirm: bool,
+    has_confirm_action: bool,
     has_category_dialog: bool,
     has_queue_dialog: bool,
     has_settings_dialog: bool,
@@ -85,6 +87,7 @@ pub(super) fn should_block_main_shortcuts(
     wants_keyboard_input: bool,
 ) -> bool {
     has_delete_confirm
+        || has_confirm_action
         || has_category_dialog
         || has_queue_dialog
         || has_settings_dialog
@@ -413,6 +416,7 @@ pub(super) fn build_rows_from_snapshot(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EscapeTarget {
     DeleteConfirm,
+    ConfirmAction,
     CategoryDialog,
     QueueDialog,
     SettingsDialog,
@@ -422,6 +426,7 @@ pub(super) enum EscapeTarget {
 
 pub(super) fn escape_target(
     has_delete_confirm: bool,
+    has_confirm_action: bool,
     has_category_dialog: bool,
     has_queue_dialog: bool,
     has_settings_dialog: bool,
@@ -429,6 +434,8 @@ pub(super) fn escape_target(
 ) -> EscapeTarget {
     if has_delete_confirm {
         EscapeTarget::DeleteConfirm
+    } else if has_confirm_action {
+        EscapeTarget::ConfirmAction
     } else if has_category_dialog {
         EscapeTarget::CategoryDialog
     } else if has_queue_dialog {
@@ -676,12 +683,14 @@ impl AbdmApp {
         if esc {
             match escape_target(
                 self.delete_confirm.is_some(),
+                self.confirm_action.is_some(),
                 self.category_dialog.is_some(),
                 self.queue_dialog.is_some(),
                 self.settings_dialog.is_some(),
                 self.search.is_empty(),
             ) {
                 EscapeTarget::DeleteConfirm => self.delete_confirm = None,
+                EscapeTarget::ConfirmAction => self.confirm_action = None,
                 EscapeTarget::CategoryDialog => self.category_dialog = None,
                 EscapeTarget::QueueDialog => self.queue_dialog = None,
                 EscapeTarget::SettingsDialog => self.settings_dialog = None,
@@ -697,6 +706,7 @@ impl AbdmApp {
 
         if should_block_main_shortcuts(
             self.delete_confirm.is_some(),
+            self.confirm_action.is_some(),
             self.category_dialog.is_some(),
             self.queue_dialog.is_some(),
             self.settings_dialog.is_some(),
@@ -809,26 +819,9 @@ impl AbdmApp {
                 ctx.copy_text(link);
                 self.set_toast(ToastKind::Success, s.toast.link_copied);
             }
-            RowAction::Reset(id) => {
-                let mgr = Arc::clone(&self.manager);
-                let ui_events = self.ui_events.clone();
-                self.rt.spawn(async move {
-                    match mgr.reset(id).await {
-                        Ok(()) => {
-                            ui_events.push(UiIncomingEvent::SuccessToast {
-                                message: s.toast.download_reset.to_string(),
-                                refresh_snapshot: true,
-                            });
-                        }
-                        Err(e) => {
-                            tracing::warn!(download_id = id, "Failed to reset download: {e}");
-                            ui_events.push(UiIncomingEvent::ErrorToast {
-                                message: s.fmt_reset_failed(&e.to_string()),
-                                refresh_snapshot: true,
-                            });
-                        }
-                    }
-                });
+            RowAction::Reset(id) => self.spawn_reset(id),
+            RowAction::AskReset(id, name) => {
+                self.confirm_action = Some(ConfirmActionState::ResetDownload { id, name });
             }
             RowAction::AskDelete(id, name, is_finished) => {
                 self.delete_confirm = Some(DeleteConfirmState::for_target(
@@ -839,6 +832,29 @@ impl AbdmApp {
                 ));
             }
         }
+    }
+
+    pub(super) fn spawn_reset(&self, id: DownloadId) {
+        let s = self.strings;
+        let mgr = Arc::clone(&self.manager);
+        let ui_events = self.ui_events.clone();
+        self.rt.spawn(async move {
+            match mgr.reset(id).await {
+                Ok(()) => {
+                    ui_events.push(UiIncomingEvent::SuccessToast {
+                        message: s.toast.download_reset.to_string(),
+                        refresh_snapshot: true,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(download_id = id, "Failed to reset download: {e}");
+                    ui_events.push(UiIncomingEvent::ErrorToast {
+                        message: s.fmt_reset_failed(&e.to_string()),
+                        refresh_snapshot: true,
+                    });
+                }
+            }
+        });
     }
 
     pub(super) fn delete_downloads(
@@ -1027,27 +1043,31 @@ mod tests {
     #[test]
     fn escape_target_follows_dialog_priority_then_search() {
         assert_eq!(
-            escape_target(true, true, true, true, false),
+            escape_target(true, true, true, true, true, false),
             EscapeTarget::DeleteConfirm
         );
         assert_eq!(
-            escape_target(false, true, true, true, false),
+            escape_target(false, true, true, true, true, false),
+            EscapeTarget::ConfirmAction
+        );
+        assert_eq!(
+            escape_target(false, false, true, true, true, false),
             EscapeTarget::CategoryDialog
         );
         assert_eq!(
-            escape_target(false, false, true, true, false),
+            escape_target(false, false, false, true, true, false),
             EscapeTarget::QueueDialog
         );
         assert_eq!(
-            escape_target(false, false, false, true, false),
+            escape_target(false, false, false, false, true, false),
             EscapeTarget::SettingsDialog
         );
         assert_eq!(
-            escape_target(false, false, false, false, false),
+            escape_target(false, false, false, false, false, false),
             EscapeTarget::Search
         );
         assert_eq!(
-            escape_target(false, false, false, false, true),
+            escape_target(false, false, false, false, false, true),
             EscapeTarget::None
         );
     }
@@ -1237,20 +1257,39 @@ mod tests {
     #[test]
     fn main_shortcuts_blocked_when_add_or_edit_dialog_open() {
         assert!(!should_block_main_shortcuts(
-            false, false, false, false, false, false, false
+            false, false, false, false, false, false, false, false
         ));
         assert!(should_block_main_shortcuts(
-            false, false, false, false, true, false, false
+            false, false, false, false, false, true, false, false
         ));
         assert!(should_block_main_shortcuts(
-            false, false, false, false, false, true, false
+            false, false, false, false, false, false, true, false
         ));
         assert!(should_block_main_shortcuts(
-            true, false, false, false, false, false, false
+            true, false, false, false, false, false, false, false
         ));
         assert!(should_block_main_shortcuts(
-            false, false, false, false, false, false, true
+            false, true, false, false, false, false, false, false
         ));
+        assert!(should_block_main_shortcuts(
+            false, false, false, false, false, false, false, true
+        ));
+    }
+
+    #[test]
+    fn escape_target_dismisses_confirm_action_before_underlying_dialogs() {
+        assert_eq!(
+            escape_target(false, true, true, true, true, false),
+            EscapeTarget::ConfirmAction
+        );
+        assert_eq!(
+            escape_target(true, true, true, true, true, false),
+            EscapeTarget::DeleteConfirm
+        );
+        assert_eq!(
+            escape_target(false, false, false, true, false, false),
+            EscapeTarget::QueueDialog
+        );
     }
 
     #[test]

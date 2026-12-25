@@ -10,8 +10,13 @@ use super::super::widgets::{
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
 use crate::view_model::{
-    format_eta, format_optional_bytes_localized, format_speed, format_timestamp_ms, RowSummary,
+    format_eta, format_optional_bytes_localized, format_speed, format_timestamp_ms, RowStatusKind,
+    RowSummary,
 };
+
+pub(super) fn should_show_reset_action(status: RowStatusKind) -> bool {
+    !status.is_finished()
+}
 
 pub(super) struct RowRenderContext<'a> {
     pub strings: &'a Strings,
@@ -106,11 +111,12 @@ pub(super) fn render_download_row(
                 actions.push(RowAction::CopyLink(row.link.clone()));
                 ui.close_menu();
             }
-            if ui
-                .button(optical_button_text(ui, s.table.menu_reset))
-                .clicked()
+            if should_show_reset_action(row.status)
+                && ui
+                    .button(optical_button_text(ui, s.table.menu_reset))
+                    .clicked()
             {
-                actions.push(RowAction::Reset(row.id));
+                actions.push(RowAction::AskReset(row.id, row.name.clone()));
                 ui.close_menu();
             }
             ui.separator();
@@ -260,4 +266,29 @@ pub(super) fn render_download_row(
         cell
     };
     record_row_response(&cell, actions);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_menu_item_is_hidden_only_for_finished_rows() {
+        assert!(!should_show_reset_action(RowStatusKind::Finished));
+        for status in [
+            RowStatusKind::Downloading,
+            RowStatusKind::Resuming,
+            RowStatusKind::Preparing,
+            RowStatusKind::Retrying,
+            RowStatusKind::Waiting,
+            RowStatusKind::Paused,
+            RowStatusKind::Added,
+            RowStatusKind::Error,
+        ] {
+            assert!(
+                should_show_reset_action(status),
+                "expected reset action to be visible for {status:?}"
+            );
+        }
+    }
 }

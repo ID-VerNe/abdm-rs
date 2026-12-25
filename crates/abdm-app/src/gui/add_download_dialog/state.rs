@@ -87,6 +87,7 @@ impl AddDialogState {
             probe_result: None,
             probe_rx: None,
             batch_items: Vec::new(),
+            cleared_batch_backup: None,
             batch_notice: None,
             wildcard: WildcardSpec::default(),
         }
@@ -129,6 +130,7 @@ impl AddDialogState {
         categories: &[Category],
         replace: bool,
     ) -> usize {
+        self.cleared_batch_backup = None;
         if replace {
             self.batch_items.clear();
         }
@@ -210,6 +212,7 @@ impl AddDialogState {
         categories: &[Category],
         s: &Strings,
     ) -> usize {
+        self.cleared_batch_backup = None;
         let parsed = parse_url_list_text(text);
         if parsed.urls.is_empty() {
             self.batch_notice = Some((true, s.add_dialog.err_import_no_valid_urls.to_string()));
@@ -249,6 +252,25 @@ impl AddDialogState {
         for item in &mut self.batch_items {
             item.selected = selected;
         }
+    }
+
+    pub fn clear_batch_items(&mut self, s: &Strings) {
+        if self.batch_items.is_empty() {
+            return;
+        }
+        let backup = std::mem::take(&mut self.batch_items);
+        let count = backup.len();
+        self.cleared_batch_backup = Some(backup);
+        self.batch_notice = Some((false, s.fmt_batch_cleared(count)));
+    }
+
+    pub fn undo_clear_batch_items(&mut self) -> bool {
+        let Some(backup) = self.cleared_batch_backup.take() else {
+            return false;
+        };
+        self.batch_items = backup;
+        self.batch_notice = None;
+        true
     }
 
     pub fn apply_shared_folder_to_selected(&mut self, folder: &str) {

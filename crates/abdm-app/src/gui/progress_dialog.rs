@@ -6,7 +6,7 @@ use abdm_engine::{CompletedDownloadItemState, ProcessingDownloadItemState};
 use egui::RichText;
 
 use super::widgets::{
-    dialog_footer_divider, dialog_footer_frame, primary_button, progress_bar,
+    danger_button, dialog_footer_divider, dialog_footer_frame, primary_button, progress_bar,
     render_segmented_part_bar_labeled, secondary_button, RowAction,
 };
 use super::AbdmApp;
@@ -29,9 +29,25 @@ const PREPARING_MIN_SIZE: egui::Vec2 = egui::Vec2::new(320.0, 110.0);
 pub(super) struct ProgressWindowMeta {
     titles: HashMap<DownloadId, String>,
     positions: HashMap<DownloadId, egui::Pos2>,
+    pending_reset_confirms: HashSet<DownloadId>,
 }
 
 impl ProgressWindowMeta {
+    fn is_reset_pending(&self, id: DownloadId) -> bool {
+        self.pending_reset_confirms.contains(&id)
+    }
+
+    fn set_reset_pending(&mut self, id: DownloadId, pending: bool) {
+        if pending {
+            self.pending_reset_confirms.insert(id);
+        } else {
+            self.pending_reset_confirms.remove(&id);
+        }
+    }
+
+    fn clear_reset_pending(&mut self, id: DownloadId) {
+        self.pending_reset_confirms.remove(&id);
+    }
     fn initial_position(
         &mut self,
         ctx: &egui::Context,
@@ -76,6 +92,7 @@ impl ProgressWindowMeta {
     fn retain_open(&mut self, open: &HashSet<DownloadId>) {
         self.titles.retain(|id, _| open.contains(id));
         self.positions.retain(|id, _| open.contains(id));
+        self.pending_reset_confirms.retain(|id| open.contains(id));
     }
 }
 
@@ -149,6 +166,8 @@ impl AbdmApp {
 
                 let mut body_actions = Vec::new();
                 let mut footer_actions = Vec::new();
+                let mut pending_reset = self.progress_window_meta.is_reset_pending(id);
+                let mut escape_dismissed_reset = false;
                 let (clicked, os_closed) = Self::show_progress_viewport(
                     ctx,
                     &mut self.progress_window_meta,
@@ -171,14 +190,28 @@ impl AbdmApp {
                         )
                     },
                     Some(Box::new(|ui: &mut egui::Ui| {
-                        render_active_progress_footer(ui, a, s, p, &mut footer_actions)
+                        if pending_reset && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            pending_reset = false;
+                            escape_dismissed_reset = true;
+                        }
+                        render_active_progress_footer(
+                            ui,
+                            a,
+                            s,
+                            p,
+                            &mut pending_reset,
+                            &mut footer_actions,
+                        )
                     })),
                 );
+                self.progress_window_meta
+                    .set_reset_pending(id, pending_reset);
                 actions.extend(body_actions);
                 actions.extend(footer_actions);
-                close_clicked = clicked;
+                close_clicked = clicked && !escape_dismissed_reset;
                 closed_by_os = os_closed;
             } else if let Some(c) = completed {
+                self.progress_window_meta.clear_reset_pending(id);
                 let title = s.fmt_completed_window_title(&c.name);
                 let (clicked, os_closed) = Self::show_progress_viewport(
                     ctx,
@@ -418,9 +451,29 @@ fn render_active_progress_footer(
     a: &ProcessingDownloadItemState,
     s: &Strings,
     p: ThemePalette,
+    pending_reset: &mut bool,
     actions: &mut Vec<RowAction>,
 ) -> bool {
     let mut close_clicked = false;
+    if *pending_reset {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(s.progress.reset_confirm_prompt)
+                    .color(p.error)
+                    .strong(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if danger_button(ui, s.progress.confirm_reset, p).clicked() {
+                    *pending_reset = false;
+                    actions.push(RowAction::Reset(a.id));
+                }
+                if secondary_button(ui, s.progress.cancel, p).clicked() {
+                    *pending_reset = false;
+                }
+            });
+        });
+        return false;
+    }
     ui.horizontal(|ui| {
         if a.can_be_paused() {
             if primary_button(ui, s.progress.pause, true, p).clicked() {
@@ -433,7 +486,7 @@ fn render_active_progress_footer(
             actions.push(RowAction::EditDownload(a.id));
         }
         if secondary_button(ui, s.progress.reset, p).clicked() {
-            actions.push(RowAction::Reset(a.id));
+            *pending_reset = true;
         }
         if secondary_button(ui, s.progress.show_in_folder, p).clicked() {
             actions.push(RowAction::OpenFolder(PathBuf::from(&a.save_location)));
@@ -542,10 +595,17 @@ mod tests {
 
         let mut open = HashSet::new();
         open.insert(1);
+        meta.set_reset_pending(1, true);
+        meta.set_reset_pending(2, true);
         meta.retain_open(&open);
         assert_eq!(meta.positions.len(), 1);
         assert!(meta.positions.contains_key(&1));
         assert!(!meta.positions.contains_key(&2));
+        assert!(meta.is_reset_pending(1));
+        assert!(!meta.is_reset_pending(2));
+
+        meta.clear_reset_pending(1);
+        assert!(!meta.is_reset_pending(1));
     }
 
     #[test]
