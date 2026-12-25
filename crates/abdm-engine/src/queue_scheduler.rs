@@ -705,11 +705,26 @@ async fn pause_queue_items(manager: &DownloadManager, queue_id: i64) {
     let Some(queue) = manager.queue_manager().get_queue(queue_id) else {
         return;
     };
-    let active_in_queue: Vec<DownloadId> = queue
-        .queue_items
-        .into_iter()
-        .filter(|&id| manager.get_job_status(id).is_some_and(|s| s.is_active()))
-        .collect();
+    let mut waiting_in_queue = Vec::new();
+    let mut active_in_queue = Vec::new();
+    for id in queue.queue_items {
+        if manager.is_waiting(id) {
+            waiting_in_queue.push(id);
+        } else if manager.get_job_status(id).is_some_and(|s| s.is_active()) {
+            active_in_queue.push(id);
+        }
+    }
+
+    futures_util::future::join_all(waiting_in_queue.into_iter().map(|id| async move {
+        if let Err(e) = manager.pause_internal(id, false).await {
+            tracing::warn!(
+                queue_id,
+                download_id = id,
+                "Failed to pause waiting download on queue stop: {e}"
+            );
+        }
+    }))
+    .await;
 
     futures_util::future::join_all(active_in_queue.into_iter().map(|id| async move {
         if let Err(e) = manager.pause_internal(id, false).await {
@@ -744,10 +759,11 @@ async fn reconcile_single_queue(
             let finished = status == DownloadJobStatus::Finished
                 || job.download_item().status() == DownloadStatus::Completed;
             if !finished {
-                if status.is_active() {
+                let is_waiting = manager.is_waiting(item_id);
+                if status.is_active() || is_waiting {
                     active_ids.insert(item_id);
                 }
-                unfinished_can_resume.insert(item_id, status.can_be_resumed());
+                unfinished_can_resume.insert(item_id, status.can_be_resumed() && !is_waiting);
             }
         }
     }

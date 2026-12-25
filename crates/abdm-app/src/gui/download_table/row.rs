@@ -53,8 +53,7 @@ pub(super) fn render_download_row(
             }
         }
         resp.context_menu(|ui| {
-            if !row.status.is_finished()
-                && !row.status.is_active()
+            if row.status.can_be_resumed()
                 && ui
                     .button(optical_button_text(ui, s.table.menu_resume))
                     .clicked()
@@ -62,7 +61,7 @@ pub(super) fn render_download_row(
                 actions.push(RowAction::Resume(row.id));
                 ui.close_menu();
             }
-            if row.status.is_active()
+            if row.status.can_be_paused()
                 && ui
                     .button(optical_button_text(ui, s.table.menu_pause))
                     .clicked()
