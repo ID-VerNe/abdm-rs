@@ -328,7 +328,10 @@ mod tests {
         let _cleanup = Cleanup(root_subkey.clone());
 
         assert!(!key_exists(RegRoot::CurrentUser, &root_subkey));
-        assert_eq!(get_string(RegRoot::CurrentUser, &child_subkey, None).unwrap(), None);
+        assert_eq!(
+            get_string(RegRoot::CurrentUser, &child_subkey, None).unwrap(),
+            None
+        );
 
         set_value_at_path(&full_child, None, "default-val").unwrap();
         set_value_at_path(&full_child, Some("Greeting"), "你好世界").unwrap();
@@ -340,7 +343,9 @@ mod tests {
             Some("default-val")
         );
         assert_eq!(
-            get_value_at_path(&full_child, Some("Greeting")).unwrap().as_deref(),
+            get_value_at_path(&full_child, Some("Greeting"))
+                .unwrap()
+                .as_deref(),
             Some("你好世界")
         );
         assert_eq!(

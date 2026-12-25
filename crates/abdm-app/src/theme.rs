@@ -412,21 +412,25 @@ pub fn apply_theme(ctx: &egui::Context, kind: AppThemeKind) -> ThemePalette {
     // text-selection mode; editable TextEdit fields keep their own selection.
     style.interaction.selectable_labels = false;
 
-    style
-        .text_styles
-        .insert(TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(18.0, FontFamily::Proportional),
+    );
     style
         .text_styles
         .insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
-    style
-        .text_styles
-        .insert(TextStyle::Button, FontId::new(13.5, FontFamily::Proportional));
-    style
-        .text_styles
-        .insert(TextStyle::Small, FontId::new(11.5, FontFamily::Proportional));
-    style
-        .text_styles
-        .insert(TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace));
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(13.5, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(11.5, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(12.5, FontFamily::Monospace),
+    );
 
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -549,10 +553,7 @@ mod tests {
             ThemePreference::from_id("light_gray"),
             ThemePreference::Light
         );
-        assert_eq!(
-            ThemePreference::from_id("black"),
-            ThemePreference::Obsidian
-        );
+        assert_eq!(ThemePreference::from_id("black"), ThemePreference::Obsidian);
         assert_eq!(
             ThemePreference::from_id("deepocean"),
             ThemePreference::DeepOcean
@@ -589,7 +590,10 @@ mod tests {
     fn wcag_contrast_math_reference_values() {
         let bw = contrast_ratio(Color32::BLACK, Color32::WHITE);
         assert!((bw - 21.0).abs() < 0.05, "expected ~21:1, got {bw:.2}");
-        let same = contrast_ratio(Color32::from_rgb(0x47, 0x91, 0xBF), Color32::from_rgb(0x47, 0x91, 0xBF));
+        let same = contrast_ratio(
+            Color32::from_rgb(0x47, 0x91, 0xBF),
+            Color32::from_rgb(0x47, 0x91, 0xBF),
+        );
         assert!((same - 1.0).abs() < 0.001, "expected 1:1, got {same:.2}");
     }
 
@@ -602,7 +606,11 @@ mod tests {
                 ("on_background/panel_alt", p.on_background, p.panel_alt),
                 ("on_background/selected_bg", p.on_background, p.selected_bg),
                 ("on_surface/surface", p.on_surface, p.surface),
-                ("on_surface/surface_elevated", p.on_surface, p.surface_elevated),
+                (
+                    "on_surface/surface_elevated",
+                    p.on_surface,
+                    p.surface_elevated,
+                ),
                 ("on_surface/hover_bg", p.on_surface, p.hover_bg),
                 ("on_surface/neutral_bg", p.on_surface, p.neutral_bg),
                 ("muted/background", p.muted, p.background),
@@ -613,10 +621,22 @@ mod tests {
                 ("on_primary/primary", p.on_primary, p.primary),
                 ("on_primary/primary_hover", p.on_primary, p.primary_hover),
                 ("on_error/danger_fill", p.on_error, p.danger_fill()),
-                ("on_error/danger_hover_fill", p.on_error, p.danger_hover_fill()),
-                ("primary_variant/background", p.primary_variant, p.background),
+                (
+                    "on_error/danger_hover_fill",
+                    p.on_error,
+                    p.danger_hover_fill(),
+                ),
+                (
+                    "primary_variant/background",
+                    p.primary_variant,
+                    p.background,
+                ),
                 ("primary_variant/surface", p.primary_variant, p.surface),
-                ("primary_variant/surface_elevated", p.primary_variant, p.surface_elevated),
+                (
+                    "primary_variant/surface_elevated",
+                    p.primary_variant,
+                    p.surface_elevated,
+                ),
                 ("success/background", p.success, p.background),
                 ("success/surface", p.success, p.surface),
                 ("success/success_bg", p.success, p.success_bg),
@@ -662,8 +682,16 @@ mod tests {
                     kind
                 );
             }
-            assert_ne!(p.primary_hover, p.primary, "Theme {:?} needs a distinct primary hover fill", kind);
-            assert_ne!(p.control_border, p.border, "Theme {:?} keeps decorative border subtle", kind);
+            assert_ne!(
+                p.primary_hover, p.primary,
+                "Theme {:?} needs a distinct primary hover fill",
+                kind
+            );
+            assert_ne!(
+                p.control_border, p.border,
+                "Theme {:?} keeps decorative border subtle",
+                kind
+            );
         }
     }
 
@@ -701,7 +729,10 @@ mod tests {
                 style.visuals.interact_cursor,
                 Some(egui::CursorIcon::PointingHand)
             );
-            assert_eq!(style.visuals.widgets.inactive.bg_stroke.color, p.control_border);
+            assert_eq!(
+                style.visuals.widgets.inactive.bg_stroke.color,
+                p.control_border
+            );
             let control = CornerRadius::same(CONTROL_CORNER_RADIUS);
             let container = CornerRadius::same(CONTAINER_CORNER_RADIUS);
             for w in [
@@ -711,7 +742,10 @@ mod tests {
                 &style.visuals.widgets.active,
                 &style.visuals.widgets.open,
             ] {
-                assert_eq!(w.corner_radius, control, "theme {kind:?} control corners unified");
+                assert_eq!(
+                    w.corner_radius, control,
+                    "theme {kind:?} control corners unified"
+                );
             }
             assert_eq!(style.visuals.window_corner_radius, container);
             assert_eq!(style.visuals.menu_corner_radius, container);
@@ -772,9 +806,17 @@ mod tests {
 
         for slot in [egui::Theme::Dark, egui::Theme::Light] {
             let style = ctx.style_of(slot);
-            assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 6.0), "{slot:?}");
+            assert_eq!(
+                style.spacing.button_padding,
+                egui::vec2(12.0, 6.0),
+                "{slot:?}"
+            );
             assert_eq!(style.spacing.item_spacing, egui::vec2(8.0, 6.0), "{slot:?}");
-            assert_eq!(style.spacing.interact_size, egui::vec2(44.0, CONTROL_HEIGHT), "{slot:?}");
+            assert_eq!(
+                style.spacing.interact_size,
+                egui::vec2(44.0, CONTROL_HEIGHT),
+                "{slot:?}"
+            );
             assert_eq!(style.spacing.window_margin, Margin::same(14), "{slot:?}");
             assert_eq!(style.text_styles[&TextStyle::Body].size, 13.5, "{slot:?}");
             assert_eq!(style.text_styles[&TextStyle::Button].size, 13.5, "{slot:?}");

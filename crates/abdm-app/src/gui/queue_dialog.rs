@@ -3,8 +3,8 @@ use chrono::NaiveTime;
 use egui::{RichText, Vec2};
 
 use super::widgets::{
-    danger_outline_button, dialog_screen_limit, form_error_label, modal_scrim,
-    optical_button_text, primary_button, secondary_button, section_heading,
+    danger_outline_button, dialog_screen_limit, form_error_label, modal_scrim, optical_button_text,
+    primary_button, secondary_button, section_heading,
 };
 use super::AbdmApp;
 use crate::i18n::Strings;
@@ -170,8 +170,7 @@ impl AbdmApp {
                                 Ok(_) => {
                                     if let Ok(main) = qm.get_main_queue() {
                                         state = QueueDialogState::from_model(&main);
-                                        state.feedback =
-                                            Some((true, s.queue.deleted.to_string()));
+                                        state.feedback = Some((true, s.queue.deleted.to_string()));
                                     }
                                     ctx.request_repaint();
                                 }
@@ -185,7 +184,11 @@ impl AbdmApp {
                             }
                         }
                     } else {
-                        ui.label(RichText::new(s.queue.err_cannot_delete_main).small().color(p.muted));
+                        ui.label(
+                            RichText::new(s.queue.err_cannot_delete_main)
+                                .small()
+                                .color(p.muted),
+                        );
                     }
                 });
 
@@ -195,7 +198,9 @@ impl AbdmApp {
                     .spacing([12.0, 10.0])
                     .show(ui, |ui| {
                         ui.label(s.queue.name);
-                        ui.add(egui::TextEdit::singleline(&mut state.edit_name).desired_width(input_w));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.edit_name).desired_width(input_w),
+                        );
                         ui.end_row();
                         ui.label(s.queue.max_concurrent);
                         ui.add_sized(
@@ -239,11 +244,11 @@ impl AbdmApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if let Some((ok, msg)) = &state.feedback {
-                        ui.label(
-                            RichText::new(msg)
-                                .small()
-                                .color(if *ok { p.success } else { p.error }),
-                        );
+                        ui.label(RichText::new(msg).small().color(if *ok {
+                            p.success
+                        } else {
+                            p.error
+                        }));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if primary_button(ui, s.queue.save, errs.is_empty(), p).clicked() {

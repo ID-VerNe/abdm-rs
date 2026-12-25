@@ -46,11 +46,7 @@ pub struct HttpDownloadItem {
     pub content_length: i64,
     #[serde(default, rename = "dateAdded")]
     pub date_added: i64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "startTime"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "startTime")]
     pub start_time: Option<i64>,
     #[serde(
         default,
@@ -147,11 +143,7 @@ pub struct HlsDownloadItem {
     pub download_page: Option<String>,
     #[serde(default, rename = "dateAdded")]
     pub date_added: i64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "startTime"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "startTime")]
     pub start_time: Option<i64>,
     #[serde(
         default,

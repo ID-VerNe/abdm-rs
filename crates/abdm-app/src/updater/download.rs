@@ -7,9 +7,7 @@ use abdm_engine::HttpDownloaderClient;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
-use super::engine_job::{
-    clear_job_state, has_saved_parts, run_engine_download, stable_job_id,
-};
+use super::engine_job::{clear_job_state, has_saved_parts, run_engine_download, stable_job_id};
 use super::feed::sanitize_asset_name;
 use super::types::UpdateInfo;
 

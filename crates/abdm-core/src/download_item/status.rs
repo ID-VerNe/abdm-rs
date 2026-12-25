@@ -55,10 +55,7 @@ impl DownloadJobStatus {
     pub fn is_active(&self) -> bool {
         matches!(
             self,
-            Self::Downloading
-                | Self::Retrying { .. }
-                | Self::Resuming
-                | Self::PreparingFile { .. }
+            Self::Downloading | Self::Retrying { .. } | Self::Resuming | Self::PreparingFile { .. }
         )
     }
 

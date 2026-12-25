@@ -39,7 +39,8 @@ impl NativeMessagingHost {
 
         loop {
             let received = tokio::task::spawn_blocking(|| {
-                let mut channel = TypeSafeStdioProtocol::new(std::io::stdin().lock(), std::io::sink());
+                let mut channel =
+                    TypeSafeStdioProtocol::new(std::io::stdin().lock(), std::io::sink());
                 channel.receive()
             })
             .await

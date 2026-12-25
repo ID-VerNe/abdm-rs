@@ -402,8 +402,12 @@ impl CoordinatorState {
             .into_iter()
             .map(|q| q.id)
             .collect();
-        self.running_queues.write().retain(|id| existing.contains(id));
-        self.skipped_items.write().retain(|id, _| existing.contains(id));
+        self.running_queues
+            .write()
+            .retain(|id| existing.contains(id));
+        self.skipped_items
+            .write()
+            .retain(|id, _| existing.contains(id));
     }
 
     async fn arm_queue(&mut self, queue: &QueueModel) {
@@ -636,10 +640,12 @@ async fn handle_command(
             let was_active = !state.running_queues.write().insert(queue_id);
             state.skipped_items.write().remove(&queue_id);
             tracing::info!(queue_id, was_active, "Scheduled queue start time reached");
-            let _ = state.queue_event_tx.send(QueueEvent::OnQueueStartTimeReached {
-                queue_id,
-                was_active,
-            });
+            let _ = state
+                .queue_event_tx
+                .send(QueueEvent::OnQueueStartTimeReached {
+                    queue_id,
+                    was_active,
+                });
             reconcile_single_queue(
                 manager,
                 &state.running_queues,
@@ -815,7 +821,11 @@ async fn run_boundary_timer(
     let mut target_ms = match compute_next_boundary_ms(config.clock.as_ref(), &schedule, kind) {
         Ok(ms) => ms,
         Err(e) => {
-            tracing::warn!(queue_id, ?kind, "Cannot compute next scheduled boundary: {e}");
+            tracing::warn!(
+                queue_id,
+                ?kind,
+                "Cannot compute next scheduled boundary: {e}"
+            );
             return;
         }
     };
@@ -958,8 +968,7 @@ mod tests {
 
         let mut keep = q;
         keep.stop_queue_on_empty = false;
-        let plan_keep =
-            plan_queue_starts(&keep, &HashSet::new(), &HashMap::new(), &HashSet::new());
+        let plan_keep = plan_queue_starts(&keep, &HashSet::new(), &HashMap::new(), &HashSet::new());
         assert!(!plan_keep.stop_queue);
     }
 

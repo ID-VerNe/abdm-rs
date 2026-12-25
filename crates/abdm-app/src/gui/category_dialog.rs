@@ -2,8 +2,8 @@ use abdm_core::{normalize_portable_path, Category};
 use egui::{RichText, Vec2};
 
 use super::widgets::{
-    dialog_screen_limit, folder_picker_row_labeled, form_error_label, modal_scrim,
-    primary_button, secondary_button,
+    dialog_screen_limit, folder_picker_row_labeled, form_error_label, modal_scrim, primary_button,
+    secondary_button,
 };
 use super::AbdmApp;
 
@@ -49,7 +49,9 @@ impl AbdmApp {
         let state = initial_id
             .and_then(|cid| cats.iter().find(|c| c.id == cid))
             .map(CategoryDialogState::from_category)
-            .unwrap_or_else(|| CategoryDialogState::new_empty(&self.settings.default_download_folder));
+            .unwrap_or_else(|| {
+                CategoryDialogState::new_empty(&self.settings.default_download_folder)
+            });
         self.category_dialog = Some(state);
     }
 

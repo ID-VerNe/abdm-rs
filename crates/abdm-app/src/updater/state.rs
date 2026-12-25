@@ -113,9 +113,8 @@ impl PersistedUpdateState {
     }
 
     pub fn download_allowed_with(&self, now: u64, throttle_secs: u64) -> bool {
-        self.last_download_at.is_none_or(|last| {
-            now.saturating_sub(last) >= throttle_secs.max(1)
-        })
+        self.last_download_at
+            .is_none_or(|last| now.saturating_sub(last) >= throttle_secs.max(1))
     }
 
     pub fn record_download(&mut self, now: u64) {
@@ -168,9 +167,8 @@ impl PersistedUpdateState {
     }
 
     pub fn periodic_check_due_with(&self, now: u64, interval_secs: u64) -> bool {
-        self.last_checked_at.is_some_and(|last| {
-            now.saturating_sub(last) >= interval_secs.max(1)
-        })
+        self.last_checked_at
+            .is_some_and(|last| now.saturating_sub(last) >= interval_secs.max(1))
     }
 }
 

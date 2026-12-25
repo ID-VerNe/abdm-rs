@@ -29,7 +29,13 @@ fn test_key() -> SigningKey {
 fn manifest_for(version: &str, sums: &str, key: &SigningKey, url: &str, size: usize) -> String {
     let message = format!("abdm-rs release {version}\n{sums}");
     let sig = BASE64.encode(key.sign(message.as_bytes()).to_bytes());
-    let sha = sums.lines().next().unwrap().split_whitespace().next().unwrap();
+    let sha = sums
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
     format!(
         r###"{{
             "schema": 1,
@@ -76,14 +82,26 @@ fn persisted_state_throttle_dismiss_retry_roundtrip_and_corruption() {
     assert!(!state.is_dismissed("0.3.0", 3_000));
 
     state.schedule_retry("0.2.0", 4_000);
-    assert_eq!(state.clone().take_due_retry(4_000 + RETRY_DELAY_SECS - 1), None);
-    assert_eq!(state.take_due_retry(4_000 + RETRY_DELAY_SECS).as_deref(), Some("0.2.0"));
+    assert_eq!(
+        state.clone().take_due_retry(4_000 + RETRY_DELAY_SECS - 1),
+        None
+    );
+    assert_eq!(
+        state.take_due_retry(4_000 + RETRY_DELAY_SECS).as_deref(),
+        Some("0.2.0")
+    );
     assert_eq!(state.take_due_retry(4_000 + RETRY_DELAY_SECS + 1), None);
     state.schedule_retry("0.2.0", 5_000);
     assert!(state.retry.as_ref().is_some_and(|r| r.attempted));
     state.schedule_retry("0.3.0", 5_000);
-    assert_eq!(state.retry.as_ref().map(|r| r.version.as_str()), Some("0.3.0"));
-    assert_eq!(state.take_due_retry(5_000 + RETRY_DELAY_SECS).as_deref(), Some("0.3.0"));
+    assert_eq!(
+        state.retry.as_ref().map(|r| r.version.as_str()),
+        Some("0.3.0")
+    );
+    assert_eq!(
+        state.take_due_retry(5_000 + RETRY_DELAY_SECS).as_deref(),
+        Some("0.3.0")
+    );
     state.clear_retry();
     assert!(state.retry.is_none());
 
@@ -93,7 +111,10 @@ fn persisted_state_throttle_dismiss_retry_roundtrip_and_corruption() {
     assert_eq!(loaded.last_checked_at, Some(1_000));
 
     std::fs::write(&path, "{ not json").unwrap();
-    assert_eq!(PersistedUpdateState::load(&path), PersistedUpdateState::default());
+    assert_eq!(
+        PersistedUpdateState::load(&path),
+        PersistedUpdateState::default()
+    );
 }
 
 #[test]
@@ -115,7 +136,10 @@ fn cleanup_old_installers_removes_stale_and_part_files_but_keeps_newer() {
     assert!(current.exists(), "kept installer must survive");
     assert!(newer.exists(), "newer installer must survive");
     assert!(unrelated.exists(), "unrelated files must survive");
-    assert_eq!(cleanup_old_installers(&dir.path().join("missing"), "0.3.0", None), 0);
+    assert_eq!(
+        cleanup_old_installers(&dir.path().join("missing"), "0.3.0", None),
+        0
+    );
 }
 
 #[derive(Clone)]
@@ -125,10 +149,7 @@ struct TestRoute {
     body: String,
 }
 
-async fn spawn_routes_with<F>(
-    fail_setup: Option<Arc<AtomicBool>>,
-    build: F,
-) -> String
+async fn spawn_routes_with<F>(fail_setup: Option<Arc<AtomicBool>>, build: F) -> String
 where
     F: FnOnce(&str) -> Vec<TestRoute>,
 {
@@ -183,8 +204,16 @@ where
 
 fn update_routes(manifest: String, setup: &str) -> Vec<TestRoute> {
     vec![
-        TestRoute { path: "/update.json".into(), status: 200, body: manifest },
-        TestRoute { path: "/setup.exe".into(), status: 200, body: setup.to_string() },
+        TestRoute {
+            path: "/update.json".into(),
+            status: 200,
+            body: manifest,
+        },
+        TestRoute {
+            path: "/setup.exe".into(),
+            status: 200,
+            body: setup.to_string(),
+        },
     ]
 }
 
@@ -327,18 +356,26 @@ async fn service_auto_downloads_honors_throttle_and_manual_bypasses_it() {
     service2
         .check(CheckTrigger::Startup, true, egui::Context::default())
         .await;
-    assert!(matches!(service2.current_state(), UpdateState::Available(info) if info.version == "0.2.0"));
+    assert!(
+        matches!(service2.current_state(), UpdateState::Available(info) if info.version == "0.2.0")
+    );
     assert_eq!(
         PersistedUpdateState::load(&state_path).last_download_at,
         persisted.last_download_at
     );
-    assert!(!installer.exists(), "throttled startup must not download again");
+    assert!(
+        !installer.exists(),
+        "throttled startup must not download again"
+    );
 
     // Manual checks bypass the throttle and download immediately.
     service2
         .check(CheckTrigger::Manual, true, egui::Context::default())
         .await;
-    assert!(matches!(service2.current_state(), UpdateState::Ready { .. }));
+    assert!(matches!(
+        service2.current_state(),
+        UpdateState::Ready { .. }
+    ));
     assert!(installer.exists());
 }
 
@@ -435,15 +472,24 @@ async fn service_download_failure_schedules_one_retry_and_retry_trigger_recovers
         .await;
     assert!(matches!(service.current_state(), UpdateState::Failed(_)));
     let failed = PersistedUpdateState::load(&state_path);
-    let retry = failed.retry.clone().expect("failed download schedules a retry");
+    let retry = failed
+        .retry
+        .clone()
+        .expect("failed download schedules a retry");
     assert_eq!(retry.version, "0.2.0");
     assert!(!retry.attempted);
     assert!(retry.due_at >= failed.last_download_at.unwrap() + RETRY_DELAY_SECS);
 
     let now = unix_now();
     assert!(!service.take_due_retry(now), "retry must not be due yet");
-    assert!(service.take_due_retry(retry.due_at), "retry should become due");
-    assert!(!service.take_due_retry(retry.due_at + 1), "retry runs at most once");
+    assert!(
+        service.take_due_retry(retry.due_at),
+        "retry should become due"
+    );
+    assert!(
+        !service.take_due_retry(retry.due_at + 1),
+        "retry runs at most once"
+    );
     let after_take = PersistedUpdateState::load(&state_path);
     assert!(after_take.retry.as_ref().is_some_and(|r| r.attempted));
 

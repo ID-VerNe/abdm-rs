@@ -91,8 +91,7 @@ fn is_allowed_origin(origin: &HeaderValue, _req: &RequestParts) -> bool {
                 return true;
             }
             if let Some(port_str) = rest.strip_prefix(':') {
-                return !port_str.is_empty()
-                    && port_str.bytes().all(|b| b.is_ascii_digit());
+                return !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit());
             }
             return false;
         }
@@ -118,10 +117,7 @@ fn is_authorized(headers: &HeaderMap, expected: Option<&str>) -> bool {
     };
     let expected_bytes = expected.as_bytes();
 
-    if let Some(val) = headers
-        .get(API_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(val) = headers.get(API_KEY_HEADER).and_then(|v| v.to_str().ok()) {
         if constant_time_eq(val.trim().as_bytes(), expected_bytes) {
             return true;
         }
@@ -156,10 +152,7 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 }
 
 /// Build the `axum::Router` implementing all AB Download Manager HTTP endpoints.
-pub fn build_router(
-    backend: Arc<dyn IntegrationBackend>,
-    settings: IntegrationSettings,
-) -> Router {
+pub fn build_router(backend: Arc<dyn IntegrationBackend>, settings: IntegrationSettings) -> Router {
     let state = AppState {
         backend,
         dedup: Arc::new(RequestDeduplicator::new(REQUEST_ID_TTL)),
@@ -291,11 +284,7 @@ fn plain_text(status: StatusCode, body: impl Into<String>) -> Response {
         .into_response()
 }
 
-async fn handle_add(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: String,
-) -> Response {
+async fn handle_add(State(state): State<AppState>, headers: HeaderMap, body: String) -> Response {
     if !is_authorized(&headers, state.api_token.as_deref()) {
         return plain_text(StatusCode::UNAUTHORIZED, "Unauthorized");
     }

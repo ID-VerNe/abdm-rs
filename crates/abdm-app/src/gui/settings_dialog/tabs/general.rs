@@ -137,8 +137,7 @@ pub(in crate::gui::settings_dialog) fn render_general_tab(
         } else {
             s.update.check
         };
-        if crate::gui::widgets::secondary_button_enabled(ui, check_label, !update_busy, p)
-            .clicked()
+        if crate::gui::widgets::secondary_button_enabled(ui, check_label, !update_busy, p).clicked()
         {
             draft.check_update_requested = true;
         }

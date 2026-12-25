@@ -170,7 +170,9 @@ mod tests {
         let mut wire = Vec::new();
         {
             let mut proto = StdioProtocol::new(Cursor::new(Vec::<u8>::new()), &mut wire);
-            proto.write_message(r#"{"msg":"你好世界-file.zip"}"#).unwrap();
+            proto
+                .write_message(r#"{"msg":"你好世界-file.zip"}"#)
+                .unwrap();
             proto.write_message(r#"{"msg":"second"}"#).unwrap();
         }
 

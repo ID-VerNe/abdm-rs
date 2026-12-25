@@ -336,8 +336,14 @@ mod tests {
             Duration::from_millis(1),
         )
         .await;
-        assert!(res.is_err(), "expected error on truncated non-concurrent response");
-        assert!(!worker.is_completed(), "truncated part must not be marked completed");
+        assert!(
+            res.is_err(),
+            "expected error on truncated non-concurrent response"
+        );
+        assert!(
+            !worker.is_completed(),
+            "truncated part must not be marked completed"
+        );
     }
 
     #[tokio::test]
@@ -364,7 +370,10 @@ mod tests {
             Duration::from_millis(1),
         )
         .await;
-        assert!(matches!(res, Err(EngineError::ServerPartMismatch { .. })), "got {res:?}");
+        assert!(
+            matches!(res, Err(EngineError::ServerPartMismatch { .. })),
+            "got {res:?}"
+        );
     }
 
     #[tokio::test]

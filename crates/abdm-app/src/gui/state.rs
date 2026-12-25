@@ -577,7 +577,7 @@ impl AbdmApp {
     }
 
     pub(super) fn handle_incoming_events(&mut self, ctx: &egui::Context) {
-let s = self.strings;
+        let s = self.strings;
         let mut needs_refresh = false;
         for ev in self.ui_events.drain() {
             match ev {
@@ -752,17 +752,11 @@ let s = self.strings;
         if space {
             let any_pausable = selected_rows.iter().any(|r| r.status.can_be_paused());
             if any_pausable {
-                for row in selected_rows
-                    .iter()
-                    .filter(|r| r.status.can_be_paused())
-                {
+                for row in selected_rows.iter().filter(|r| r.status.can_be_paused()) {
                     self.spawn_pause(row.id);
                 }
             } else {
-                for row in selected_rows
-                    .iter()
-                    .filter(|r| r.status.can_be_resumed())
-                {
+                for row in selected_rows.iter().filter(|r| r.status.can_be_resumed()) {
                     self.spawn_resume(row.id);
                 }
             }
@@ -1170,9 +1164,14 @@ mod tests {
             SortColumn::DateAdded,
             SortOrder::Desc,
             || {
-                build_rows_from_snapshot(&snapshot, &HashMap::new(), &item_cats, "None", false, &|_| {
-                    None
-                })
+                build_rows_from_snapshot(
+                    &snapshot,
+                    &HashMap::new(),
+                    &item_cats,
+                    "None",
+                    false,
+                    &|_| None,
+                )
             },
         );
         assert_eq!(cache.rows_rebuilds, 1);
@@ -1221,9 +1220,14 @@ mod tests {
             SortColumn::DateAdded,
             SortOrder::Desc,
             || {
-                build_rows_from_snapshot(&snap2, &HashMap::new(), &item_cats, "None", false, &|_| {
-                    None
-                })
+                build_rows_from_snapshot(
+                    &snap2,
+                    &HashMap::new(),
+                    &item_cats,
+                    "None",
+                    false,
+                    &|_| None,
+                )
             },
         );
         assert_eq!(cache.rows_rebuilds, 2);

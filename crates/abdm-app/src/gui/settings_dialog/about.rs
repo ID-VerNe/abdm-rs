@@ -84,7 +84,11 @@ pub(super) fn render_about_tab(
     });
     ui.add_space(2.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(s.about.log_folder_label).small().color(p.muted));
+        ui.label(
+            RichText::new(s.about.log_folder_label)
+                .small()
+                .color(p.muted),
+        );
         ui.label(
             RichText::new(logs_dir.display().to_string())
                 .small()

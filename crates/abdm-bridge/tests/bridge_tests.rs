@@ -40,7 +40,10 @@ impl RecordingBackend {
 
 #[async_trait]
 impl IntegrationBackend for RecordingBackend {
-    async fn add_download_ui(&self, request: AddDownloadsFromIntegration) -> abdm_bridge::Result<()> {
+    async fn add_download_ui(
+        &self,
+        request: AddDownloadsFromIntegration,
+    ) -> abdm_bridge::Result<()> {
         self.ui_adds.lock().unwrap().push(request);
         Ok(())
     }
@@ -195,7 +198,10 @@ async fn http_endpoints_and_status_codes_and_content_types() {
     // CORS preflight OPTIONS /add
     let resp = http
         .request(reqwest::Method::OPTIONS, format!("{base}/add"))
-        .header("origin", "chrome-extension://bbobopahenonfdgjgaleledndnnfhooj")
+        .header(
+            "origin",
+            "chrome-extension://bbobopahenonfdgjgaleledndnnfhooj",
+        )
         .header("access-control-request-method", "POST")
         .header("access-control-request-headers", "content-type,x-api-key")
         .send()
@@ -375,7 +381,8 @@ async fn end_to_end_native_messaging_forwards_to_live_http_bridge() {
     // 3. Encode ping + add (with CJK suggestedName) + unknown action into a binary stdio stream
     let mut input_bytes = Vec::new();
     {
-        let mut writer = TypeSafeStdioProtocol::new(Cursor::new(Vec::<u8>::new()), &mut input_bytes);
+        let mut writer =
+            TypeSafeStdioProtocol::new(Cursor::new(Vec::<u8>::new()), &mut input_bytes);
         writer
             .send(&NativeMessagingMessage {
                 id: "B_ping".into(),
@@ -391,10 +398,7 @@ async fn end_to_end_native_messaging_forwards_to_live_http_bridge() {
             items: vec![DownloadCredentialsFromIntegration::Http(
                 HttpDownloadCredentialsFromIntegration {
                     link: "https://cdn.example.com/archive.tar.gz".into(),
-                    headers: Some(BTreeMap::from([(
-                        "Cookie".into(),
-                        "sid=xyz".into(),
-                    )])),
+                    headers: Some(BTreeMap::from([("Cookie".into(), "sid=xyz".into())])),
                     download_page: Some("https://cdn.example.com/index.html".into()),
                     suggested_name: Some("测试压缩包.tar.gz".into()),
                 },
@@ -688,7 +692,10 @@ async fn bridge_client_reports_offline_server_transport_errors() {
     let client = BridgeClient::new(port).unwrap();
     assert!(!client.check_server().await);
     assert!(matches!(client.ping().await, Err(BridgeError::Http(_))));
-    assert!(matches!(client.list_queues().await, Err(BridgeError::Http(_))));
+    assert!(matches!(
+        client.list_queues().await,
+        Err(BridgeError::Http(_))
+    ));
 
     let add = AddDownloadsFromIntegration {
         items: vec![DownloadCredentialsFromIntegration::http(
@@ -746,7 +753,10 @@ async fn bridge_client_maps_non_success_and_invalid_payloads() {
         client.ping().await,
         Err(BridgeError::Backend(msg)) if msg.contains("unexpected /ping response")
     ));
-    assert!(matches!(client.list_queues().await, Err(BridgeError::Json(_))));
+    assert!(matches!(
+        client.list_queues().await,
+        Err(BridgeError::Json(_))
+    ));
     assert!(!client.check_server().await);
     assert!(client.send_add(&add).await.is_ok());
     assert!(client.start_headless_download(&sample_task()).await.is_ok());
@@ -799,7 +809,10 @@ async fn http_backend_adapter_forwards_requests_to_running_server() {
         request_id: Some("req-1".into()),
     };
     adapter.add_download_ui(add).await.unwrap();
-    assert_eq!(adapter.add_download_headless(sample_task()).await.unwrap(), 0);
+    assert_eq!(
+        adapter.add_download_headless(sample_task()).await.unwrap(),
+        0
+    );
     assert!(adapter.list_queues().await.unwrap().is_empty());
 
     // Offline target: adapter reports no integration port.

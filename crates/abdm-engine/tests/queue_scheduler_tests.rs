@@ -224,8 +224,7 @@ async fn scheduled_start_fires_enforces_max_concurrent_and_stops_on_empty() {
         enabled_end_time: false,
     };
 
-    let (manager, _qs) =
-        build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
+    let (manager, _qs) = build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
     let mut q_rx = manager.subscribe_queue_events();
     manager.boot().await.unwrap();
 
@@ -356,8 +355,7 @@ async fn scheduled_stop_pauses_only_items_in_that_queue() {
     );
 
     wait_until(Duration::from_secs(2), || {
-        !manager.is_queue_running(11)
-            && !manager.get_job_status(d_a).is_some_and(|s| s.is_active())
+        !manager.is_queue_running(11) && !manager.get_job_status(d_a).is_some_and(|s| s.is_active())
     })
     .await;
 
@@ -390,8 +388,7 @@ async fn overnight_window_starts_on_enabled_day_and_stops_next_morning() {
         enabled_end_time: true,
     };
 
-    let (manager, _qs) =
-        build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
+    let (manager, _qs) = build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
     let mut q_rx = manager.subscribe_queue_events();
     manager.boot().await.unwrap();
 
@@ -430,8 +427,7 @@ async fn overnight_window_starts_on_enabled_day_and_stops_next_morning() {
         }
     );
     wait_until(Duration::from_secs(2), || {
-        !manager.is_queue_running(11)
-            && !manager.get_job_status(d1).is_some_and(|s| s.is_active())
+        !manager.is_queue_running(11) && !manager.get_job_status(d1).is_some_and(|s| s.is_active())
     })
     .await;
 
@@ -444,8 +440,7 @@ async fn editing_schedule_and_deleting_queue_updates_and_cancels_timers_immediat
     // Monday 2026-01-05 02:00:00 UTC
     let clock = ManualClock::new(utc_dt(2026, 1, 5, 2, 0, 0));
 
-    let (manager, _qs) =
-        build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![]).await;
+    let (manager, _qs) = build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![]).await;
     let mut q_rx = manager.subscribe_queue_events();
     manager.boot().await.unwrap();
 
@@ -515,8 +510,7 @@ async fn clock_jump_recovery_recalculates_before_boundary_and_skips_stale_past_b
         enabled_end_time: false,
     };
 
-    let (manager, _qs) =
-        build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
+    let (manager, _qs) = build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
     let mut q_rx = manager.subscribe_queue_events();
     manager.boot().await.unwrap();
     tokio::time::sleep(Duration::from_millis(40)).await;
@@ -587,8 +581,7 @@ async fn manual_pause_and_stop_are_respected_and_shutdown_is_clean() {
         enabled_end_time: true,
     };
 
-    let (manager, _qs) =
-        build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
+    let (manager, _qs) = build_manager(&tmp.path().join("data"), Arc::clone(&clock), vec![q]).await;
     manager.boot().await.unwrap();
 
     // Mid-window boot must NOT auto-start the queue.

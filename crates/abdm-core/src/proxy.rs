@@ -60,10 +60,7 @@ impl ProxyRules {
     /// Parse the space-separated bypass patterns edited in the settings UI.
     pub fn from_whitespace_separated(raw: &str) -> Self {
         Self {
-            exclude_url_patterns: raw
-                .split_whitespace()
-                .map(ToOwned::to_owned)
-                .collect(),
+            exclude_url_patterns: raw.split_whitespace().map(ToOwned::to_owned).collect(),
         }
     }
 
@@ -201,11 +198,7 @@ mod tests {
         assert_eq!(rules.to_whitespace_separated(), "");
 
         let rules = ProxyRules {
-            exclude_url_patterns: vec![
-                String::new(),
-                "  ".to_string(),
-                "localhost:*".to_string(),
-            ],
+            exclude_url_patterns: vec![String::new(), "  ".to_string(), "localhost:*".to_string()],
         };
         assert!(!rules.is_excluded("https://example.com/"));
         assert!(rules.is_excluded("http://localhost:8080/"));

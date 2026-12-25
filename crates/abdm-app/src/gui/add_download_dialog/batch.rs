@@ -241,8 +241,12 @@ fn resolve_wildcard_range(spec: &WildcardSpec) -> Result<(&str, ResolvedRange), 
             if end_s.is_empty() || !end_s.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(WildcardError::InvalidEnd);
             }
-            let start = start_s.parse::<u64>().map_err(|_| WildcardError::InvalidStart)?;
-            let end = end_s.parse::<u64>().map_err(|_| WildcardError::InvalidEnd)?;
+            let start = start_s
+                .parse::<u64>()
+                .map_err(|_| WildcardError::InvalidStart)?;
+            let end = end_s
+                .parse::<u64>()
+                .map_err(|_| WildcardError::InvalidEnd)?;
             if start > end {
                 return Err(WildcardError::ReversedRange);
             }
@@ -429,7 +433,8 @@ impl BatchDownloadRow {
         if self.filename.trim().is_empty() {
             return;
         }
-        if let Some(cat) = auto_categorize(categories, self.filename.trim(), Some(self.url.trim())) {
+        if let Some(cat) = auto_categorize(categories, self.filename.trim(), Some(self.url.trim()))
+        {
             if !self.category_manual {
                 self.category_id = Some(cat.id);
             }

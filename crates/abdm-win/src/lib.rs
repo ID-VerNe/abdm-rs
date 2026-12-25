@@ -21,5 +21,5 @@ pub use keep_awake::KeepAwakeGuard;
 pub use proxy::SystemProxySettings;
 pub use registry::RegRoot;
 pub use shell::DiskSpaceInfo;
-pub use tray::{TrayCommand, TrayIcon, TrayLabels};
 pub use single_instance::SingleInstanceGuard;
+pub use tray::{TrayCommand, TrayIcon, TrayLabels};

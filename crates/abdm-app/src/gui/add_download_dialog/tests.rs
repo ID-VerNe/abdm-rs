@@ -14,12 +14,8 @@ use crate::i18n::{get, Locale};
 fn url_change_auto_populates_filename_category_folder_and_schedules_probe() {
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
-    let mut state = AddDialogState::from_prefill(
-        AddDownloadPrefill::from_url(""),
-        dl_dir,
-        8,
-        &cats,
-    );
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
     assert!(state.filename.is_empty());
     assert!(state.category_id.is_none());
     assert!(state.auto_probe_due.is_none());
@@ -216,14 +212,20 @@ fn wildcard_enforces_1000_item_cap_and_rejects_invalid_specs() {
         pattern: "https://example.com/fixed.bin".into(),
         ..ok_1000.clone()
     };
-    assert_eq!(expand_wildcard(&no_star), Err(WildcardError::MissingWildcard));
+    assert_eq!(
+        expand_wildcard(&no_star),
+        Err(WildcardError::MissingWildcard)
+    );
 
     let reversed = WildcardSpec {
         start: "10".into(),
         end: "5".into(),
         ..ok_1000.clone()
     };
-    assert_eq!(expand_wildcard(&reversed), Err(WildcardError::ReversedRange));
+    assert_eq!(
+        expand_wildcard(&reversed),
+        Err(WildcardError::ReversedRange)
+    );
 
     let bad_scheme = WildcardSpec {
         pattern: "ftp://example.com/f_*.bin".into(),
@@ -245,7 +247,8 @@ fn multi_prefills_open_review_table_preserving_browser_metadata_without_auto_pro
     let mut p1 = AddDownloadPrefill::from_url("https://example.com/a.zip");
     p1.suggested_name = Some("bad:name?.zip".into());
     p1.download_page = Some("https://example.com/page1".into());
-    p1.headers.insert("Authorization".into(), "Bearer tok1".into());
+    p1.headers
+        .insert("Authorization".into(), "Bearer tok1".into());
 
     let mut p2 = AddDownloadPrefill::from_url("https://example.com/stream.m3u8");
     p2.download_page = Some("https://example.com/watch".into());
@@ -262,7 +265,10 @@ fn multi_prefills_open_review_table_preserving_browser_metadata_without_auto_pro
     assert!(!state.batch_items[0].filename.contains(':'));
     assert!(!state.batch_items[0].filename.contains('?'));
     assert_eq!(
-        state.batch_items[0].headers.get("Authorization").map(String::as_str),
+        state.batch_items[0]
+            .headers
+            .get("Authorization")
+            .map(String::as_str),
         Some("Bearer tok1")
     );
     assert_eq!(
@@ -274,7 +280,10 @@ fn multi_prefills_open_review_table_preserving_browser_metadata_without_auto_pro
     assert!(state.batch_items[1].selected);
     assert!(state.batch_items[1].is_hls);
     assert_eq!(
-        state.batch_items[1].headers.get("Cookie").map(String::as_str),
+        state.batch_items[1]
+            .headers
+            .get("Cookie")
+            .map(String::as_str),
         Some("sid=abc")
     );
     assert_eq!(
@@ -309,12 +318,8 @@ fn import_url_list_text_loads_into_review_table_and_reports_skipped() {
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
     let s = get(Locale::En);
-    let mut state = AddDialogState::from_prefill(
-        AddDownloadPrefill::from_url(""),
-        dl_dir,
-        8,
-        &cats,
-    );
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
     let loaded = state.import_url_list_text(
         "https://example.com/a.zip\nnot_a_url\nhttps://example.com/b.zip\n",
         dl_dir,
@@ -335,12 +340,8 @@ fn load_wildcard_into_batch_populates_review_table_and_switches_mode() {
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
     let s = get(Locale::En);
-    let mut state = AddDialogState::from_prefill(
-        AddDownloadPrefill::from_url(""),
-        dl_dir,
-        8,
-        &cats,
-    );
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
     state.mode = AddDialogMode::Wildcard;
     state.wildcard = WildcardSpec {
         pattern: "https://example.com/part_*.zip".into(),
@@ -401,12 +402,8 @@ fn validate_reports_missing_or_invalid_fields() {
     let s = get(Locale::En);
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
-    let mut state = AddDialogState::from_prefill(
-        AddDownloadPrefill::from_url(""),
-        dl_dir,
-        8,
-        &cats,
-    );
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
 
     assert_eq!(state.validate(s), vec![s.add_dialog.err_url_empty]);
 
@@ -427,12 +424,8 @@ fn validate_accepts_valid_url_folder_and_headers() {
     let s = get(Locale::En);
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
-    let mut state = AddDialogState::from_prefill(
-        AddDownloadPrefill::from_url(""),
-        dl_dir,
-        8,
-        &cats,
-    );
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
     state.url = "  https://example.com/file.bin  ".into();
     state.headers_text = "Referer: https://example.com/\n\n  User-Agent: MyUA  \n".into();
     assert!(state.validate(s).is_empty());
@@ -442,15 +435,10 @@ fn validate_accepts_valid_url_folder_and_headers() {
 fn parsed_headers_skips_blank_and_invalid_lines() {
     let dl_dir = r"C:\Downloads\ABDM";
     let cats = default_categories(Path::new(dl_dir));
-    let mut state = AddDialogState::from_prefill(
-        AddDownloadPrefill::from_url(""),
-        dl_dir,
-        8,
-        &cats,
-    );
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
     state.headers_text =
-        "Accept: */*\n\n  Referer: https://example.com/  \n: missing-key\nno colon here\n"
-            .into();
+        "Accept: */*\n\n  Referer: https://example.com/  \n: missing-key\nno colon here\n".into();
 
     let headers = state.parsed_headers();
     assert_eq!(headers.len(), 2);

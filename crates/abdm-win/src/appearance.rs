@@ -98,7 +98,10 @@ mod tests {
 
     #[test]
     fn normalize_locale_env_values() {
-        assert_eq!(normalize_locale_tag("zh_CN.UTF-8").as_deref(), Some("zh-CN"));
+        assert_eq!(
+            normalize_locale_tag("zh_CN.UTF-8").as_deref(),
+            Some("zh-CN")
+        );
         assert_eq!(normalize_locale_tag("en_US@euro").as_deref(), Some("en-US"));
         assert_eq!(normalize_locale_tag("C"), None);
         assert_eq!(normalize_locale_tag("POSIX.UTF-8"), None);
@@ -131,7 +134,10 @@ mod tests {
     fn system_locale_returns_non_empty_bcp47_tag() {
         let locale = system_locale().expect("expected Windows user default locale");
         assert!(!locale.trim().is_empty());
-        assert!(!locale.contains('_'), "expected BCP-47 hyphenated tag, got {locale}");
+        assert!(
+            !locale.contains('_'),
+            "expected BCP-47 hyphenated tag, got {locale}"
+        );
     }
 
     #[cfg(windows)]

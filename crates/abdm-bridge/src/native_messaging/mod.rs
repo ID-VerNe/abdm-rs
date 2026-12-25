@@ -10,9 +10,9 @@ pub mod router;
 pub mod stdio;
 
 pub use extension_install::{
-    external_extension_subkey, install_store_extension,
-    install_store_extension_with_registry_root, query_official_store_extension,
-    query_store_extension, query_store_extension_with_registry_root, uninstall_store_extension,
+    external_extension_subkey, install_store_extension, install_store_extension_with_registry_root,
+    query_official_store_extension, query_store_extension,
+    query_store_extension_with_registry_root, uninstall_store_extension,
     uninstall_store_extension_with_registry_root, validate_chrome_extension_id,
     ExtensionRegistrationStatus,
 };

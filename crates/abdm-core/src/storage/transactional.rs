@@ -98,7 +98,9 @@ const RENAME_BACKOFF_MS: [u64; 5] = [20, 40, 80, 120, 200];
 /// Atomically renames `from` to `to` with bounded retry backoff for transient
 /// Windows AV/indexer sharing violations. Must be run on a blocking thread.
 fn rename_atomic_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
-    rename_atomic_with_retry_impl(from, to, &RENAME_BACKOFF_MS, |src, dst| fs::rename(src, dst))
+    rename_atomic_with_retry_impl(from, to, &RENAME_BACKOFF_MS, |src, dst| {
+        fs::rename(src, dst)
+    })
 }
 
 fn rename_atomic_with_retry_impl<F>(
@@ -140,11 +142,8 @@ mod tests {
     #[test]
     fn rename_atomic_retries_until_success() {
         let mut attempts = 0usize;
-        let res = rename_atomic_with_retry_impl(
-            Path::new("a"),
-            Path::new("b"),
-            &[1, 1, 1],
-            |_, _| {
+        let res =
+            rename_atomic_with_retry_impl(Path::new("a"), Path::new("b"), &[1, 1, 1], |_, _| {
                 attempts += 1;
                 if attempts < 3 {
                     Err(std::io::Error::new(
@@ -154,8 +153,7 @@ mod tests {
                 } else {
                     Ok(())
                 }
-            },
-        );
+            });
         assert!(res.is_ok());
         assert_eq!(attempts, 3);
     }
@@ -163,18 +161,13 @@ mod tests {
     #[test]
     fn rename_atomic_exhausts_all_retries() {
         let mut attempts = 0usize;
-        let res = rename_atomic_with_retry_impl(
-            Path::new("a"),
-            Path::new("b"),
-            &[1, 1],
-            |_, _| {
-                attempts += 1;
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "still locked",
-                ))
-            },
-        );
+        let res = rename_atomic_with_retry_impl(Path::new("a"), Path::new("b"), &[1, 1], |_, _| {
+            attempts += 1;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "still locked",
+            ))
+        });
         assert!(res.is_err());
         assert_eq!(attempts, 3);
     }

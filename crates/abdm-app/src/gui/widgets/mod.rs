@@ -14,8 +14,8 @@ use egui::{Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense,
 use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS, CONTROL_HEIGHT};
 use crate::view_model::{RowStatusKind, SidebarFilter};
 
-pub use buttons::*;
 use buttons::paint_focus_ring;
+pub use buttons::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SelectGesture {
@@ -84,13 +84,7 @@ pub fn dialog_footer_divider(ui: &mut egui::Ui, p: ThemePalette) {
 }
 
 /// Persistent inline status banner for unsaved changes, warnings, or errors.
-pub fn inline_banner(
-    ui: &mut egui::Ui,
-    text: &str,
-    fg: Color32,
-    bg: Color32,
-    border: Color32,
-) {
+pub fn inline_banner(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32, border: Color32) {
     egui::Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, border))
@@ -171,8 +165,13 @@ pub fn progress_bar(
             let font = FontId::monospace(11.0);
             // Draw base text in high-contrast surface foreground, then overlay clipped
             // contrasting text inside the filled segment so mid-bar splits stay readable.
-            ui.painter()
-                .text(rect.center(), Align2::CENTER_CENTER, text, font.clone(), p.on_surface);
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                text,
+                font.clone(),
+                p.on_surface,
+            );
             let on_fill = p.readable_on(color);
             ui.painter().with_clip_rect(fill_rect).text(
                 rect.center(),
@@ -243,7 +242,9 @@ pub fn status_badge(
     };
     let galley = optical_button_text(
         ui,
-        RichText::new(txt).font(FontId::proportional(11.5)).color(fg),
+        RichText::new(txt)
+            .font(FontId::proportional(11.5))
+            .color(fg),
     )
     .into_galley(
         ui,
@@ -365,10 +366,7 @@ pub fn sidebar_item(
         max_text_w,
     );
     let galley = optical_galley(ui, galley);
-    let text_pos = egui::pos2(
-        rect.left() + 12.0,
-        rect.center().y - galley.size().y * 0.5,
-    );
+    let text_pos = egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y * 0.5);
     ui.painter().galley(text_pos, galley, text_color);
 
     paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
@@ -436,7 +434,8 @@ pub fn render_segmented_part_bar_labeled(
         } else {
             (inner.width() * weight).max(1.0)
         };
-        let seg_rect = Rect::from_min_size(egui::pos2(x, inner.top()), Vec2::new(seg_w, inner.height()));
+        let seg_rect =
+            Rect::from_min_size(egui::pos2(x, inner.top()), Vec2::new(seg_w, inner.height()));
         let pct = part.percent.unwrap_or(0).clamp(0, 100);
         let prog = pct as f32 / 100.0;
         let col = match part.status {
@@ -629,7 +628,11 @@ mod tests {
                 .map(|(_, v)| *v)
                 .unwrap_or_else(|| panic!("missing {name}: {heights:?}"))
         };
-        assert_eq!(h("chip"), 20.0, "status chip fits the 24px status-bar inner height");
+        assert_eq!(
+            h("chip"),
+            20.0,
+            "status chip fits the 24px status-bar inner height"
+        );
         assert_eq!(
             h("badge"),
             h("chip"),
@@ -650,7 +653,9 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 heights.push((
                     "badge",
-                    status_badge(ui, true, "Registered", "Not registered", p).rect.height(),
+                    status_badge(ui, true, "Registered", "Not registered", p)
+                        .rect
+                        .height(),
                 ));
                 heights.push(("tab", tab_button(ui, "General", true, p).rect.height()));
                 heights.push(("primary", primary_button(ui, "Save", true, p).rect.height()));
@@ -694,8 +699,7 @@ mod tests {
                     .fixed_size(win_size)
                     .show(ctx, |ui| {
                         let resp = ui.add(
-                            egui::Button::new("OK")
-                                .min_size(win_size - Vec2::new(16.0, 16.0)),
+                            egui::Button::new("OK").min_size(win_size - Vec2::new(16.0, 16.0)),
                         );
                         if resp.clicked() {
                             *clicked = true;

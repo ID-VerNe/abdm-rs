@@ -7,9 +7,7 @@
 use crate::destination::{SegmentedDownloadDestination, SimpleDownloadDestination};
 use crate::error::{EngineError, EngineResult};
 use crate::job::{JobContext, JobEvent};
-use abdm_core::{
-    DownloadId, DownloadItem, DownloadJobStatus, DownloadStatus, Parts, SpeedLimiter,
-};
+use abdm_core::{DownloadId, DownloadItem, DownloadJobStatus, DownloadStatus, Parts, SpeedLimiter};
 use parking_lot::{Mutex, RwLock};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,11 +115,17 @@ pub(crate) async fn persist_item_and_parts(
 ) -> EngineResult<()> {
     let _guard = save_lock.lock().await;
     if let Err(e) = ctx.download_storage.update(&item).await {
-        tracing::warn!(download_id = id, "Failed to persist download item state: {e}");
+        tracing::warn!(
+            download_id = id,
+            "Failed to persist download item state: {e}"
+        );
         return Err(e.into());
     }
     if let Err(e) = ctx.part_storage.set_parts(id, &parts).await {
-        tracing::warn!(download_id = id, "Failed to persist download parts state: {e}");
+        tracing::warn!(
+            download_id = id,
+            "Failed to persist download parts state: {e}"
+        );
         return Err(e.into());
     }
     Ok(())
@@ -145,7 +149,10 @@ pub(crate) async fn mark_job_paused<F, P>(
     };
     is_active.store(false, Ordering::Release);
     if let Err(e) = persist.await {
-        tracing::warn!(download_id = item_snap.id(), "Failed to persist paused download state: {e}");
+        tracing::warn!(
+            download_id = item_snap.id(),
+            "Failed to persist paused download state: {e}"
+        );
     }
     let _ = ctx.event_tx.send(JobEvent::Paused(item_snap));
 }
@@ -170,7 +177,10 @@ pub(crate) async fn mark_job_failed<F, P>(
     };
     is_active.store(false, Ordering::Release);
     if let Err(e) = persist.await {
-        tracing::warn!(download_id = item_snap.id(), "Failed to persist failed download state: {e}");
+        tracing::warn!(
+            download_id = item_snap.id(),
+            "Failed to persist failed download state: {e}"
+        );
     }
     let _ = ctx.event_tx.send(JobEvent::Failed {
         item: item_snap,
@@ -189,7 +199,11 @@ pub(crate) fn set_file_mtime(path: &Path, timestamp_ms: i64) -> std::io::Result<
 }
 
 /// Helper mapping a part worker error to `TooManyError` once `max_tries` is hit.
-pub(crate) fn classify_worker_error(err: EngineError, tries: u32, max_tries: u32) -> (bool, EngineError) {
+pub(crate) fn classify_worker_error(
+    err: EngineError,
+    tries: u32,
+    max_tries: u32,
+) -> (bool, EngineError) {
     if tries >= max_tries {
         (
             false,
@@ -335,13 +349,13 @@ mod tests {
 
         // After completing 16 KiB total, global should still have ~84 KiB of its 100 KiB burst
         // available (not ~76 KiB from leaking 8 KiB).
-        assert_eq!(
-            global.bytes_per_second(),
-            100_000
-        );
+        assert_eq!(global.bytes_per_second(), 100_000);
         // Check with deterministic state: acquiring 80 KiB immediately should succeed.
         let grant = global.acquire(80_000).await;
-        assert!(grant >= 70_000, "expected >= 70000 bytes remaining on global, got {grant}");
+        assert!(
+            grant >= 70_000,
+            "expected >= 70000 bytes remaining on global, got {grant}"
+        );
     }
 
     #[tokio::test]
@@ -380,15 +394,30 @@ mod tests {
             status_code: 503,
             message: "Service Unavailable".to_string(),
         };
-        assert!(handle_worker_retry(1, WorkerTarget::Part(0), retryable, &mut tries, 2, "part failed").is_none());
+        assert!(handle_worker_retry(
+            1,
+            WorkerTarget::Part(0),
+            retryable,
+            &mut tries,
+            2,
+            "part failed"
+        )
+        .is_none());
         assert_eq!(tries, 1);
 
         let retryable_again = EngineError::HttpStatus {
             status_code: 503,
             message: "Service Unavailable".to_string(),
         };
-        let err = handle_worker_retry(1, WorkerTarget::Segment(3), retryable_again, &mut tries, 2, "seg failed")
-            .expect("second attempt should hit max_tries");
+        let err = handle_worker_retry(
+            1,
+            WorkerTarget::Segment(3),
+            retryable_again,
+            &mut tries,
+            2,
+            "seg failed",
+        )
+        .expect("second attempt should hit max_tries");
         assert_eq!(tries, 2);
         assert!(matches!(err, EngineError::TooManyError { .. }));
 
@@ -397,10 +426,23 @@ mod tests {
             status_code: 404,
             message: "Not Found".to_string(),
         };
-        let err = handle_worker_retry(1, WorkerTarget::Part(1), fatal, &mut fatal_tries, 5, "fatal")
-            .expect("404 should not be retried");
+        let err = handle_worker_retry(
+            1,
+            WorkerTarget::Part(1),
+            fatal,
+            &mut fatal_tries,
+            5,
+            "fatal",
+        )
+        .expect("404 should not be retried");
         assert_eq!(fatal_tries, 1);
-        assert!(matches!(err, EngineError::HttpStatus { status_code: 404, .. }));
+        assert!(matches!(
+            err,
+            EngineError::HttpStatus {
+                status_code: 404,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

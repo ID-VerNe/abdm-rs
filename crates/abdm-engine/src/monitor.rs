@@ -268,7 +268,10 @@ pub fn build_processing_state(
     let progress = snap.downloaded_bytes.max(0);
     let percent = if snap.is_hls && (content_length == LENGTH_UNKNOWN || content_length <= 0) {
         if snap.total_segments > 0 {
-            Some(((snap.completed_segments as f64 / snap.total_segments as f64) * 100.0).clamp(0.0, 100.0) as u8)
+            Some(
+                ((snap.completed_segments as f64 / snap.total_segments as f64) * 100.0)
+                    .clamp(0.0, 100.0) as u8,
+            )
         } else {
             None
         }
@@ -498,9 +501,7 @@ async fn collect_snapshot(
                 total_speed = total_speed.saturating_add(eta_speed);
             }
             let is_waiting = !js.status.is_active() && waiting_ids.contains(&id);
-            active.push(build_processing_state(
-                js, inst, avg, eta_speed, is_waiting,
-            ));
+            active.push(build_processing_state(js, inst, avg, eta_speed, is_waiting));
         }
         tr.retain_ids(&active_ids);
     }

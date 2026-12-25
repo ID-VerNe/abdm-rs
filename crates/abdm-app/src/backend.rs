@@ -471,9 +471,7 @@ mod tests {
     use abdm_bridge::models::{
         AddDownloadOptionsFromIntegration, HttpDownloadCredentialsFromIntegration,
     };
-    use abdm_core::{
-        default_categories, rebase_category_paths, DownloadSettings, StoragePaths,
-    };
+    use abdm_core::{default_categories, rebase_category_paths, DownloadSettings, StoragePaths};
     use abdm_engine::{DownloadManagerConfig, HttpClientConfig};
     use std::collections::BTreeMap;
     use std::time::Duration;
@@ -724,12 +722,8 @@ mod tests {
             Arc::new(AtomicU16::new(15151)),
         );
 
-        let (name, folder, category_id) = backend.resolve_name_and_folder(
-            "https://example.com/setup.exe",
-            None,
-            None,
-            None,
-        );
+        let (name, folder, category_id) =
+            backend.resolve_name_and_folder("https://example.com/setup.exe", None, None, None);
         assert_eq!(name, "setup.exe");
         assert_eq!(category_id, Some(1));
         assert_eq!(
@@ -772,16 +766,15 @@ mod tests {
         );
 
         let downloads_root = abdm_core::default_download_dir().join("ABDM");
-        let (_, category_folder, category_id) = backend.resolve_name_and_folder(
-            "https://example.com/setup.exe",
-            None,
-            None,
-            None,
-        );
+        let (_, category_folder, category_id) =
+            backend.resolve_name_and_folder("https://example.com/setup.exe", None, None, None);
         assert_eq!(category_id, Some(1));
         assert_eq!(
             category_folder,
-            downloads_root.join("Programs").to_string_lossy().into_owned()
+            downloads_root
+                .join("Programs")
+                .to_string_lossy()
+                .into_owned()
         );
 
         let (_, fallback_folder, category_id) =

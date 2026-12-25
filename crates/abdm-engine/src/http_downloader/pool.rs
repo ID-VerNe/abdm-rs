@@ -92,7 +92,8 @@ fn pick_next_or_split(
         .filter(|p| !p.is_completed() && p.split.can_split())
         .cloned()
         .collect();
-    candidates.sort_by_key(|p| std::cmp::Reverse(p.snapshot_part().remaining_length().unwrap_or(0)));
+    candidates
+        .sort_by_key(|p| std::cmp::Reverse(p.snapshot_part().remaining_length().unwrap_or(0)));
 
     for cand in candidates {
         if let Some(new_part) = cand.split.split_part() {
@@ -311,9 +312,7 @@ mod tests {
         Arc::new(RwLock::new(item))
     }
 
-    fn test_destination(
-        tmp: &tempfile::TempDir,
-    ) -> Arc<RwLock<SimpleDownloadDestination>> {
+    fn test_destination(tmp: &tempfile::TempDir) -> Arc<RwLock<SimpleDownloadDestination>> {
         Arc::new(RwLock::new(SimpleDownloadDestination::new(
             tmp.path().join("out.bin"),
             1,
@@ -415,7 +414,10 @@ mod tests {
         let ctx = test_ctx(&tmp, settings);
         let item = test_item(url, tmp.path(), 10_000);
         let destination = test_destination(&tmp);
-        let p1 = Arc::new(RangedPartState::new(RangedPart::new(0, Some(4_999)), 1_000_000));
+        let p1 = Arc::new(RangedPartState::new(
+            RangedPart::new(0, Some(4_999)),
+            1_000_000,
+        ));
         let p2 = Arc::new(RangedPartState::new(
             RangedPart::new(5_000, Some(9_999)),
             1_000_000,

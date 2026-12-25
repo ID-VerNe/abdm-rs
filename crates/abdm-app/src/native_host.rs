@@ -63,9 +63,8 @@ pub fn remove_native_host_wrapper_if_unused(
     match std::fs::remove_file(&wrapper_path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| {
-            format!("removing native host wrapper {}", wrapper_path.display())
-        }),
+        Err(e) => Err(e)
+            .with_context(|| format!("removing native host wrapper {}", wrapper_path.display())),
     }
 }
 
@@ -213,7 +212,11 @@ mod tests {
 
     #[test]
     fn one_click_extension_rejects_unsupported_browsers_before_touching_registry() {
-        for browsers in [vec![], vec![Browser::Firefox], vec![Browser::Chrome, Browser::Brave]] {
+        for browsers in [
+            vec![],
+            vec![Browser::Firefox],
+            vec![Browser::Chrome, Browser::Brave],
+        ] {
             assert!(install_browser_extension(browsers, None).is_err());
         }
     }

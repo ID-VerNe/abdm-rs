@@ -13,8 +13,8 @@ pub fn enable_sparse(file: &File) -> WinResult<()> {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::IO::DeviceIoControl;
         use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
 
         let handle = file.as_raw_handle();
         let mut bytes_returned: u32 = 0;
@@ -31,7 +31,9 @@ pub fn enable_sparse(file: &File) -> WinResult<()> {
             )
         };
         if ok == 0 {
-            return Err(WinError::from_last_error("DeviceIoControl(FSCTL_SET_SPARSE)"));
+            return Err(WinError::from_last_error(
+                "DeviceIoControl(FSCTL_SET_SPARSE)",
+            ));
         }
         Ok(())
     }
@@ -203,7 +205,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sparse.bin");
         let supported = can_create_sparse_file(&path);
-        let (file, enabled) = create_sparse_file_if_supported(&path, Some(16 * 1024 * 1024)).unwrap();
+        let (file, enabled) =
+            create_sparse_file_if_supported(&path, Some(16 * 1024 * 1024)).unwrap();
         assert_eq!(file.metadata().unwrap().len(), 16 * 1024 * 1024);
         if supported {
             assert!(enabled, "expected sparse flag to succeed on NTFS/ReFS");

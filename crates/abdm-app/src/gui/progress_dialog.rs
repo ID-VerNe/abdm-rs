@@ -13,8 +13,7 @@ use super::AbdmApp;
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
 use crate::view_model::{
-    format_bytes, format_elapsed_ms, format_eta, format_optional_bytes_localized,
-    format_speed,
+    format_bytes, format_elapsed_ms, format_eta, format_optional_bytes_localized, format_speed,
 };
 
 /// Default / minimum logical window sizes for the standalone download windows.
@@ -311,10 +310,8 @@ fn render_active_progress_body(
 ) {
     ui.add(egui::Label::new(RichText::new(&a.name).strong()).truncate())
         .on_hover_text(&a.name);
-    ui.add(
-        egui::Label::new(RichText::new(&a.download_link).small().color(p.muted)).truncate(),
-    )
-    .on_hover_text(&a.download_link);
+    ui.add(egui::Label::new(RichText::new(&a.download_link).small().color(p.muted)).truncate())
+        .on_hover_text(&a.download_link);
     ui.add_space(8.0);
 
     if let Some(err) = error_reason {
@@ -368,10 +365,9 @@ fn render_active_progress_body(
             ui.end_row();
             field_label(ui, s.progress.speed);
             ui.label(
-                RichText::new(s.fmt_speed_with_avg(
-                    &format_speed(a.speed),
-                    &format_speed(a.average_speed),
-                ))
+                RichText::new(
+                    s.fmt_speed_with_avg(&format_speed(a.speed), &format_speed(a.average_speed)),
+                )
                 .monospace(),
             );
             ui.end_row();
@@ -519,7 +515,9 @@ fn status_text_long_localized(status: &DownloadJobStatus, is_waiting: bool, s: &
             reason,
             is_normal: false,
         } => s.fmt_status_error(reason),
-        DownloadJobStatus::Canceled { is_normal: true, .. } => s.table.status_paused.to_string(),
+        DownloadJobStatus::Canceled {
+            is_normal: true, ..
+        } => s.table.status_paused.to_string(),
         DownloadJobStatus::Idle => s.table.status_idle.to_string(),
         DownloadJobStatus::Finished => s.table.status_finished.to_string(),
     }

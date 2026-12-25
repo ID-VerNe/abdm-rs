@@ -41,9 +41,17 @@ pub struct PerHostSettingsItem {
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "userAgent")]
     pub user_agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "threadCount")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "threadCount"
+    )]
     pub thread_count: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "speedLimit")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "speedLimit"
+    )]
     pub speed_limit: Option<u64>,
 }
 
@@ -196,7 +204,9 @@ impl AppSettings {
             max_download_retry_count: field!(max_download_retry_count),
             dynamic_part_creation: field!(dynamic_part_creation),
             use_server_last_modified_time: field!(use_server_last_modified_time),
-            append_extension_to_incomplete_downloads: field!(append_extension_to_incomplete_downloads),
+            append_extension_to_incomplete_downloads: field!(
+                append_extension_to_incomplete_downloads
+            ),
             use_sparse_file_allocation: field!(use_sparse_file_allocation),
             use_average_speed: field!(use_average_speed),
             show_download_progress_dialog: field!(show_download_progress_dialog),
@@ -329,9 +339,8 @@ mod tests {
             defaults.default_download_folder,
             normalize_portable_path(&default_download_dir().join("ABDM").to_string_lossy())
         );
-        let expanded = std::path::PathBuf::from(crate::expand_path_vars(
-            &defaults.default_download_folder,
-        ));
+        let expanded =
+            std::path::PathBuf::from(crate::expand_path_vars(&defaults.default_download_folder));
         assert_eq!(expanded, default_download_dir().join("ABDM"));
     }
 

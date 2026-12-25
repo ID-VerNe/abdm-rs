@@ -11,11 +11,7 @@ fn registry_error(subkey: &str, source: std::io::Error) -> crate::error::BridgeE
 }
 
 #[cfg(windows)]
-pub(super) fn set_hkcu_string_value(
-    subkey: &str,
-    value_name: &str,
-    value: &str,
-) -> Result<()> {
+pub(super) fn set_hkcu_string_value(subkey: &str, value_name: &str, value: &str) -> Result<()> {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
 
@@ -61,19 +57,12 @@ pub(super) fn delete_hkcu_key(subkey: &str) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn set_hkcu_string_value(
-    _subkey: &str,
-    _value_name: &str,
-    _value: &str,
-) -> Result<()> {
+pub(super) fn set_hkcu_string_value(_subkey: &str, _value_name: &str, _value: &str) -> Result<()> {
     Err(crate::error::BridgeError::UnsupportedPlatform)
 }
 
 #[cfg(not(windows))]
-pub(super) fn get_hkcu_string_value(
-    _subkey: &str,
-    _value_name: &str,
-) -> Result<Option<String>> {
+pub(super) fn get_hkcu_string_value(_subkey: &str, _value_name: &str) -> Result<Option<String>> {
     Err(crate::error::BridgeError::UnsupportedPlatform)
 }
 

@@ -134,10 +134,7 @@ pub(super) struct EditDialogState {
 
 impl EditDialogState {
     pub fn from_item(item: &DownloadItem) -> Self {
-        let headers_text = item
-            .headers()
-            .map(format_headers_text)
-            .unwrap_or_default();
+        let headers_text = item.headers().map(format_headers_text).unwrap_or_default();
         let url = item.link().to_string();
         Self {
             id: item.id(),
@@ -299,13 +296,15 @@ impl EditDialogState {
         self.probed_is_hls = None;
         self.probe_result = None;
         self.capture_from_browser = false;
-        self.capture_notice = Some(s.fmt_edit_captured_note(
-            prefill.headers.len(),
-            prefill
-                .download_page
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty()),
-        ));
+        self.capture_notice = Some(
+            s.fmt_edit_captured_note(
+                prefill.headers.len(),
+                prefill
+                    .download_page
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty()),
+            ),
+        );
         Ok(())
     }
 
@@ -466,12 +465,16 @@ impl AbdmApp {
 
             if show_errors {
                 egui::TopBottomPanel::bottom(egui::Id::new("edit_dl_errors"))
-                    .frame(egui::Frame::NONE.fill(p.error_bg).inner_margin(egui::Margin {
-                        left: 14,
-                        right: 14,
-                        top: 8,
-                        bottom: 8,
-                    }))
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.error_bg)
+                            .inner_margin(egui::Margin {
+                                left: 14,
+                                right: 14,
+                                top: 8,
+                                bottom: 8,
+                            }),
+                    )
                     .show(vp_ctx, |ui| {
                         for err in &errors {
                             form_error_label(ui, err, p);
@@ -518,13 +521,18 @@ impl AbdmApp {
                                 };
                                 egui::Frame::NONE
                                     .fill(p.info_bg)
-                                    .stroke(egui::Stroke::new(1.0_f32, p.info.linear_multiply(0.35)))
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        p.info.linear_multiply(0.35),
+                                    ))
                                     .corner_radius(egui::CornerRadius::same(
                                         crate::theme::CONTROL_CORNER_RADIUS,
                                     ))
                                     .inner_margin(egui::Margin::symmetric(6, 1))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new(proto).small().strong().color(p.info));
+                                        ui.label(
+                                            RichText::new(proto).small().strong().color(p.info),
+                                        );
                                     });
                             });
                             ui.add_space(8.0);
@@ -750,7 +758,10 @@ impl AbdmApp {
                 }
             }
             Err(e) => {
-                tracing::warn!(download_id = id, "Failed to update download credentials: {e}");
+                tracing::warn!(
+                    download_id = id,
+                    "Failed to update download credentials: {e}"
+                );
                 self.set_toast(ToastKind::Error, s.fmt_edit_save_failed(&e.to_string()));
             }
         }
@@ -937,7 +948,10 @@ mod tests {
                 assert_eq!(c.password.as_deref(), Some("pw"));
                 assert_eq!(c.download_page.as_deref(), Some("https://example.com/ref"));
                 assert_eq!(
-                    c.headers.as_ref().and_then(|h| h.get("Authorization")).map(String::as_str),
+                    c.headers
+                        .as_ref()
+                        .and_then(|h| h.get("Authorization"))
+                        .map(String::as_str),
                     Some("Bearer xyz")
                 );
             }

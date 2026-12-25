@@ -40,9 +40,7 @@ pub fn init_cli_logging(debug: bool, to_stderr_only: bool) {
             .with_writer(io::stderr)
             .try_init();
     } else {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .try_init();
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     }
 }
 
@@ -55,9 +53,7 @@ pub fn init_cli_logging(debug: bool, to_stderr_only: bool) {
 pub fn init_gui_logging(debug: bool, log_file: &Path) {
     let filter = base_filter(debug);
     if cfg!(debug_assertions) {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .try_init();
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
         return;
     }
     match open_rolling_file(log_file, MAX_LOG_LINES) {
@@ -186,9 +182,7 @@ fn tail_lines(bytes: &[u8], max_lines: usize) -> &[u8] {
     let mut cursor = trimmed_end;
     let mut kept = 0usize;
     while cursor > 0 {
-        let prev_newline = bytes[..cursor]
-            .iter()
-            .rposition(|&byte| byte == b'\n');
+        let prev_newline = bytes[..cursor].iter().rposition(|&byte| byte == b'\n');
         let line_start = prev_newline.map_or(0, |index| index + 1);
         kept += 1;
         if kept == max_lines {
@@ -277,9 +271,7 @@ mod tests {
 
         // Opening trims a pre-existing oversized log to the latest 3 lines and
         // removes the leftover byte-rotation file.
-        let writer = LogFileWriter(Arc::new(Mutex::new(
-            open_rolling_file(&path, 3).unwrap(),
-        )));
+        let writer = LogFileWriter(Arc::new(Mutex::new(open_rolling_file(&path, 3).unwrap())));
         assert!(!old.exists());
         assert_eq!(fs::read_to_string(&path).unwrap(), "3\n4\n5\n");
 
@@ -289,10 +281,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "5\n6\n7\n");
 
         // Reopening preserves the tail and continues rolling in place.
-        let mut w = LogFileWriter(Arc::new(Mutex::new(
-            open_rolling_file(&path, 3).unwrap(),
-        )))
-        .make_writer();
+        let mut w =
+            LogFileWriter(Arc::new(Mutex::new(open_rolling_file(&path, 3).unwrap()))).make_writer();
         w.write_all(b"pa").unwrap();
         w.write_all(b"rtial\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "6\n7\npartial\n");
@@ -305,9 +295,7 @@ mod tests {
     fn writer_appends_through_shared_handle() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abdm-rs.log");
-        let writer = LogFileWriter(Arc::new(Mutex::new(
-            open_rolling_file(&path, 10).unwrap(),
-        )));
+        let writer = LogFileWriter(Arc::new(Mutex::new(open_rolling_file(&path, 10).unwrap())));
         let mut w1 = writer.make_writer();
         let mut w2 = writer.make_writer();
         w1.write_all(b"one ").unwrap();

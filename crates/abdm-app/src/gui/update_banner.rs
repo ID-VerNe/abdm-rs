@@ -298,9 +298,9 @@ impl AbdmApp {
 
 fn progress_percent(downloaded: u64, total: Option<u64>) -> u8 {
     match total {
-        Some(total) if total > 0 => {
-            ((downloaded as f64 / total as f64) * 100.0).clamp(0.0, 100.0).round() as u8
-        }
+        Some(total) if total > 0 => ((downloaded as f64 / total as f64) * 100.0)
+            .clamp(0.0, 100.0)
+            .round() as u8,
         _ => 0,
     }
 }
@@ -324,9 +324,7 @@ fn notes_preview(notes: &str) -> Option<String> {
         if line.is_empty() || line.starts_with("```") || line.starts_with("---") {
             continue;
         }
-        let cleaned = line
-            .trim_start_matches(['#', '-', '*', ' '])
-            .trim();
+        let cleaned = line.trim_start_matches(['#', '-', '*', ' ']).trim();
         if !cleaned.is_empty() {
             parts.push(cleaned);
         }

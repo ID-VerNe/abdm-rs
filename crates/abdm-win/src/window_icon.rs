@@ -34,7 +34,7 @@ pub(crate) fn icon_from_window(
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, BOOL};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassLongPtrW, GetWindowThreadProcessId, IsWindowVisible, SendMessageW,
@@ -117,7 +117,12 @@ mod imp {
         if !small.is_null() && !big.is_null() {
             return 1;
         }
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, ctx.icons.small as isize);
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            ICON_SMALL as usize,
+            ctx.icons.small as isize,
+        );
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, ctx.icons.big as isize);
         ctx.updated += 1;
         1
@@ -199,8 +204,8 @@ mod tests {
     fn apply_icon_copies_icon_to_visible_sibling_window() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, LoadIconW, SendMessageW, IDI_APPLICATION, ICON_BIG,
-            ICON_SMALL, WM_GETICON, WM_SETICON, WS_OVERLAPPED, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, LoadIconW, SendMessageW, ICON_BIG, ICON_SMALL,
+            IDI_APPLICATION, WM_GETICON, WM_SETICON, WS_OVERLAPPED, WS_VISIBLE,
         };
 
         let class = crate::error::to_wide_null("STATIC");
