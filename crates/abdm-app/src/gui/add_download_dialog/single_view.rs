@@ -264,6 +264,15 @@ pub(super) fn render_single_view(
                             );
                             ui.end_row();
 
+                            ui.label(s.add_dialog.checksum);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.file_checksum)
+                                    .code_editor()
+                                    .desired_width(adv_input_w)
+                                    .hint_text(s.add_dialog.checksum_placeholder),
+                            );
+                            ui.end_row();
+
                             ui.label(s.add_dialog.headers);
                             egui::ScrollArea::vertical()
                                 .id_salt("add_dl_headers_scroll")

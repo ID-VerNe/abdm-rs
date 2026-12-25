@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use abdm_core::DownloadId;
 use egui::{RichText, Sense};
 use egui_extras::TableRow;
 
@@ -23,6 +24,7 @@ pub(super) struct RowRenderContext<'a> {
     pub palette: ThemePalette,
     pub click_gesture: Option<SelectGesture>,
     pub is_selected: bool,
+    pub selected_completed_ids: &'a [DownloadId],
 }
 
 pub(super) fn render_download_row(
@@ -37,6 +39,7 @@ pub(super) fn render_download_row(
         palette: p,
         click_gesture,
         is_selected,
+        selected_completed_ids,
     } = ctx;
     r.set_selected(is_selected);
     let full_path = Path::new(&row.folder).join(&row.name);
@@ -103,6 +106,21 @@ pub(super) fn render_download_row(
             {
                 actions.push(RowAction::OpenFolder(PathBuf::from(&full_path)));
                 ui.close_menu();
+            }
+            let checksum_targets: Option<Vec<DownloadId>> =
+                if is_selected && !selected_completed_ids.is_empty() {
+                    Some(selected_completed_ids.to_vec())
+                } else if row.status.is_finished() {
+                    Some(vec![row.id])
+                } else {
+                    None
+                };
+            if let Some(targets) = checksum_targets {
+                let label = s.fmt_menu_verify_checksum_count(targets.len());
+                if ui.button(optical_button_text(ui, &label)).clicked() {
+                    actions.push(RowAction::VerifyChecksum(targets));
+                    ui.close_menu();
+                }
             }
             if ui
                 .button(optical_button_text(ui, s.table.menu_copy_link))

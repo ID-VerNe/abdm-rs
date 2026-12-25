@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use abdm_core::{
-    expand_path_vars, extract_file_name_from_url, sanitize_windows_filename, DownloadItemContext,
-    NewDownloadItemProps, DEFAULT_QUEUE_ID,
+    expand_path_vars, extract_file_name_from_url, normalize_checksum_input,
+    sanitize_windows_filename, DownloadItemContext, NewDownloadItemProps, DEFAULT_QUEUE_ID,
 };
 use abdm_engine::RequestCredentials;
 use tokio::sync::mpsc;
@@ -60,12 +60,16 @@ impl AbdmApp {
             let t = state.download_page.trim();
             (!t.is_empty()).then(|| t.to_string())
         };
+        let file_checksum = normalize_checksum_input(&state.file_checksum)
+            .ok()
+            .flatten();
         let item = build_download_item(DownloadBuildSpec {
             url,
             folder: &folder,
             file_name: &file_name,
             headers: state.parsed_headers(),
             download_page,
+            file_checksum,
             is_hls: state.is_hls,
             threads: state.threads,
             speed_limit_kbps: state.speed_limit_kbps,
@@ -152,6 +156,7 @@ impl AbdmApp {
                     file_name: &file_name,
                     headers: row.headers.clone(),
                     download_page: row.download_page.clone(),
+                    file_checksum: None,
                     is_hls: row.is_hls,
                     threads: state.threads,
                     speed_limit_kbps: state.speed_limit_kbps,

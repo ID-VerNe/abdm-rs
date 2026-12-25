@@ -821,6 +821,40 @@ impl DownloadManager {
         .await
     }
 
+    /// Update credentials and optional normalized `file_checksum` atomically.
+    pub async fn update_credentials_and_checksum(
+        &self,
+        id: DownloadId,
+        credentials: DownloadCredentials,
+        file_checksum: Option<String>,
+    ) -> EngineResult<DownloadItem> {
+        credentials.validate()?;
+        self.change_config(
+            id,
+            None,
+            Box::new(move |item| {
+                item.apply_credentials(credentials);
+                item.set_file_checksum(file_checksum);
+            }),
+        )
+        .await
+    }
+
+    /// Update the persisted expected `file_checksum` for an existing download
+    /// (active or completed) through `change_config`.
+    pub async fn update_file_checksum(
+        &self,
+        id: DownloadId,
+        file_checksum: Option<String>,
+    ) -> EngineResult<DownloadItem> {
+        self.change_config(
+            id,
+            None,
+            Box::new(move |item| item.set_file_checksum(file_checksum)),
+        )
+        .await
+    }
+
     /// Update arbitrary configuration fields of a download item.
     pub async fn change_config(
         &self,
@@ -1524,5 +1558,59 @@ mod tests {
 
         mgr.prepare_for_sleep().await.unwrap();
         mgr.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn update_file_checksum_and_credentials_persist_through_change_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::new(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let manager = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: paths,
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(50),
+        })
+        .unwrap();
+        manager.boot().await.unwrap();
+
+        let id = manager
+            .add_download(NewDownloadItemProps::new(http_item(
+                0,
+                dir.path(),
+                "iso.bin",
+            )))
+            .await
+            .unwrap();
+
+        let expected =
+            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string();
+        let updated = manager
+            .update_file_checksum(id, Some(expected.clone()))
+            .await
+            .unwrap();
+        assert_eq!(updated.file_checksum(), Some(expected.as_str()));
+
+        let reloaded = manager.get_download(id).await.unwrap().unwrap();
+        assert_eq!(reloaded.file_checksum(), Some(expected.as_str()));
+
+        let new_creds = DownloadCredentials::Http(HttpDownloadCredentials {
+            link: "https://example.com/updated.bin".into(),
+            headers: None,
+            username: None,
+            password: None,
+            download_page: None,
+            user_agent: None,
+        });
+        let updated2 = manager
+            .update_credentials_and_checksum(id, new_creds, None)
+            .await
+            .unwrap();
+        assert_eq!(updated2.link(), "https://example.com/updated.bin");
+        assert_eq!(updated2.file_checksum(), None);
+
+        let reloaded2 = manager.get_download(id).await.unwrap().unwrap();
+        assert_eq!(reloaded2.file_checksum(), None);
+        manager.shutdown().await.unwrap();
     }
 }

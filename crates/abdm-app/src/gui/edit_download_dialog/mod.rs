@@ -126,9 +126,15 @@ impl AbdmApp {
     ) {
         let s = self.strings;
         let creds = state.to_credentials();
+        let file_checksum = state.normalized_file_checksum();
         let id = state.id;
 
-        match self.rt.block_on(self.manager.update_credentials(id, creds)) {
+        match self
+            .rt
+            .block_on(
+                self.manager
+                    .update_credentials_and_checksum(id, creds, file_checksum),
+            ) {
             Ok(updated) => {
                 let already_active = self
                     .manager

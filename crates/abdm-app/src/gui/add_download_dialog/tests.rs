@@ -932,3 +932,38 @@ fn clear_batch_backup_is_discarded_on_import_or_load_and_empty_clear_is_noop() {
     );
     assert!(state.cleared_batch_backup.is_none());
 }
+
+#[test]
+fn validate_checks_optional_expected_checksum_and_build_persists_it() {
+    let s = get(Locale::En);
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state =
+        AddDialogState::from_prefill(AddDownloadPrefill::from_url(""), dl_dir, 8, &cats);
+    state.url = "https://example.com/archive.zip".into();
+
+    // Invalid checksum is rejected.
+    state.file_checksum = "not-a-valid-checksum".into();
+    assert_eq!(state.validate(s), vec![s.add_dialog.err_checksum_invalid]);
+
+    // Valid uppercase raw SHA-256 passes validation.
+    let sha256 = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855";
+    state.file_checksum = format!("  {sha256}  ");
+    assert!(state.validate(s).is_empty());
+
+    let normalized = abdm_core::normalize_checksum_input(&state.file_checksum)
+        .unwrap()
+        .unwrap();
+    let item = build::build_download_item(build::DownloadBuildSpec {
+        url: state.url.clone(),
+        folder: &state.folder,
+        file_name: "archive.zip",
+        headers: std::collections::HashMap::new(),
+        download_page: None,
+        file_checksum: Some(normalized.clone()),
+        is_hls: false,
+        threads: 4,
+        speed_limit_kbps: 0,
+    });
+    assert_eq!(item.file_checksum(), Some(normalized.as_str()));
+}

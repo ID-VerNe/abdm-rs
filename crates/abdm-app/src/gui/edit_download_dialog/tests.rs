@@ -199,3 +199,23 @@ fn to_credentials_preserves_protocol_and_fields() {
         DownloadCredentials::Hls(_)
     ));
 }
+
+#[test]
+fn file_checksum_prepopulates_validates_and_normalizes() {
+    let s = get(Locale::En);
+    let mut item = sample_http_item();
+    let sha256 = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    item.set_file_checksum(Some(sha256.to_string()));
+
+    let mut state = EditDialogState::from_item(&item);
+    assert_eq!(state.file_checksum, sha256);
+    assert!(state.validate(s).is_empty());
+    assert_eq!(state.normalized_file_checksum().as_deref(), Some(sha256));
+
+    state.file_checksum = "invalid-hash".into();
+    assert_eq!(state.validate(s), vec![s.edit_dialog.err_checksum_invalid]);
+
+    state.file_checksum = "   ".into();
+    assert!(state.validate(s).is_empty());
+    assert_eq!(state.normalized_file_checksum(), None);
+}

@@ -113,6 +113,7 @@ impl AbdmApp {
             || self.settings_dialog.is_some()
             || self.add_dialog.is_some()
             || self.edit_dialog.is_some()
+            || self.checksum_dialog.is_some()
             || self.queue_dialog.is_some()
             || self.category_dialog.is_some()
             || self.delete_confirm.is_some()

@@ -858,6 +858,9 @@ impl AbdmApp {
                     self.set_toast(ToastKind::Error, format!("{e}"));
                 }
             }
+            RowAction::VerifyChecksum(ids) => {
+                self.open_checksum_dialog(ctx, ids);
+            }
             RowAction::CopyLink(link) => {
                 ctx.copy_text(link);
                 self.set_toast(ToastKind::Success, s.toast.link_copied);

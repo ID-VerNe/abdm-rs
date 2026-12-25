@@ -34,6 +34,7 @@ pub enum RowAction {
     Pause(DownloadId),
     OpenFile(std::path::PathBuf),
     OpenFolder(std::path::PathBuf),
+    VerifyChecksum(Vec<DownloadId>),
     CopyLink(String),
     Reset(DownloadId),
     AskReset(DownloadId, String),

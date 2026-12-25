@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use abdm_core::{
-    auto_categorize, extract_file_name_from_url, sanitize_windows_filename, validate_http_url,
-    Category, OnDuplicateStrategy,
+    auto_categorize, extract_file_name_from_url, normalize_checksum_input,
+    sanitize_windows_filename, validate_http_url, Category, OnDuplicateStrategy,
 };
 use abdm_engine::is_hls_content_type;
 
@@ -76,6 +76,7 @@ impl AddDialogState {
             threads: default_threads.max(1),
             headers_text,
             download_page: prefill.download_page.unwrap_or_default(),
+            file_checksum: String::new(),
             speed_limit_kbps: 0,
             duplicate_strategy: OnDuplicateStrategy::AddNumber,
             is_hls: prefill.is_hls,
@@ -385,6 +386,9 @@ impl AddDialogState {
                         errs.push(s.add_dialog.err_header_invalid);
                         break;
                     }
+                }
+                if normalize_checksum_input(&self.file_checksum).is_err() {
+                    errs.push(s.add_dialog.err_checksum_invalid);
                 }
             }
             AddDialogMode::Multi => {

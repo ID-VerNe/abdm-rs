@@ -1,4 +1,5 @@
 pub mod category;
+pub mod checksum;
 pub mod download_item;
 pub mod error;
 pub mod part;
@@ -12,6 +13,10 @@ pub mod utils;
 pub use category::{
     auto_categorize, default_categories, rebase_category_paths, rebase_legacy_category_paths,
     rebase_path_from_prefix, Category,
+};
+pub use checksum::{
+    compare_checksum_expected, compute_file_checksum, normalize_checksum_input, ChecksumAlgorithm,
+    ChecksumError, ChecksumParseError, ChecksumProgress, FileChecksum, CHECKSUM_BUFFER_SIZE,
 };
 pub use download_item::{
     validate_http_url, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,

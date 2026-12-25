@@ -43,6 +43,7 @@ pub(in crate::gui) struct AddDialogState {
     pub threads: u32,
     pub headers_text: String,
     pub download_page: String,
+    pub file_checksum: String,
     pub speed_limit_kbps: u64,
     pub duplicate_strategy: OnDuplicateStrategy,
     pub is_hls: bool,

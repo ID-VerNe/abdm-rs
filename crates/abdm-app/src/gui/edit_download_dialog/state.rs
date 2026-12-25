@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use abdm_core::{
-    validate_http_url, DownloadCredentials, DownloadId, DownloadItem, HlsDownloadCredentials,
-    HttpDownloadCredentials,
+    normalize_checksum_input, validate_http_url, DownloadCredentials, DownloadId, DownloadItem,
+    HlsDownloadCredentials, HttpDownloadCredentials,
 };
 use abdm_engine::is_hls_content_type;
 use tokio::sync::mpsc;
@@ -64,6 +64,7 @@ pub(in crate::gui) struct EditDialogState {
     pub password: String,
     pub show_password: bool,
     pub headers_text: String,
+    pub file_checksum: String,
     pub capture_from_browser: bool,
     pub capture_notice: Option<String>,
     pub captured_protocol_mismatch: bool,
@@ -91,6 +92,7 @@ impl EditDialogState {
             password: item.password().unwrap_or_default().to_string(),
             show_password: false,
             headers_text,
+            file_checksum: item.file_checksum().unwrap_or_default().to_string(),
             capture_from_browser: false,
             capture_notice: None,
             captured_protocol_mismatch: false,
@@ -141,7 +143,14 @@ impl EditDialogState {
                 break;
             }
         }
+        if normalize_checksum_input(&self.file_checksum).is_err() {
+            errs.push(s.edit_dialog.err_checksum_invalid);
+        }
         errs
+    }
+
+    pub fn normalized_file_checksum(&self) -> Option<String> {
+        normalize_checksum_input(&self.file_checksum).ok().flatten()
     }
 
     pub fn parsed_headers(&self) -> HashMap<String, String> {

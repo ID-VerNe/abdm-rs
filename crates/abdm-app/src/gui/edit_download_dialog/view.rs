@@ -306,6 +306,15 @@ impl AbdmApp {
                                             );
                                         });
                                     ui.end_row();
+
+                                    ui.label(s.edit_dialog.checksum);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut state.file_checksum)
+                                            .code_editor()
+                                            .desired_width(input_w)
+                                            .hint_text(s.edit_dialog.checksum_placeholder),
+                                    );
+                                    ui.end_row();
                                 });
 
                             if let Some((ok, msg)) = &state.probe_result {
