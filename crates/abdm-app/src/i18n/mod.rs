@@ -106,6 +106,7 @@ mod tests {
         assert_non_empty("table.menu_open_file", s.table.menu_open_file);
         assert_non_empty("table.menu_show_in_folder", s.table.menu_show_in_folder);
         assert_non_empty("table.menu_copy_link", s.table.menu_copy_link);
+        assert_non_empty("table.menu_refresh_link", s.table.menu_refresh_link);
         assert_non_empty("table.menu_details", s.table.menu_details);
         assert_non_empty("table.menu_reset", s.table.menu_reset);
         assert_non_empty("table.menu_delete", s.table.menu_delete);
@@ -176,6 +177,17 @@ mod tests {
         assert_non_empty("progress.save_path", s.progress.save_path);
         assert_non_empty("progress.error_label", s.progress.error_label);
         assert_non_empty("progress.error_fix_hint", s.progress.error_fix_hint);
+        assert_non_empty("progress.edit_link", s.progress.edit_link);
+        assert_non_empty("progress.hide_editor", s.progress.hide_editor);
+        assert_non_empty("progress.open_source_page", s.progress.open_source_page);
+        assert_non_empty("progress.url_label", s.progress.url_label);
+        assert_non_empty("progress.headers_label", s.progress.headers_label);
+        assert_non_empty("progress.headers_placeholder", s.progress.headers_placeholder);
+        assert_non_empty("progress.loading_credentials", s.progress.loading_credentials);
+        assert_non_empty("progress.saving", s.progress.saving);
+        assert_non_empty("progress.apply", s.progress.apply);
+        assert_non_empty("progress.apply_and_resume", s.progress.apply_and_resume);
+        assert_non_empty("progress.cancel", s.progress.cancel);
         assert_non_empty("progress.segments_title", s.progress.segments_title);
         assert_non_empty("progress.no_segments", s.progress.no_segments);
         assert_non_empty("progress.open_file", s.progress.open_file);
@@ -386,6 +398,7 @@ mod tests {
         assert_non_empty("toast.settings_saved", s.toast.settings_saved);
         assert_non_empty("toast.settings_applied", s.toast.settings_applied);
         assert_non_empty("toast.link_copied", s.toast.link_copied);
+        assert_non_empty("toast.link_updated", s.toast.link_updated);
         assert_non_empty("toast.queue_started", s.toast.queue_started);
         assert_non_empty("toast.queue_stopped", s.toast.queue_stopped);
 

@@ -29,6 +29,7 @@ pub enum SelectGesture {
 pub enum RowAction {
     Select(DownloadId, SelectGesture),
     OpenProgress(DownloadId),
+    RefreshLink(DownloadId),
     Resume(DownloadId),
     Pause(DownloadId),
     OpenFile(std::path::PathBuf),

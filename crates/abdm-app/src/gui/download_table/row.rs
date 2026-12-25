@@ -99,6 +99,14 @@ pub(super) fn render_download_row(
                 actions.push(RowAction::CopyLink(row.link.clone()));
                 ui.close_menu();
             }
+            if !row.status.is_finished()
+                && ui
+                    .button(optical_button_text(ui, s.table.menu_refresh_link))
+                    .clicked()
+            {
+                actions.push(RowAction::RefreshLink(row.id));
+                ui.close_menu();
+            }
             if ui
                 .button(optical_button_text(ui, s.table.menu_reset))
                 .clicked()

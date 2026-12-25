@@ -693,6 +693,9 @@ impl AbdmApp {
                 self.selection.select_single(id);
                 self.open_progress_windows.insert(id);
             }
+            RowAction::RefreshLink(id) => {
+                self.open_progress_with_link_editor(ctx, id);
+            }
             RowAction::Resume(id) => self.spawn_resume(id),
             RowAction::Pause(id) => self.spawn_pause(id),
             RowAction::OpenFile(path) => {

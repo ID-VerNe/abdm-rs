@@ -48,7 +48,7 @@ use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
 use add_download_dialog::{AddDialogState, AddDialogWindowMeta};
 use category_dialog::CategoryDialogState;
 use delete_confirm::DeleteConfirmState;
-use progress_dialog::ProgressWindowMeta;
+use progress_dialog::{LinkEditorLoadResult, LinkEditorSaveResult, ProgressWindowMeta};
 use queue_dialog::QueueDialogState;
 use selection::SelectionState;
 use settings_dialog::{SettingsDraft, SettingsTab};
@@ -127,6 +127,10 @@ pub struct AbdmApp {
     queue_event_task: Option<tokio::task::JoinHandle<()>>,
     delete_result_tx: mpsc::UnboundedSender<DeleteBatchResult>,
     delete_result_rx: mpsc::UnboundedReceiver<DeleteBatchResult>,
+    link_load_tx: mpsc::UnboundedSender<LinkEditorLoadResult>,
+    link_load_rx: mpsc::UnboundedReceiver<LinkEditorLoadResult>,
+    link_save_tx: mpsc::UnboundedSender<LinkEditorSaveResult>,
+    link_save_rx: mpsc::UnboundedReceiver<LinkEditorSaveResult>,
     // Drop order matters: close the wake channel before releasing the mutex
     // so a new primary can never inherit an event still watched by this app.
     _wake_listener: Option<WakeListener>,
@@ -312,6 +316,8 @@ impl AbdmApp {
         });
 
         let (delete_result_tx, delete_result_rx) = mpsc::unbounded_channel();
+        let (link_load_tx, link_load_rx) = mpsc::unbounded_channel();
+        let (link_save_tx, link_save_rx) = mpsc::unbounded_channel();
         let active_bridge_port = Arc::new(AtomicU16::new(0));
         let backend = Arc::new(
             AppIntegrationBackend::new(
@@ -381,6 +387,10 @@ impl AbdmApp {
             queue_event_task,
             delete_result_tx,
             delete_result_rx,
+            link_load_tx,
+            link_load_rx,
+            link_save_tx,
+            link_save_rx,
             _wake_listener: wake_listener,
             wake_pending,
             _single_instance: single_instance,
@@ -641,6 +651,7 @@ impl eframe::App for AbdmApp {
         }
         self.handle_incoming_events(ctx);
         self.handle_delete_results(ctx);
+        self.handle_link_editor_results(ctx);
         self.update_keep_awake();
         self.tick_update_scheduler(ctx);
 
@@ -678,6 +689,7 @@ impl eframe::App for AbdmApp {
         let repaint_interval = if self.snapshot.active_count > 0
             || add_needs_fast_repaint
             || !self.pending_progress_opens.is_empty()
+            || self.progress_window_meta.needs_fast_repaint()
         {
             Duration::from_millis(120)
         } else {
