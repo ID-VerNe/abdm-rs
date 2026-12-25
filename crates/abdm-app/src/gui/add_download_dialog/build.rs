@@ -13,8 +13,8 @@ pub(super) struct DownloadBuildSpec<'a> {
     pub(super) download_page: Option<String>,
     pub(super) file_checksum: Option<String>,
     pub(super) is_hls: bool,
-    pub(super) threads: u32,
-    pub(super) speed_limit_kbps: u64,
+    pub(super) threads: Option<u32>,
+    pub(super) speed_limit_kbps: Option<u64>,
 }
 
 pub(super) fn build_download_item(spec: DownloadBuildSpec<'_>) -> DownloadItem {
@@ -62,8 +62,12 @@ pub(super) fn build_download_item(spec: DownloadBuildSpec<'_>) -> DownloadItem {
             DownloadItem::Hls(HlsDownloadItem::from_credentials(c, 0, folder, file_name))
         }
     };
-    item.set_preferred_connection_count(Some(threads.max(1)));
-    item.set_speed_limit(speed_limit_kbps.saturating_mul(1024));
+    if let Some(t) = threads {
+        item.set_preferred_connection_count(Some(t.max(1)));
+    }
+    if let Some(kbps) = speed_limit_kbps {
+        item.set_speed_limit(kbps.saturating_mul(1024));
+    }
     item.set_file_checksum(file_checksum);
     item
 }

@@ -16,11 +16,13 @@ use crate::job::{
 use crate::monitor::JobProgressSnapshot;
 use crate::queue_scheduler::{QueueScheduler, SchedulerConfig};
 use abdm_core::{
-    is_valid_windows_filename, numbered_path, sanitize_windows_filename, DownloadCredentials,
-    DownloadId, DownloadItem, DownloadItemContext, DownloadJobExtraConfig, DownloadJobStatus,
+    apply_host_rule_to_download_item, has_header_case_insensitive, is_valid_windows_filename,
+    match_host_rule, numbered_path, sanitize_windows_filename, DownloadCredentials, DownloadId,
+    DownloadItem, DownloadItemContext, DownloadJobExtraConfig, DownloadJobStatus,
     DownloadListStorage, DownloadSettings, DownloadStatus, DuplicateDownloadFilter,
-    DuplicateFilterByPath, FileDownloadListStorage, FilePartListStorage, FileQueueStorage,
-    NewDownloadItemProps, OnDuplicateStrategy, PartListStorage, QueueEvent, QueueManager,
+    DuplicateFilterByPath, FileDownloadListStorage, FilePartListStorage,
+    FilePerHostSettingsStorage, FileQueueStorage, NewDownloadItemProps, OnDuplicateStrategy,
+    PartListStorage, PerHostSettingsItem, PerHostSettingsStorage, QueueEvent, QueueManager,
     QueueStorage, SpeedLimiter, StoragePaths, TransactionalFileSaver,
 };
 use parking_lot::RwLock;
@@ -99,11 +101,66 @@ fn remove_download_index(index: &RwLock<DownloadIndex>, id: DownloadId) {
     }
 }
 
+fn apply_host_rule_to_request_credentials(
+    creds: &RequestCredentials,
+    rule: &PerHostSettingsItem,
+) -> RequestCredentials {
+    let mut out = creds.clone();
+    let has_auth_header = has_header_case_insensitive(out.headers.as_ref(), "authorization");
+    let has_ua_header = has_header_case_insensitive(out.headers.as_ref(), "user-agent");
+    let has_explicit_auth = has_auth_header
+        || out
+            .username
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || out
+            .password
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let has_explicit_ua = has_ua_header
+        || out
+            .user_agent
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+    if !has_explicit_auth {
+        if let Some(u) = rule
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.username = Some(u.to_string());
+        }
+        if let Some(p) = rule
+            .password
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.password = Some(p.to_string());
+        }
+    }
+    if !has_explicit_ua {
+        if let Some(ua) = rule
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.user_agent = Some(ua.to_string());
+        }
+    }
+    out
+}
+
 /// Central coordinator for download jobs, storage, queues, speed limits, and events.
 pub struct DownloadManager {
     download_storage: Arc<dyn DownloadListStorage>,
     part_storage: Arc<dyn PartListStorage>,
     queue_manager: Arc<QueueManager>,
+    per_host_settings_storage: Option<Arc<dyn PerHostSettingsStorage>>,
+    per_host_settings: Arc<RwLock<Vec<PerHostSettingsItem>>>,
     settings: Arc<RwLock<DownloadSettings>>,
     global_speed_limiter: SpeedLimiter,
     registry: DownloaderRegistry,
@@ -138,20 +195,25 @@ impl DownloadManager {
         ));
         let queue_storage: Arc<dyn QueueStorage> = Arc::new(FileQueueStorage::new(
             config.storage_paths.queues_dir(),
-            saver,
+            saver.clone(),
         ));
+        let per_host_storage: Arc<dyn PerHostSettingsStorage> = Arc::new(
+            FilePerHostSettingsStorage::new(config.storage_paths.per_host_settings_file(), saver),
+        );
         let download_data_folder = config.storage_paths.base_dir.join("data");
         std::fs::create_dir_all(&download_data_folder)?;
         let client = HttpDownloaderClient::new(config.http_config)?;
 
-        Ok(Self::new(
+        Ok(Self::new_inner(
             download_storage,
             part_storage,
             queue_storage,
+            Some(per_host_storage),
             config.settings,
             client,
             download_data_folder,
             config.retry_base_delay,
+            SchedulerConfig::default(),
         ))
     }
 
@@ -189,6 +251,31 @@ impl DownloadManager {
         retry_base_delay: Duration,
         scheduler_config: SchedulerConfig,
     ) -> Arc<Self> {
+        Self::new_inner(
+            download_storage,
+            part_storage,
+            queue_storage,
+            None,
+            settings,
+            client,
+            download_data_folder,
+            retry_base_delay,
+            scheduler_config,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_inner(
+        download_storage: Arc<dyn DownloadListStorage>,
+        part_storage: Arc<dyn PartListStorage>,
+        queue_storage: Arc<dyn QueueStorage>,
+        per_host_settings_storage: Option<Arc<dyn PerHostSettingsStorage>>,
+        settings: DownloadSettings,
+        client: HttpDownloaderClient,
+        download_data_folder: PathBuf,
+        retry_base_delay: Duration,
+        scheduler_config: SchedulerConfig,
+    ) -> Arc<Self> {
         let global_speed_limiter = SpeedLimiter::new(settings.global_speed_limit);
         let (event_tx, _event_rx) = new_event_channel();
         let (job_event_tx, mut job_event_rx) = mpsc::unbounded_channel::<JobEvent>();
@@ -207,6 +294,8 @@ impl DownloadManager {
             download_storage,
             part_storage,
             queue_manager: Arc::new(QueueManager::new(queue_storage)),
+            per_host_settings_storage,
+            per_host_settings: Arc::new(RwLock::new(Vec::new())),
             settings: Arc::new(RwLock::new(settings)),
             global_speed_limiter,
             registry: DownloaderRegistry::new(client),
@@ -415,6 +504,31 @@ impl DownloadManager {
         }
     }
 
+    /// Return a snapshot of the currently loaded per-host rules.
+    pub fn per_host_settings(&self) -> Vec<PerHostSettingsItem> {
+        self.per_host_settings.read().clone()
+    }
+
+    /// Replace the in-memory per-host rules immediately (without restart).
+    pub fn set_per_host_settings(&self, items: Vec<PerHostSettingsItem>) {
+        *self.per_host_settings.write() = items;
+    }
+
+    /// Reload per-host rules from the configured storage backend, if any.
+    pub async fn reload_per_host_settings(&self) -> EngineResult<()> {
+        if let Some(storage) = &self.per_host_settings_storage {
+            let items = storage.get_all().await?;
+            *self.per_host_settings.write() = items;
+        }
+        Ok(())
+    }
+
+    /// Resolve the best matching per-host rule for `url` (exact before wildcard).
+    pub fn match_per_host_settings(&self, url: &str) -> Option<PerHostSettingsItem> {
+        let guard = self.per_host_settings.read();
+        match_host_rule(&guard, url).cloned()
+    }
+
     async fn load_download_index(&self, force_reload: bool) -> EngineResult<Vec<DownloadItem>> {
         if !force_reload {
             let guard = self.download_index.read();
@@ -446,9 +560,12 @@ impl DownloadManager {
         }
     }
 
-    /// Boot manager: load queues and restore non-completed download jobs from disk.
+    /// Boot manager: load queues, per-host rules, and restore non-completed download jobs from disk.
     pub async fn boot(&self) -> EngineResult<()> {
         self.queue_manager.boot().await?;
+        if let Err(e) = self.reload_per_host_settings().await {
+            tracing::warn!("Failed to load per-host rules on boot: {e}");
+        }
         let items = self.load_download_index(true).await?;
         let mut restored = 0usize;
         for item in items {
@@ -465,9 +582,14 @@ impl DownloadManager {
         Ok(())
     }
 
-    /// Probe a URL using the manager's configured HTTP client.
+    /// Probe a URL using the manager's configured HTTP client, applying any
+    /// matching per-host rule to unset credential/User-Agent fields.
     pub async fn probe_url(&self, creds: &RequestCredentials) -> EngineResult<HttpResponseInfo> {
-        let result = self.registry.client().probe(creds).await;
+        let effective = match self.match_per_host_settings(&creds.link) {
+            Some(rule) => apply_host_rule_to_request_credentials(creds, &rule),
+            None => creds.clone(),
+        };
+        let result = self.registry.client().probe(&effective).await;
         if let Err(e) = &result {
             tracing::warn!("URL probe failed: {e}");
         }
@@ -478,6 +600,9 @@ impl DownloadManager {
     pub async fn add_download(&self, props: NewDownloadItemProps) -> EngineResult<DownloadId> {
         let mut item = props.download_item;
         item.validate()?;
+        if let Some(rule) = self.match_per_host_settings(item.link()) {
+            apply_host_rule_to_download_item(&mut item, &rule);
+        }
 
         let folder = Path::new(item.folder());
         validate_folder_path(folder)?;
@@ -1612,5 +1737,207 @@ mod tests {
         let reloaded2 = manager.get_download(id).await.unwrap().unwrap();
         assert_eq!(reloaded2.file_checksum(), None);
         manager.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn add_download_applies_per_host_rules_without_overwriting_explicit_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::new(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let saver = TransactionalFileSaver::new();
+        let host_store = FilePerHostSettingsStorage::new(paths.per_host_settings_file(), saver);
+        host_store
+            .set_all(&[
+                PerHostSettingsItem {
+                    host: "*.mirror.example.com".to_string(),
+                    username: Some("wild_user".to_string()),
+                    password: Some("wild_pass".to_string()),
+                    user_agent: Some("WildUA/1.0".to_string()),
+                    thread_count: Some(2),
+                    speed_limit: Some(500 * 1024),
+                },
+                PerHostSettingsItem {
+                    host: "cdn.mirror.example.com".to_string(),
+                    username: Some("exact_user".to_string()),
+                    password: Some("exact_pass".to_string()),
+                    user_agent: Some("ExactUA/2.0".to_string()),
+                    thread_count: Some(3),
+                    speed_limit: Some(800 * 1024),
+                },
+            ])
+            .await
+            .unwrap();
+
+        let mgr = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: paths,
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(50),
+        })
+        .unwrap();
+        mgr.boot().await.unwrap();
+
+        // 1. Exact rule wins over wildcard rule for unset fields.
+        let mut exact_req = HttpDownloadItem::from_credentials(
+            abdm_core::HttpDownloadCredentials::new("https://cdn.mirror.example.com/a.bin"),
+            0,
+            dir.path().to_string_lossy(),
+            "a.bin",
+        );
+        exact_req.preferred_connection_count = None;
+        exact_req.speed_limit = 0;
+        let id1 = mgr
+            .add_download(NewDownloadItemProps::new(DownloadItem::Http(exact_req)))
+            .await
+            .unwrap();
+        let saved1 = mgr.get_download(id1).await.unwrap().unwrap();
+        assert_eq!(saved1.username(), Some("exact_user"));
+        assert_eq!(saved1.password(), Some("exact_pass"));
+        assert_eq!(saved1.user_agent(), Some("ExactUA/2.0"));
+        assert_eq!(saved1.preferred_connection_count(), Some(3));
+        assert_eq!(saved1.speed_limit(), 800 * 1024);
+
+        // 2. Subdomain falls back to wildcard rule; explicit threads & speed override rule.
+        let mut wild_req = HttpDownloadItem::from_credentials(
+            abdm_core::HttpDownloadCredentials::new("https://files.mirror.example.com/b.bin"),
+            0,
+            dir.path().to_string_lossy(),
+            "b.bin",
+        );
+        wild_req.preferred_connection_count = Some(6);
+        wild_req.speed_limit = 2_000_000;
+        let id2 = mgr
+            .add_download(NewDownloadItemProps::new(DownloadItem::Http(wild_req)))
+            .await
+            .unwrap();
+        let saved2 = mgr.get_download(id2).await.unwrap().unwrap();
+        assert_eq!(saved2.username(), Some("wild_user"));
+        assert_eq!(saved2.password(), Some("wild_pass"));
+        assert_eq!(saved2.user_agent(), Some("WildUA/1.0"));
+        assert_eq!(saved2.preferred_connection_count(), Some(6));
+        assert_eq!(saved2.speed_limit(), 2_000_000);
+
+        // 3. Live in-memory reload takes effect immediately without restart.
+        mgr.set_per_host_settings(vec![PerHostSettingsItem {
+            host: "live.example.org".to_string(),
+            username: None,
+            password: None,
+            user_agent: Some("LiveUA/3.0".to_string()),
+            thread_count: Some(5),
+            speed_limit: None,
+        }]);
+        let live_req = HttpDownloadItem::from_credentials(
+            abdm_core::HttpDownloadCredentials::new("https://live.example.org/c.bin"),
+            0,
+            dir.path().to_string_lossy(),
+            "c.bin",
+        );
+        let id3 = mgr
+            .add_download(NewDownloadItemProps::new(DownloadItem::Http(live_req)))
+            .await
+            .unwrap();
+        let saved3 = mgr.get_download(id3).await.unwrap().unwrap();
+        assert_eq!(saved3.user_agent(), Some("LiveUA/3.0"));
+        assert_eq!(saved3.preferred_connection_count(), Some(5));
+
+        mgr.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_url_applies_per_host_auth_and_ua_and_respects_explicit_headers() {
+        use axum::{http::HeaderMap, http::StatusCode, routing::head, Router};
+        use base64::Engine as _;
+
+        let expected_basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("alice:s3cr3t")
+        );
+        let expected_basic_clone = expected_basic.clone();
+        let app = Router::new().route(
+            "/protected.bin",
+            head(move |headers: HeaderMap| {
+                let expected = expected_basic_clone.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let ua = headers
+                        .get("user-agent")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth == expected && ua == "RuleProbeUA/1.0" {
+                        (
+                            StatusCode::OK,
+                            [("content-length", "4096"), ("accept-ranges", "bytes")],
+                        )
+                    } else if auth == "Bearer explicit-token" && ua == "ExplicitUA/9.0" {
+                        (
+                            StatusCode::OK,
+                            [("content-length", "8192"), ("accept-ranges", "bytes")],
+                        )
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            [("content-length", "0"), ("accept-ranges", "none")],
+                        )
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::new(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let mgr = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: paths,
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(50),
+        })
+        .unwrap();
+        mgr.boot().await.unwrap();
+        mgr.set_per_host_settings(vec![PerHostSettingsItem {
+            host: "127.0.0.1".to_string(),
+            username: Some("alice".to_string()),
+            password: Some("s3cr3t".to_string()),
+            user_agent: Some("RuleProbeUA/1.0".to_string()),
+            thread_count: Some(2),
+            speed_limit: None,
+        }]);
+
+        let url = format!("http://{addr}/protected.bin");
+
+        // 1. Unset creds -> rule supplies Basic auth & UA, probe succeeds with 4096 bytes.
+        let info = mgr.probe_url(&RequestCredentials::new(&url)).await.unwrap();
+        assert_eq!(info.content_length, Some(4096));
+
+        // 2. Explicit Authorization and User-Agent headers -> preserved over rule, returns 8192.
+        let mut explicit_headers = HashMap::new();
+        explicit_headers.insert(
+            "Authorization".to_string(),
+            "Bearer explicit-token".to_string(),
+        );
+        explicit_headers.insert("User-Agent".to_string(), "ExplicitUA/9.0".to_string());
+        let explicit_creds = RequestCredentials {
+            link: url,
+            headers: Some(explicit_headers),
+            username: None,
+            password: None,
+            download_page: None,
+            user_agent: None,
+            if_range: None,
+        };
+        let info2 = mgr.probe_url(&explicit_creds).await.unwrap();
+        assert_eq!(info2.content_length, Some(8192));
+
+        mgr.shutdown().await.unwrap();
+        server.abort();
     }
 }

@@ -1,4 +1,4 @@
-use abdm_core::{DownloadId, OnDuplicateStrategy};
+use abdm_core::{DownloadId, OnDuplicateStrategy, PerHostSettingsItem};
 use abdm_engine::HttpResponseInfo;
 use tokio::sync::mpsc;
 
@@ -41,10 +41,14 @@ pub(in crate::gui) struct AddDialogState {
     pub category_id: Option<i64>,
     pub queue_id: Option<i64>,
     pub threads: u32,
+    pub(super) default_threads: u32,
+    pub(super) threads_manual: bool,
     pub headers_text: String,
     pub download_page: String,
     pub file_checksum: String,
     pub speed_limit_kbps: u64,
+    pub(super) speed_limit_manual: bool,
+    pub(super) matched_host_rule: Option<PerHostSettingsItem>,
     pub duplicate_strategy: OnDuplicateStrategy,
     pub is_hls: bool,
     pub show_advanced: bool,

@@ -724,6 +724,10 @@ impl AbdmApp {
             return;
         }
         if esc {
+            if self.per_host_rules_dialog.is_some() {
+                self.per_host_rules_dialog = None;
+                return;
+            }
             match escape_target(
                 self.delete_confirm.is_some(),
                 self.confirm_action.is_some(),
@@ -747,16 +751,18 @@ impl AbdmApp {
             return;
         }
 
-        if should_block_main_shortcuts(
-            self.delete_confirm.is_some(),
-            self.confirm_action.is_some(),
-            self.category_dialog.is_some(),
-            self.queue_dialog.is_some(),
-            self.settings_dialog.is_some(),
-            self.add_dialog.is_some(),
-            self.edit_dialog.is_some(),
-            ctx.wants_keyboard_input(),
-        ) {
+        if self.per_host_rules_dialog.is_some()
+            || should_block_main_shortcuts(
+                self.delete_confirm.is_some(),
+                self.confirm_action.is_some(),
+                self.category_dialog.is_some(),
+                self.queue_dialog.is_some(),
+                self.settings_dialog.is_some(),
+                self.add_dialog.is_some(),
+                self.edit_dialog.is_some(),
+                ctx.wants_keyboard_input(),
+            )
+        {
             return;
         }
 

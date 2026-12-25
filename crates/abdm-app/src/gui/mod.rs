@@ -4,6 +4,7 @@ mod checksum_dialog;
 mod delete_confirm;
 mod download_table;
 mod edit_download_dialog;
+mod per_host_rules_dialog;
 mod power_countdown_dialog;
 mod progress_dialog;
 mod queue_dialog;
@@ -28,8 +29,8 @@ use abdm_bridge::http_server::{IntegrationServer, IntegrationServerHandle, Integ
 use abdm_core::{
     default_categories, normalize_portable_path, rebase_legacy_category_paths, AppSettings,
     AppSettingsStorage, Category, CategoryStorage, DownloadId, FileAppSettingsStorage,
-    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, StoragePaths,
-    TransactionalFileSaver,
+    FileCategoryStorage, FilePerHostSettingsStorage, FileProxyStorage, ProxyData, ProxyStorage,
+    StoragePaths, TransactionalFileSaver,
 };
 use abdm_engine::{
     DownloadManager, DownloadManagerConfig, DownloadManagerEvent, DownloadMonitor, MonitorSnapshot,
@@ -56,6 +57,7 @@ use category_dialog::CategoryDialogState;
 use checksum_dialog::{ChecksumDialogState, ChecksumWindowMeta};
 use delete_confirm::{ConfirmActionState, DeleteConfirmState};
 use edit_download_dialog::{EditDialogState, EditDialogWindowMeta};
+use per_host_rules_dialog::PerHostRulesDialogState;
 use power_countdown_dialog::PowerCountdownWindowMeta;
 use progress_dialog::ProgressWindowMeta;
 use queue_dialog::QueueDialogState;
@@ -128,6 +130,7 @@ pub struct AbdmApp {
     monitor: Option<DownloadMonitor>,
     settings_storage: Arc<FileAppSettingsStorage>,
     category_storage: Arc<FileCategoryStorage>,
+    per_host_settings_storage: Arc<FilePerHostSettingsStorage>,
     proxy_storage: Arc<FileProxyStorage>,
     logs_dir: PathBuf,
     settings: AppSettings,
@@ -183,6 +186,7 @@ pub struct AbdmApp {
     checksum_dialog_window: ChecksumWindowMeta,
     focus_checksum_dialog_frames: u8,
     settings_dialog: Option<SettingsDraft>,
+    per_host_rules_dialog: Option<PerHostRulesDialogState>,
     queue_dialog: Option<QueueDialogState>,
     category_dialog: Option<CategoryDialogState>,
     delete_confirm: Option<DeleteConfirmState>,
@@ -250,6 +254,10 @@ impl AbdmApp {
         ));
         let category_storage = Arc::new(FileCategoryStorage::new(
             storage_paths.categories_file(),
+            saver.clone(),
+        ));
+        let per_host_settings_storage = Arc::new(FilePerHostSettingsStorage::new(
+            storage_paths.per_host_settings_file(),
             saver.clone(),
         ));
         let proxy_storage = Arc::new(FileProxyStorage::new(storage_paths.proxy_file(), saver));
@@ -413,6 +421,7 @@ impl AbdmApp {
             monitor: Some(monitor),
             settings_storage,
             category_storage,
+            per_host_settings_storage,
             proxy_storage,
             logs_dir,
             settings,
@@ -465,6 +474,7 @@ impl AbdmApp {
             checksum_dialog_window: ChecksumWindowMeta::default(),
             focus_checksum_dialog_frames: 0,
             settings_dialog: None,
+            per_host_rules_dialog: None,
             queue_dialog: None,
             category_dialog: None,
             delete_confirm: None,
@@ -804,6 +814,7 @@ impl eframe::App for AbdmApp {
         self.render_checksum_dialog(ctx);
         self.render_progress_windows(ctx);
         self.render_settings_window(ctx);
+        self.render_per_host_rules_dialog(ctx);
         self.render_queue_dialog(ctx);
         self.render_category_dialog(ctx);
         self.render_delete_confirm(ctx);

@@ -962,8 +962,95 @@ fn validate_checks_optional_expected_checksum_and_build_persists_it() {
         download_page: None,
         file_checksum: Some(normalized.clone()),
         is_hls: false,
-        threads: 4,
-        speed_limit_kbps: 0,
+        threads: Some(4),
+        speed_limit_kbps: None,
     });
     assert_eq!(item.file_checksum(), Some(normalized.as_str()));
+}
+
+#[test]
+fn sync_host_rule_prefills_unset_fields_and_respects_manual_overrides() {
+    use super::build::{build_download_item, DownloadBuildSpec};
+
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let rules = vec![
+        abdm_core::PerHostSettingsItem {
+            host: "*.example.com".into(),
+            username: Some("alice".into()),
+            password: Some("s3cr3t".into()),
+            user_agent: None,
+            thread_count: Some(2),
+            speed_limit: Some(512 * 1024),
+        },
+        abdm_core::PerHostSettingsItem {
+            host: "fast.example.com".into(),
+            username: None,
+            password: None,
+            user_agent: None,
+            thread_count: Some(12),
+            speed_limit: Some(2048 * 1024),
+        },
+    ];
+
+    let mut state = AddDialogState::from_prefill(
+        AddDownloadPrefill::from_url("https://cdn.example.com/archive.zip"),
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.sync_host_rule(abdm_core::match_host_rule(&rules, &state.url).cloned());
+    assert_eq!(
+        state.matched_host_rule.as_ref().map(|r| r.host.as_str()),
+        Some("*.example.com")
+    );
+    assert_eq!(state.threads, 2);
+    assert_eq!(state.speed_limit_kbps, 512);
+
+    // Unedited fields stay unset on the built item so the engine applies host defaults.
+    let item = build_download_item(DownloadBuildSpec {
+        url: state.url.clone(),
+        folder: &state.folder,
+        file_name: &state.filename,
+        headers: state.parsed_headers(),
+        download_page: None,
+        file_checksum: None,
+        is_hls: state.is_hls,
+        threads: state.threads_manual.then_some(state.threads),
+        speed_limit_kbps: state.speed_limit_manual.then_some(state.speed_limit_kbps),
+    });
+    assert_eq!(item.preferred_connection_count(), None);
+    assert_eq!(item.speed_limit(), 0);
+
+    // Manual overrides take precedence over host rule changes.
+    state.threads = 6;
+    state.threads_manual = true;
+    state.speed_limit_kbps = 256;
+    state.speed_limit_manual = true;
+
+    state.url = "https://fast.example.com/archive.zip".into();
+    state.sync_host_rule(abdm_core::match_host_rule(&rules, &state.url).cloned());
+    assert_eq!(
+        state.matched_host_rule.as_ref().map(|r| r.host.as_str()),
+        Some("fast.example.com")
+    );
+    assert_eq!(state.threads, 6, "manual threads must not be overwritten");
+    assert_eq!(
+        state.speed_limit_kbps, 256,
+        "manual speed limit must not be overwritten"
+    );
+
+    let item2 = build_download_item(DownloadBuildSpec {
+        url: state.url.clone(),
+        folder: &state.folder,
+        file_name: &state.filename,
+        headers: state.parsed_headers(),
+        download_page: None,
+        file_checksum: None,
+        is_hls: state.is_hls,
+        threads: state.threads_manual.then_some(state.threads),
+        speed_limit_kbps: state.speed_limit_manual.then_some(state.speed_limit_kbps),
+    });
+    assert_eq!(item2.preferred_connection_count(), Some(6));
+    assert_eq!(item2.speed_limit(), 256 * 1024);
 }

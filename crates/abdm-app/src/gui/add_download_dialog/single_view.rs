@@ -3,6 +3,7 @@ use egui::RichText;
 
 use super::batch::extract_urls_from_text;
 use super::AddDialogState;
+use crate::gui::per_host_rules_dialog::format_rule_summary;
 use crate::gui::widgets::{
     card_frame, folder_picker_row_labeled, inline_banner, optical_button_text, secondary_button,
     secondary_button_enabled,
@@ -181,6 +182,13 @@ pub(super) fn render_single_view(
                 inline_banner(ui, msg, fg, bg, fg.linear_multiply(0.45));
             }
 
+            if let Some(rule) = &state.matched_host_rule {
+                ui.add_space(4.0);
+                let summary = format_rule_summary(rule, s);
+                let note = s.fmt_host_rule_matched_banner(&rule.host, &summary);
+                inline_banner(ui, &note, p.info, p.info_bg, p.info.linear_multiply(0.45));
+            }
+
             if state.browser_header_count > 0 || state.browser_has_page {
                 ui.add_space(4.0);
                 let note =
@@ -208,19 +216,29 @@ pub(super) fn render_single_view(
                         .spacing([12.0, 10.0])
                         .show(ui, |ui| {
                             ui.label(s.add_dialog.threads);
-                            ui.add_sized(
-                                [90.0, 24.0],
-                                egui::DragValue::new(&mut state.threads).range(1..=32),
-                            );
+                            if ui
+                                .add_sized(
+                                    [90.0, 24.0],
+                                    egui::DragValue::new(&mut state.threads).range(1..=32),
+                                )
+                                .changed()
+                            {
+                                state.threads_manual = true;
+                            }
                             ui.end_row();
 
                             ui.label(s.add_dialog.speed_limit_kbps);
                             ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [90.0, 24.0],
-                                    egui::DragValue::new(&mut state.speed_limit_kbps)
-                                        .range(0..=1_000_000),
-                                );
+                                if ui
+                                    .add_sized(
+                                        [90.0, 24.0],
+                                        egui::DragValue::new(&mut state.speed_limit_kbps)
+                                            .range(0..=1_000_000),
+                                    )
+                                    .changed()
+                                {
+                                    state.speed_limit_manual = true;
+                                }
                                 ui.label(
                                     RichText::new(s.add_dialog.speed_limit_hint)
                                         .small()

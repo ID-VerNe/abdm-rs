@@ -143,7 +143,10 @@ fn main() -> Result<()> {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            rt.block_on(headless::run_headless_download(args))
+            rt.block_on(headless::run_headless_download_with_data_dir(
+                args,
+                cli.data_dir.as_deref(),
+            ))
         }
         None => {
             let result = gui::run_gui(gui::GuiLaunchOptions {

@@ -3,7 +3,9 @@ use egui::RichText;
 
 use super::super::SettingsDraft;
 use super::{hint_label, ITEM_GAP, SECTION_GAP};
-use crate::gui::widgets::{form_error_label, optical_button_text, section_heading};
+use crate::gui::widgets::{
+    form_error_label, optical_button_text, secondary_button, section_heading,
+};
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
 
@@ -199,6 +201,15 @@ pub(in crate::gui::settings_dialog) fn render_network_tab(
     if let Some(err) = speed_error {
         ui.add_space(4.0);
         form_error_label(ui, err, p);
+    }
+
+    // Per-host rules live in their own dedicated modal window to keep Settings uncluttered.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_per_host_rules, p);
+    hint_label(ui, s.settings.per_host_rules_hint, p);
+    ui.add_space(ITEM_GAP);
+    if secondary_button(ui, s.settings.manage_per_host_rules, p).clicked() {
+        draft.open_per_host_rules_requested = true;
     }
 
     // 3. Advanced / risky: identity spoofing and disabled TLS verification last.

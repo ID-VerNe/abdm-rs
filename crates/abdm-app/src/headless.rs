@@ -1,11 +1,13 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use abdm_core::{
     default_download_dir, expand_path_vars, extract_file_name_from_url, sanitize_windows_filename,
     DownloadCredentials, DownloadItem, DownloadItemContext, DownloadSettings,
-    HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
-    NewDownloadItemProps, OnDuplicateStrategy, StoragePaths,
+    FilePerHostSettingsStorage, HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials,
+    HttpDownloadItem, NewDownloadItemProps, OnDuplicateStrategy, PerHostSettingsStorage,
+    StoragePaths, TransactionalFileSaver,
 };
 use abdm_engine::{
     is_hls_content_type, DownloadManager, DownloadManagerConfig, DownloadManagerEvent,
@@ -16,7 +18,15 @@ use anyhow::{bail, Context, Result};
 use crate::cli::{parse_header_arg, DownloadArgs};
 use crate::view_model::format_bytes;
 
+#[cfg(test)]
 pub async fn run_headless_download(args: DownloadArgs) -> Result<()> {
+    run_headless_download_with_data_dir(args, None).await
+}
+
+pub async fn run_headless_download_with_data_dir(
+    args: DownloadArgs,
+    data_dir: Option<&Path>,
+) -> Result<()> {
     let mut headers = HashMap::new();
     for raw in &args.headers {
         if let Some((k, v)) = parse_header_arg(raw) {
@@ -68,6 +78,20 @@ pub async fn run_headless_download(args: DownloadArgs) -> Result<()> {
         retry_base_delay: Duration::from_millis(250),
     })?;
     manager.boot().await?;
+
+    let user_paths = match data_dir {
+        Some(dir) => StoragePaths::new(dir),
+        None => StoragePaths::default_paths(),
+    };
+    let per_host_storage = FilePerHostSettingsStorage::new(
+        user_paths.per_host_settings_file(),
+        TransactionalFileSaver::new(),
+    );
+    match per_host_storage.get_all().await {
+        Ok(rules) if !rules.is_empty() => manager.set_per_host_settings(rules),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Failed to load per-host rules for CLI download: {e}"),
+    }
 
     let probe_creds = RequestCredentials {
         link: args.url.clone(),
@@ -512,5 +536,44 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(produced.is_empty(), "unexpected files: {produced:?}");
+    }
+
+    #[tokio::test]
+    async fn headless_download_applies_saved_per_host_rules_from_data_dir() {
+        let (addr, log) = spawn_mock_server();
+        let tmp = TempDir::new().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let rules = vec![abdm_core::PerHostSettingsItem {
+            host: addr.ip().to_string(),
+            username: Some("cli-user".into()),
+            password: Some("cli-pass".into()),
+            user_agent: Some("CliRuleUA/1.0".into()),
+            thread_count: Some(2),
+            speed_limit: None,
+        }];
+        std::fs::write(
+            data_dir.join("per_host_settings.json"),
+            serde_json::to_vec(&rules).unwrap(),
+        )
+        .unwrap();
+
+        let out = tmp.path().join("out");
+        let mut a = args(format!("http://{addr}/file.bin"), &out);
+        a.name = Some("authed.bin".into());
+        run_headless_download_with_data_dir(a, Some(&data_dir))
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(out.join("authed.bin")).unwrap(), BODY);
+        let requests = log.lock().unwrap();
+        assert!(
+            requests.iter().any(|r| {
+                let lower = r.to_ascii_lowercase();
+                lower.contains("user-agent: cliruleua/1.0")
+                    && lower.contains("authorization: basic ")
+            }),
+            "expected Basic Auth and User-Agent from per_host_settings.json, got: {requests:?}"
+        );
     }
 }

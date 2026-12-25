@@ -89,6 +89,7 @@ pub(super) struct SettingsDraft {
     pub deeplink_registered: bool,
     pub feedback: Option<(bool, String)>,
     pub check_update_requested: bool,
+    pub open_per_host_rules_requested: bool,
 }
 
 impl SettingsDraft {
@@ -159,6 +160,7 @@ impl AbdmApp {
             deeplink_registered,
             feedback: None,
             check_update_requested: false,
+            open_per_host_rules_requested: false,
         });
     }
 
@@ -335,6 +337,8 @@ impl AbdmApp {
 
         let check_requested = draft.check_update_requested;
         draft.check_update_requested = false;
+        let open_host_rules_requested = draft.open_per_host_rules_requested;
+        draft.open_per_host_rules_requested = false;
 
         // Cancel / window close discards the draft; Apply keeps editing; Save closes.
         // The read-only About tab closes directly via its single Close button.
@@ -347,6 +351,9 @@ impl AbdmApp {
         }
         if check_requested {
             self.spawn_update_check(ctx);
+        }
+        if open_host_rules_requested {
+            self.open_per_host_rules_dialog(None);
         }
         if !close_now {
             self.settings_dialog = Some(draft);
@@ -504,6 +511,7 @@ mod tests {
             deeplink_registered: false,
             feedback: None,
             check_update_requested: false,
+            open_per_host_rules_requested: false,
         }
     }
 

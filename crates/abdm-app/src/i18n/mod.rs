@@ -809,6 +809,125 @@ mod tests {
             s.checksum.no_completed_selected,
         );
         assert_non_empty("checksum.no_expected_hint", s.checksum.no_expected_hint);
+
+        // Per-host rules & related additions
+        assert_non_empty("toolbar.host_rules", s.toolbar.host_rules);
+        assert_non_empty(
+            "settings.section_per_host_rules",
+            s.settings.section_per_host_rules,
+        );
+        assert_non_empty(
+            "settings.per_host_rules_hint",
+            s.settings.per_host_rules_hint,
+        );
+        assert_non_empty(
+            "settings.manage_per_host_rules",
+            s.settings.manage_per_host_rules,
+        );
+        assert_non_empty("edit_dialog.threads", s.edit_dialog.threads);
+        assert_non_empty(
+            "edit_dialog.threads_placeholder",
+            s.edit_dialog.threads_placeholder,
+        );
+        assert_non_empty(
+            "edit_dialog.speed_limit_kbps",
+            s.edit_dialog.speed_limit_kbps,
+        );
+        assert_non_empty(
+            "edit_dialog.speed_limit_hint",
+            s.edit_dialog.speed_limit_hint,
+        );
+        assert_non_empty(
+            "edit_dialog.save_as_host_rule",
+            s.edit_dialog.save_as_host_rule,
+        );
+        assert_non_empty(
+            "edit_dialog.err_threads_invalid",
+            s.edit_dialog.err_threads_invalid,
+        );
+        assert_non_empty("per_host_rules.title", s.per_host_rules.title);
+        assert_non_empty(
+            "per_host_rules.rules_heading",
+            s.per_host_rules.rules_heading,
+        );
+        assert_non_empty("per_host_rules.new_rule", s.per_host_rules.new_rule);
+        assert_non_empty("per_host_rules.empty_list", s.per_host_rules.empty_list);
+        assert_non_empty("per_host_rules.editor_new", s.per_host_rules.editor_new);
+        assert_non_empty("per_host_rules.editor_edit", s.per_host_rules.editor_edit);
+        assert_non_empty("per_host_rules.host", s.per_host_rules.host);
+        assert_non_empty(
+            "per_host_rules.host_placeholder",
+            s.per_host_rules.host_placeholder,
+        );
+        assert_non_empty("per_host_rules.host_hint", s.per_host_rules.host_hint);
+        assert_non_empty("per_host_rules.username", s.per_host_rules.username);
+        assert_non_empty(
+            "per_host_rules.username_placeholder",
+            s.per_host_rules.username_placeholder,
+        );
+        assert_non_empty("per_host_rules.password", s.per_host_rules.password);
+        assert_non_empty(
+            "per_host_rules.password_placeholder",
+            s.per_host_rules.password_placeholder,
+        );
+        assert_non_empty(
+            "per_host_rules.show_password",
+            s.per_host_rules.show_password,
+        );
+        assert_non_empty(
+            "per_host_rules.hide_password",
+            s.per_host_rules.hide_password,
+        );
+        assert_non_empty("per_host_rules.user_agent", s.per_host_rules.user_agent);
+        assert_non_empty(
+            "per_host_rules.user_agent_placeholder",
+            s.per_host_rules.user_agent_placeholder,
+        );
+        assert_non_empty("per_host_rules.threads", s.per_host_rules.threads);
+        assert_non_empty(
+            "per_host_rules.threads_placeholder",
+            s.per_host_rules.threads_placeholder,
+        );
+        assert_non_empty(
+            "per_host_rules.speed_limit_kbps",
+            s.per_host_rules.speed_limit_kbps,
+        );
+        assert_non_empty(
+            "per_host_rules.speed_limit_placeholder",
+            s.per_host_rules.speed_limit_placeholder,
+        );
+        assert_non_empty(
+            "per_host_rules.blank_inherit_hint",
+            s.per_host_rules.blank_inherit_hint,
+        );
+        assert_non_empty("per_host_rules.apply_rule", s.per_host_rules.apply_rule);
+        assert_non_empty("per_host_rules.add_rule", s.per_host_rules.add_rule);
+        assert_non_empty("per_host_rules.delete_rule", s.per_host_rules.delete_rule);
+        assert_non_empty("per_host_rules.save", s.per_host_rules.save);
+        assert_non_empty("per_host_rules.cancel", s.per_host_rules.cancel);
+        assert_non_empty("per_host_rules.badge_auth", s.per_host_rules.badge_auth);
+        assert_non_empty("per_host_rules.badge_ua", s.per_host_rules.badge_ua);
+        assert_non_empty(
+            "per_host_rules.badge_no_overrides",
+            s.per_host_rules.badge_no_overrides,
+        );
+        assert_non_empty("per_host_rules.saved_toast", s.per_host_rules.saved_toast);
+        assert_non_empty(
+            "per_host_rules.err_host_empty",
+            s.per_host_rules.err_host_empty,
+        );
+        assert_non_empty(
+            "per_host_rules.err_host_duplicate",
+            s.per_host_rules.err_host_duplicate,
+        );
+        assert_non_empty(
+            "per_host_rules.err_threads_invalid",
+            s.per_host_rules.err_threads_invalid,
+        );
+        assert_non_empty(
+            "per_host_rules.err_speed_limit_invalid",
+            s.per_host_rules.err_speed_limit_invalid,
+        );
     }
 
     #[test]
@@ -1044,6 +1163,12 @@ mod tests {
             assert!(s
                 .fmt_power_tray_notification(abdm_core::PowerAction::Shutdown, 30)
                 .contains("30"));
+            assert!(s.fmt_host_rule_threads(4).contains('4'));
+            assert!(s.fmt_host_rule_speed_kbps(512).contains("512"));
+            assert!(s
+                .fmt_host_rule_matched_banner("*.example.com", "Auth")
+                .contains("*.example.com"));
+            assert!(s.fmt_host_rules_save_failed("io").contains("io"));
         }
     }
 

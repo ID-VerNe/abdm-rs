@@ -1,4 +1,4 @@
-use abdm_core::validate_http_url;
+use abdm_core::{extract_url_host, validate_http_url, PerHostSettingsItem};
 use egui::RichText;
 
 use super::super::widgets::{
@@ -47,6 +47,7 @@ impl AbdmApp {
         let mut closed_by_os = false;
         let mut submit_action: Option<EditAction> = None;
         let mut open_page_url: Option<String> = None;
+        let mut save_as_host_rule: Option<PerHostSettingsItem> = None;
         let mut focus_frames = self.focus_edit_dialog_frames;
         let mut sent_focus = false;
 
@@ -84,6 +85,18 @@ impl AbdmApp {
                             if state.capture_from_browser {
                                 state.captured_protocol_mismatch = false;
                             }
+                        }
+
+                        let has_host = extract_url_host(state.url.trim()).is_some();
+                        if secondary_button_enabled(
+                            ui,
+                            s.edit_dialog.save_as_host_rule,
+                            has_host,
+                            p,
+                        )
+                        .clicked()
+                        {
+                            save_as_host_rule = state.to_per_host_rule();
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -292,6 +305,29 @@ impl AbdmApp {
                                     });
                                     ui.end_row();
 
+                                    ui.label(s.edit_dialog.threads);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut state.threads_text)
+                                            .desired_width(input_w)
+                                            .hint_text(s.edit_dialog.threads_placeholder),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label(s.edit_dialog.speed_limit_kbps);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut state.speed_limit_kbps)
+                                                .speed(10)
+                                                .range(0..=1_000_000),
+                                        );
+                                        ui.label(
+                                            RichText::new(s.edit_dialog.speed_limit_hint)
+                                                .small()
+                                                .color(p.muted),
+                                        );
+                                    });
+                                    ui.end_row();
+
                                     ui.label(s.edit_dialog.headers);
                                     egui::ScrollArea::vertical()
                                         .id_salt("edit_dl_headers_scroll")
@@ -335,6 +371,11 @@ impl AbdmApp {
                 tracing::warn!(url = %page_url, "Failed to open download page: {e}");
                 self.set_toast(ToastKind::Error, e.to_string());
             }
+        }
+
+        if let Some(rule) = save_as_host_rule {
+            self.open_per_host_rules_dialog(Some(rule));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
         let closed = submit_action.is_some() || cancel_clicked || closed_by_os;
