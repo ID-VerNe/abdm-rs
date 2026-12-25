@@ -67,8 +67,8 @@ impl AbdmApp {
             headers: state.parsed_headers(),
             download_page,
             is_hls: state.is_hls,
-            threads: state.threads,
-            speed_limit_kbps: state.speed_limit_kbps,
+            threads: state.threads_manual.then_some(state.threads),
+            speed_limit_kbps: state.speed_limit_manual.then_some(state.speed_limit_kbps),
         });
 
         let queue_id = match action {
@@ -148,8 +148,8 @@ impl AbdmApp {
                     headers: row.headers.clone(),
                     download_page: row.download_page.clone(),
                     is_hls: row.is_hls,
-                    threads: state.threads,
-                    speed_limit_kbps: state.speed_limit_kbps,
+                    threads: state.threads_manual.then_some(state.threads),
+                    speed_limit_kbps: state.speed_limit_manual.then_some(state.speed_limit_kbps),
                 });
                 let props = NewDownloadItemProps {
                     download_item: item,

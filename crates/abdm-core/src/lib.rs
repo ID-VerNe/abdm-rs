@@ -3,6 +3,7 @@ pub mod download_item;
 pub mod error;
 pub mod part;
 pub mod path_vars;
+pub mod per_host_settings;
 pub mod proxy;
 pub mod queue;
 pub mod settings;
@@ -27,6 +28,11 @@ pub use part::{
 pub use path_vars::{
     contract_downloads_path, contract_home_path, expand_path_vars, normalize_portable_path,
     DOWNLOADS_PATH_TOKEN, HOME_PATH_TOKEN,
+};
+pub use per_host_settings::{
+    apply_host_rule_to_download_item, extract_url_host, has_header_case_insensitive,
+    host_wildcard_match, match_host_rule, normalize_host_pattern, validate_host_rule,
+    validate_host_rules, PerHostRuleValidationError,
 };
 pub use proxy::{
     PacProxy, ProxyConfig, ProxyData, ProxyMode, ProxyRules, ProxyStrategy, ProxyType,

@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
 use abdm_core::{
-    validate_http_url, DownloadCredentials, DownloadId, DownloadItem, HlsDownloadCredentials,
-    HttpDownloadCredentials,
+    extract_url_host, validate_http_url, DownloadCredentials, DownloadId, DownloadItem,
+    HlsDownloadCredentials, HttpDownloadCredentials, PerHostSettingsItem,
 };
 use abdm_engine::is_hls_content_type;
 use tokio::sync::mpsc;
 
 use super::super::add_download_dialog::ProbeResult;
+use super::super::per_host_rules_dialog::bytes_per_sec_to_kbps;
 use super::non_empty_trimmed;
 use crate::backend::AddDownloadPrefill;
 use crate::cli::parse_header_arg;
@@ -63,6 +64,8 @@ pub(in crate::gui) struct EditDialogState {
     pub username: String,
     pub password: String,
     pub show_password: bool,
+    pub threads_text: String,
+    pub speed_limit_kbps: u64,
     pub headers_text: String,
     pub capture_from_browser: bool,
     pub capture_notice: Option<String>,
@@ -90,6 +93,12 @@ impl EditDialogState {
             username: item.username().unwrap_or_default().to_string(),
             password: item.password().unwrap_or_default().to_string(),
             show_password: false,
+            threads_text: item
+                .preferred_connection_count()
+                .filter(|&c| c > 0)
+                .map(|c| c.to_string())
+                .unwrap_or_default(),
+            speed_limit_kbps: bytes_per_sec_to_kbps(item.speed_limit()),
             headers_text,
             capture_from_browser: false,
             capture_notice: None,
@@ -134,6 +143,14 @@ impl EditDialogState {
             errs.push(s.edit_dialog.err_protocol_mismatch_hls);
         }
 
+        let trimmed_threads = self.threads_text.trim();
+        if !trimmed_threads.is_empty() {
+            match trimmed_threads.parse::<u32>() {
+                Ok(1..=32) => {}
+                _ => errs.push(s.edit_dialog.err_threads_invalid),
+            }
+        }
+
         for line in self.headers_text.lines() {
             let trimmed = line.trim();
             if !trimmed.is_empty() && parse_header_arg(trimmed).is_none() {
@@ -142,6 +159,41 @@ impl EditDialogState {
             }
         }
         errs
+    }
+
+    pub fn parsed_threads(&self) -> Option<u32> {
+        let trimmed = self.threads_text.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            trimmed
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| (1..=32).contains(&n))
+        }
+    }
+
+    pub fn speed_limit_bytes(&self) -> u64 {
+        self.speed_limit_kbps.saturating_mul(1024)
+    }
+
+    pub fn to_per_host_rule(&self) -> Option<PerHostSettingsItem> {
+        let host = extract_url_host(self.url.trim())?;
+        let headers = self.parsed_headers();
+        let user_agent = non_empty_trimmed(&self.user_agent).or_else(|| {
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+                .map(|(_, v)| v.clone())
+        });
+        Some(PerHostSettingsItem {
+            host,
+            username: non_empty_trimmed(&self.username),
+            password: non_empty_trimmed(&self.password),
+            user_agent,
+            thread_count: self.parsed_threads(),
+            speed_limit: (self.speed_limit_kbps > 0).then(|| self.speed_limit_bytes()),
+        })
     }
 
     pub fn parsed_headers(&self) -> HashMap<String, String> {

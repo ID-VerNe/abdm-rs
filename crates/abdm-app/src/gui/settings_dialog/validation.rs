@@ -216,6 +216,7 @@ mod tests {
             deeplink_registered: false,
             feedback: None,
             check_update_requested: false,
+            open_per_host_rules_requested: false,
         };
         assert!(draft.validate(s).is_valid());
 

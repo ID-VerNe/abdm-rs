@@ -126,9 +126,26 @@ impl AbdmApp {
     ) {
         let s = self.strings;
         let creds = state.to_credentials();
+        let threads = state.parsed_threads();
+        let speed_limit = state.speed_limit_bytes();
         let id = state.id;
 
-        match self.rt.block_on(self.manager.update_credentials(id, creds)) {
+        if let Err(e) = creds.validate() {
+            self.set_toast(ToastKind::Error, s.fmt_edit_save_failed(&e.to_string()));
+            return;
+        }
+
+        let result = self.rt.block_on(self.manager.change_config(
+            id,
+            None,
+            Box::new(move |item| {
+                item.apply_credentials(creds);
+                item.set_preferred_connection_count(threads);
+                item.set_speed_limit(speed_limit);
+            }),
+        ));
+
+        match result {
             Ok(updated) => {
                 let already_active = self
                     .manager

@@ -2,10 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use abdm_core::{
     auto_categorize, extract_file_name_from_url, sanitize_windows_filename, validate_http_url,
-    Category, OnDuplicateStrategy,
+    Category, OnDuplicateStrategy, PerHostSettingsItem,
 };
 use abdm_engine::is_hls_content_type;
 
+use super::super::per_host_rules_dialog::bytes_per_sec_to_kbps;
 use super::batch::{expand_wildcard, parse_url_list_text, WildcardSpec};
 use super::batch_row::BatchDownloadRow;
 use super::model::{AddDialogMode, AddDialogState, ProbeResult};
@@ -73,10 +74,14 @@ impl AddDialogState {
             folder,
             category_id: matched_cat.map(|c| c.id),
             queue_id: prefill.queue_id,
+            default_threads: default_threads.max(1),
             threads: default_threads.max(1),
+            threads_manual: false,
             headers_text,
             download_page: prefill.download_page.unwrap_or_default(),
             speed_limit_kbps: 0,
+            speed_limit_manual: false,
+            matched_host_rule: None,
             duplicate_strategy: OnDuplicateStrategy::AddNumber,
             is_hls: prefill.is_hls,
             show_advanced: false,
@@ -268,6 +273,30 @@ impl AddDialogState {
                     }
                 }
             }
+        }
+    }
+
+    pub(super) fn sync_host_rule(&mut self, rule: Option<PerHostSettingsItem>) {
+        if self.matched_host_rule == rule {
+            return;
+        }
+        self.matched_host_rule = rule;
+        if !self.threads_manual {
+            self.threads = self
+                .matched_host_rule
+                .as_ref()
+                .and_then(|r| r.thread_count)
+                .filter(|&n| n > 0)
+                .unwrap_or(self.default_threads);
+        }
+        if !self.speed_limit_manual {
+            self.speed_limit_kbps = self
+                .matched_host_rule
+                .as_ref()
+                .and_then(|r| r.speed_limit)
+                .filter(|&l| l > 0)
+                .map(bytes_per_sec_to_kbps)
+                .unwrap_or(0);
         }
     }
 

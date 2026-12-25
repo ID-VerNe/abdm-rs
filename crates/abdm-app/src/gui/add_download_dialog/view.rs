@@ -34,6 +34,10 @@ impl AbdmApp {
 
         state.poll_probe(s, &cats_snapshot);
         state.on_url_changed(&cats_snapshot, &default_folder);
+        let matched_rule = (state.mode == AddDialogMode::Single)
+            .then(|| self.manager.match_per_host_settings(state.url.trim()))
+            .flatten();
+        state.sync_host_rule(matched_rule);
         if state.mode == AddDialogMode::Single {
             if let Some(due) = state.auto_probe_due {
                 if !state.probing && std::time::Instant::now() >= due {

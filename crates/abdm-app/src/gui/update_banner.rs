@@ -111,6 +111,7 @@ impl AbdmApp {
         }
         if self.snapshot.active_count != 0
             || self.settings_dialog.is_some()
+            || self.per_host_rules_dialog.is_some()
             || self.add_dialog.is_some()
             || self.edit_dialog.is_some()
             || self.queue_dialog.is_some()

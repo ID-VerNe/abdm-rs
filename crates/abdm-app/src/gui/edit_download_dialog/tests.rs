@@ -199,3 +199,44 @@ fn to_credentials_preserves_protocol_and_fields() {
         DownloadCredentials::Hls(_)
     ));
 }
+
+#[test]
+fn threads_speed_limit_and_to_per_host_rule_round_trip() {
+    let s = get(Locale::En);
+    let mut item = sample_http_item();
+    item.set_preferred_connection_count(Some(4));
+    item.set_speed_limit(512 * 1024);
+
+    let mut state = EditDialogState::from_item(&item);
+    assert_eq!(state.threads_text, "4");
+    assert_eq!(state.speed_limit_kbps, 512);
+    assert_eq!(state.parsed_threads(), Some(4));
+    assert_eq!(state.speed_limit_bytes(), 512 * 1024);
+    assert!(state.validate(s).is_empty());
+
+    // Invalid thread counts are rejected.
+    for bad in ["0", "33", "abc", "-2"] {
+        state.threads_text = bad.into();
+        assert_eq!(
+            state.validate(s),
+            vec![s.edit_dialog.err_threads_invalid],
+            "expected {bad:?} to fail validation"
+        );
+    }
+
+    // Blank threads means inherit (None).
+    state.threads_text = "   ".into();
+    assert!(state.validate(s).is_empty());
+    assert_eq!(state.parsed_threads(), None);
+
+    // Export to PerHostSettingsItem preserves host, credentials, UA, threads, and speed limit.
+    state.threads_text = "6".into();
+    state.speed_limit_kbps = 1024;
+    let rule = state.to_per_host_rule().expect("valid URL host");
+    assert_eq!(rule.host, "example.com");
+    assert_eq!(rule.username.as_deref(), Some("alice"));
+    assert_eq!(rule.password.as_deref(), Some("secret"));
+    assert_eq!(rule.user_agent.as_deref(), Some("CustomUA/1.0"));
+    assert_eq!(rule.thread_count, Some(6));
+    assert_eq!(rule.speed_limit, Some(1024 * 1024));
+}

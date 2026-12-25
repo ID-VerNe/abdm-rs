@@ -112,6 +112,31 @@ impl Strings {
         }
     }
 
+    pub fn fmt_host_rule_threads(&self, count: u32) -> String {
+        match self.locale {
+            Locale::En => format!("{count} threads"),
+            Locale::ZhCn => format!("{count} 线程"),
+        }
+    }
+
+    pub fn fmt_host_rule_speed_kbps(&self, kbps: u64) -> String {
+        format!("{kbps} KB/s")
+    }
+
+    pub fn fmt_host_rule_matched_banner(&self, host: &str, summary: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Host rule matched: {host} ({summary})"),
+            Locale::ZhCn => format!("已匹配主机规则：{host}（{summary}）"),
+        }
+    }
+
+    pub fn fmt_host_rules_save_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Failed to save per-host rules: {err}"),
+            Locale::ZhCn => format!("保存主机规则失败：{err}"),
+        }
+    }
+
     /// Explains that browser-extension data was attached and stays folded under Advanced.
     pub fn fmt_ext_prefill_note(&self, header_count: usize, has_page: bool) -> String {
         match (self.locale, header_count > 0, has_page) {

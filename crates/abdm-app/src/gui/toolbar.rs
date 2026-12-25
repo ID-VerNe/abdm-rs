@@ -178,6 +178,10 @@ impl AbdmApp {
                         });
                     });
 
+                    if secondary_button(ui, s.toolbar.host_rules, p).clicked() {
+                        self.open_per_host_rules_dialog(None);
+                    }
+
                     if secondary_button(ui, s.toolbar.settings, p).clicked() {
                         self.open_settings_dialog();
                     }
