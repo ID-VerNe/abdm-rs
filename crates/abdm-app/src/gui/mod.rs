@@ -25,7 +25,7 @@ use abdm_bridge::http_server::{IntegrationServer, IntegrationServerHandle, Integ
 use abdm_core::{
     default_categories, normalize_portable_path, rebase_legacy_category_paths, AppSettings,
     AppSettingsStorage, Category, CategoryStorage, DownloadId, FileAppSettingsStorage,
-    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, QueueEvent, StoragePaths,
+    FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, StoragePaths,
     TransactionalFileSaver,
 };
 use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, MonitorSnapshot};
@@ -36,7 +36,7 @@ use abdm_win::tray::{TrayCommand, TrayIcon};
 use eframe::egui;
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Runtime;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 
 use crate::backend::{AddDownloadPrefill, AppIntegrationBackend, UiEventQueue};
 use crate::i18n::{LanguagePref, Locale, Strings};
@@ -124,7 +124,7 @@ pub struct AbdmApp {
     active_bridge_port: Arc<AtomicU16>,
     bridge_handle: Option<IntegrationServerHandle>,
     backend: Arc<AppIntegrationBackend>,
-    queue_event_rx: broadcast::Receiver<QueueEvent>,
+    queue_event_task: Option<tokio::task::JoinHandle<()>>,
     delete_result_tx: mpsc::UnboundedSender<DeleteBatchResult>,
     delete_result_rx: mpsc::UnboundedReceiver<DeleteBatchResult>,
     // Drop order matters: close the wake channel before releasing the mutex
@@ -311,7 +311,6 @@ impl AbdmApp {
             egui_ctx.request_repaint();
         });
 
-        let queue_event_rx = manager.queue_scheduler().subscribe_events();
         let (delete_result_tx, delete_result_rx) = mpsc::unbounded_channel();
         let active_bridge_port = Arc::new(AtomicU16::new(0));
         let backend = Arc::new(
@@ -325,6 +324,18 @@ impl AbdmApp {
             .with_item_categories(Arc::clone(&item_categories))
             .with_category_storage(Arc::clone(&category_storage) as Arc<dyn CategoryStorage>),
         );
+
+        let mut queue_rx = manager.subscribe_queue_events();
+        let queue_ui_events = ui_events.clone();
+        let queue_event_task = Some(rt.spawn(async move {
+            loop {
+                match queue_rx.recv().await {
+                    Ok(ev) => queue_ui_events.push(crate::backend::UiIncomingEvent::QueueEvent(ev)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
 
         let theme_pref = ThemePreference::from_id(&settings.theme);
         let current_theme = theme_pref.resolve(is_system_dark_mode());
@@ -367,7 +378,7 @@ impl AbdmApp {
             active_bridge_port,
             bridge_handle: None,
             backend,
-            queue_event_rx,
+            queue_event_task,
             delete_result_tx,
             delete_result_rx,
             _wake_listener: wake_listener,
@@ -528,6 +539,26 @@ impl AbdmApp {
         });
     }
 
+    pub(super) fn spawn_start_queue(&self, queue_id: i64) {
+        let mgr = Arc::clone(&self.manager);
+        let ui_events = self.ui_events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = mgr.start_queue(queue_id).await {
+                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+            }
+        });
+    }
+
+    pub(super) fn spawn_stop_queue(&self, queue_id: i64) {
+        let mgr = Arc::clone(&self.manager);
+        let ui_events = self.ui_events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = mgr.stop_queue(queue_id).await {
+                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+            }
+        });
+    }
+
     pub(super) fn start_bridge_server(&mut self) -> Option<String> {
         self.stop_bridge_server();
         let port = self.port_override.unwrap_or(self.settings.api_port);
@@ -569,6 +600,9 @@ impl AbdmApp {
         }
         self.shutdown_done = true;
         tracing::info!("Shutting down abdm-rs");
+        if let Some(task) = self.queue_event_task.take() {
+            task.abort();
+        }
         drop(self.tray_icon.take());
         self.stop_bridge_server();
         if let Some(monitor) = self.monitor.take() {
@@ -607,7 +641,6 @@ impl eframe::App for AbdmApp {
         }
         self.handle_incoming_events(ctx);
         self.handle_delete_results(ctx);
-        self.handle_queue_events(ctx);
         self.update_keep_awake();
         self.tick_update_scheduler(ctx);
 

@@ -93,10 +93,9 @@ impl AbdmApp {
                     ui.add_space(4.0);
 
                     let queues = self.manager.queue_manager().get_all();
-                    let scheduler = self.manager.queue_scheduler();
                     for q in queues {
                         let count = q.queue_items.len();
-                        let running = scheduler.is_queue_running(q.id);
+                        let running = self.manager.is_queue_running(q.id);
                         let label = s.fmt_sidebar_queue(&q.name, running, count);
                         let resp = sidebar_item(
                             ui,
@@ -111,16 +110,18 @@ impl AbdmApp {
                                     .button(optical_button_text(ui, s.sidebar.stop_queue))
                                     .clicked()
                                 {
-                                    scheduler.stop_queue(q.id);
+                                    self.spawn_stop_queue(q.id);
                                     self.set_toast(super::ToastKind::Info, s.toast.queue_stopped);
+                                    ctx.request_repaint();
                                     ui.close_menu();
                                 }
                             } else if ui
                                 .button(optical_button_text(ui, s.sidebar.start_queue))
                                 .clicked()
                             {
-                                scheduler.start_queue(q.id);
+                                self.spawn_start_queue(q.id);
                                 self.set_toast(super::ToastKind::Success, s.toast.queue_started);
+                                ctx.request_repaint();
                                 ui.close_menu();
                             }
                             if ui

@@ -153,27 +153,27 @@ impl AbdmApp {
                             }
                         });
 
-                    let scheduler = self.manager.queue_scheduler();
-                    let is_running = scheduler.is_queue_running(state.selected_id);
+                    let is_running = self.manager.is_queue_running(state.selected_id);
                     if is_running {
                         if secondary_button(ui, s.queue.stop, p).clicked() {
-                            scheduler.stop_queue(state.selected_id);
+                            self.spawn_stop_queue(state.selected_id);
+                            ctx.request_repaint();
                         }
                     } else if secondary_button(ui, s.queue.start, p).clicked() {
-                        scheduler.start_queue(state.selected_id);
+                        self.spawn_start_queue(state.selected_id);
+                        ctx.request_repaint();
                     }
 
                     if qm.can_delete(state.selected_id) {
                         if danger_outline_button(ui, s.queue.delete, p).clicked() {
-                            let deleted_id = state.selected_id;
-                            match self.rt.block_on(qm.delete_queue(deleted_id)) {
+                            match self.rt.block_on(qm.delete_queue(state.selected_id)) {
                                 Ok(_) => {
-                                    scheduler.notify_queue_deleted(deleted_id);
                                     if let Ok(main) = qm.get_main_queue() {
                                         state = QueueDialogState::from_model(&main);
                                         state.feedback =
                                             Some((true, s.queue.deleted.to_string()));
                                     }
+                                    ctx.request_repaint();
                                 }
                                 Err(e) => {
                                     tracing::warn!(
@@ -295,10 +295,7 @@ impl AbdmApp {
                 }
             }
         })) {
-            Ok(_) => {
-                self.manager.queue_scheduler().notify_schedule_changed(qid);
-                state.feedback = Some((true, s.queue.updated.to_string()));
-            }
+            Ok(_) => state.feedback = Some((true, s.queue.updated.to_string())),
             Err(e) => {
                 tracing::warn!(queue_id = qid, "Failed to update queue: {e}");
                 state.feedback = Some((false, e.to_string()));

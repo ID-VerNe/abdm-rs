@@ -11,7 +11,7 @@ use abdm_core::{
     auto_categorize, expand_path_vars, extract_file_name_from_url, sanitize_windows_filename,
     Category, CategoryStorage, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,
     HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
-    NewDownloadItemProps, OnDuplicateStrategy,
+    NewDownloadItemProps, OnDuplicateStrategy, QueueEvent,
 };
 use abdm_engine::DownloadManager;
 use async_trait::async_trait;
@@ -96,12 +96,13 @@ impl AddDownloadPrefill {
     }
 }
 
-/// Events delivered from the integration HTTP bridge to the GUI thread.
+/// Events delivered from the integration HTTP bridge or engine scheduler to the GUI thread.
 #[derive(Debug, Clone)]
 pub enum UiIncomingEvent {
     OpenAddDialog(Vec<AddDownloadPrefill>),
     FocusWindow,
     StatusMessage(String),
+    QueueEvent(QueueEvent),
 }
 
 type RepaintCallback = Box<dyn Fn() + Send + Sync>;
@@ -349,7 +350,10 @@ impl AppIntegrationBackend {
 
         if start_queue {
             if let Some(qid) = prefill.queue_id {
-                self.manager.queue_scheduler().start_queue(qid);
+                self.manager
+                    .start_queue(qid)
+                    .await
+                    .map_err(|e| BridgeError::Backend(e.to_string()))?;
             }
         } else if start_download {
             self.manager
@@ -770,5 +774,33 @@ mod tests {
             fallback_folder,
             downloads_root.to_string_lossy().into_owned()
         );
+    }
+
+    #[tokio::test]
+    async fn backend_headless_start_queue_starts_engine_queue() {
+        let (_tmp, backend, _ui_events) = make_test_backend().await;
+        let main_id = backend.list_queues().await.unwrap()[0].id;
+        assert!(!backend.manager.is_queue_running(main_id));
+
+        let id = backend
+            .add_download_headless(NewDownloadTask {
+                download_source: DownloadCredentialsFromIntegration::http(
+                    "https://example.com/queued.bin",
+                ),
+                folder: None,
+                name: Some("queued.bin".into()),
+                queue_id: Some(main_id),
+                category_id: None,
+                start_download: false,
+                start_queue: true,
+            })
+            .await
+            .unwrap();
+        assert!(id >= 0);
+        assert!(backend.manager.is_queue_running(main_id));
+
+        backend.manager.stop_queue(main_id).await.unwrap();
+        assert!(!backend.manager.is_queue_running(main_id));
+        backend.manager.shutdown().await.unwrap();
     }
 }

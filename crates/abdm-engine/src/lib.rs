@@ -35,4 +35,6 @@ pub use monitor::{
     DownloadMonitor, JobProgressSnapshot, MonitorSnapshot, ProcessingDownloadItemState,
     SpeedTracker, UiPart,
 };
-pub use queue_scheduler::{plan_queue_tick, QueueScheduler, QueueTickPlan, ScheduleEvaluator};
+pub use queue_scheduler::{
+    plan_queue_starts, QueueTickPlan, SchedulerClock, SchedulerConfig, SystemClock,
+};

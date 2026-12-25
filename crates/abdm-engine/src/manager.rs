@@ -14,17 +14,17 @@ use crate::job::{
     JobEvent,
 };
 use crate::monitor::JobProgressSnapshot;
-use crate::queue_scheduler::QueueScheduler;
+use crate::queue_scheduler::{QueueScheduler, SchedulerConfig};
 use abdm_core::{
     is_valid_windows_filename, numbered_path, sanitize_windows_filename, DownloadCredentials,
     DownloadId, DownloadItem, DownloadItemContext, DownloadJobExtraConfig, DownloadJobStatus,
     DownloadListStorage, DownloadSettings, DownloadStatus, DuplicateDownloadFilter,
     DuplicateFilterByPath, FileDownloadListStorage, FilePartListStorage, FileQueueStorage,
-    NewDownloadItemProps, OnDuplicateStrategy, PartListStorage, QueueManager, QueueStorage,
-    SpeedLimiter, StoragePaths, TransactionalFileSaver,
+    NewDownloadItemProps, OnDuplicateStrategy, PartListStorage, QueueEvent, QueueManager,
+    QueueStorage, SpeedLimiter, StoragePaths, TransactionalFileSaver,
 };
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -78,11 +78,9 @@ impl Default for DownloadManagerConfig {
 
 /// Central coordinator for download jobs, storage, queues, speed limits, and events.
 pub struct DownloadManager {
-    self_weak: Weak<Self>,
     download_storage: Arc<dyn DownloadListStorage>,
     part_storage: Arc<dyn PartListStorage>,
     queue_manager: Arc<QueueManager>,
-    queue_scheduler: Arc<QueueScheduler>,
     settings: Arc<RwLock<DownloadSettings>>,
     global_speed_limiter: SpeedLimiter,
     registry: DownloaderRegistry,
@@ -94,6 +92,8 @@ pub struct DownloadManager {
     event_tx: broadcast::Sender<DownloadManagerEvent>,
     job_event_tx: mpsc::UnboundedSender<JobEvent>,
     event_pump_handle: RwLock<Option<tokio::task::JoinHandle<()>>>,
+    queue_scheduler: QueueScheduler,
+    self_weak: RwLock<Weak<Self>>,
 }
 
 impl DownloadManager {
@@ -137,6 +137,30 @@ impl DownloadManager {
         download_data_folder: PathBuf,
         retry_base_delay: Duration,
     ) -> Arc<Self> {
+        Self::new_with_scheduler_config(
+            download_storage,
+            part_storage,
+            queue_storage,
+            settings,
+            client,
+            download_data_folder,
+            retry_base_delay,
+            SchedulerConfig::default(),
+        )
+    }
+
+    /// Construct a manager with injected storages, HTTP client, and custom queue scheduler config.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_scheduler_config(
+        download_storage: Arc<dyn DownloadListStorage>,
+        part_storage: Arc<dyn PartListStorage>,
+        queue_storage: Arc<dyn QueueStorage>,
+        settings: DownloadSettings,
+        client: HttpDownloaderClient,
+        download_data_folder: PathBuf,
+        retry_base_delay: Duration,
+        scheduler_config: SchedulerConfig,
+    ) -> Arc<Self> {
         let global_speed_limiter = SpeedLimiter::new(settings.global_speed_limit);
         let (event_tx, _event_rx) = new_event_channel();
         let (job_event_tx, mut job_event_rx) = mpsc::unbounded_channel::<JobEvent>();
@@ -145,15 +169,10 @@ impl DownloadManager {
         let contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>> =
             Arc::new(RwLock::new(HashMap::new()));
 
-        let queue_manager = Arc::new(QueueManager::new(queue_storage));
-        let queue_scheduler = Arc::new(QueueScheduler::new(Arc::clone(&queue_manager)));
-
-        let manager = Arc::new_cyclic(|weak| Self {
-            self_weak: weak.clone(),
+        let manager = Arc::new(Self {
             download_storage,
             part_storage,
-            queue_manager,
-            queue_scheduler,
+            queue_manager: Arc::new(QueueManager::new(queue_storage)),
             settings: Arc::new(RwLock::new(settings)),
             global_speed_limiter,
             registry: DownloaderRegistry::new(client),
@@ -165,7 +184,10 @@ impl DownloadManager {
             event_tx: event_tx.clone(),
             job_event_tx,
             event_pump_handle: RwLock::new(None),
+            queue_scheduler: QueueScheduler::new(scheduler_config),
+            self_weak: RwLock::new(Weak::new()),
         });
+        *manager.self_weak.write() = Arc::downgrade(&manager);
 
         let pump_tx = event_tx;
         let pump_jobs = Arc::clone(&jobs);
@@ -250,12 +272,28 @@ impl DownloadManager {
         Arc::clone(&self.queue_manager)
     }
 
-    pub fn queue_scheduler(&self) -> Arc<QueueScheduler> {
-        Arc::clone(&self.queue_scheduler)
-    }
-
     pub fn subscribe_events(&self) -> broadcast::Receiver<DownloadManagerEvent> {
         self.event_tx.subscribe()
+    }
+
+    pub fn subscribe_queue_events(&self) -> broadcast::Receiver<QueueEvent> {
+        self.queue_scheduler.subscribe_events()
+    }
+
+    pub async fn start_queue(&self, queue_id: i64) -> EngineResult<()> {
+        self.queue_scheduler.start_queue(self, queue_id).await
+    }
+
+    pub async fn stop_queue(&self, queue_id: i64) -> EngineResult<()> {
+        self.queue_scheduler.stop_queue(self, queue_id).await
+    }
+
+    pub fn is_queue_running(&self, queue_id: i64) -> bool {
+        self.queue_scheduler.is_running(queue_id)
+    }
+
+    pub fn running_queues(&self) -> HashSet<i64> {
+        self.queue_scheduler.running_queues()
     }
 
     pub fn settings(&self) -> DownloadSettings {
@@ -295,7 +333,8 @@ impl DownloadManager {
                 restored += 1;
             }
         }
-        self.queue_scheduler.start(self.self_weak.clone());
+        let weak = self.self_weak.read().clone();
+        self.queue_scheduler.start(weak).await;
         tracing::info!(restored_jobs = restored, "Download manager booted");
         Ok(())
     }
@@ -425,6 +464,7 @@ impl DownloadManager {
 
     /// Resume a download by ID (lazily recreating its job if needed).
     pub async fn resume(&self, id: DownloadId) -> EngineResult<()> {
+        self.queue_scheduler.clear_item_skipped(id);
         let result = match self.get_or_create_job(id).await {
             Ok(job) => job.resume().await,
             Err(e) => Err(e),
@@ -437,6 +477,15 @@ impl DownloadManager {
 
     /// Pause a download by ID and persist its state.
     pub async fn pause(&self, id: DownloadId) -> EngineResult<()> {
+        self.pause_internal(id, true).await
+    }
+
+    pub(crate) async fn pause_internal(&self, id: DownloadId, mark_skipped: bool) -> EngineResult<()> {
+        if mark_skipped {
+            if let Some(qid) = self.queue_manager.find_item_in_queue(id) {
+                self.queue_scheduler.mark_item_skipped(qid, id);
+            }
+        }
         let job = self.jobs.read().get(&id).cloned();
         if let Some(j) = job {
             if let Err(e) = j.pause().await {
@@ -607,35 +656,6 @@ impl DownloadManager {
             .collect()
     }
 
-    pub(crate) fn job_statuses(&self) -> Vec<(DownloadId, DownloadJobStatus)> {
-        self.jobs
-            .read()
-            .iter()
-            .map(|(&id, j)| (id, j.status()))
-            .collect()
-    }
-
-    pub(crate) async fn pause_queue_downloads(&self, item_ids: &[DownloadId]) {
-        let active_jobs: Vec<Arc<dyn DownloadJob>> = {
-            let jobs = self.jobs.read();
-            item_ids
-                .iter()
-                .filter_map(|id| jobs.get(id))
-                .filter(|j| j.status().is_active())
-                .cloned()
-                .collect()
-        };
-        futures_util::future::join_all(active_jobs.into_iter().map(|job| async move {
-            if let Err(e) = job.pause().await {
-                tracing::warn!(
-                    download_id = job.id(),
-                    "Failed to pause queued download: {e}"
-                );
-            }
-        }))
-        .await;
-    }
-
     /// Wait until download `id` reaches `Completed`, `Paused`, `Error`, or `Removed`.
     pub async fn wait_for_download(&self, id: DownloadId) -> EngineResult<DownloadManagerEvent> {
         let mut rx = self.subscribe_events();
@@ -698,7 +718,7 @@ impl DownloadManager {
         }
     }
 
-    /// Gracefully stop the queue scheduler, then pause and persist all active jobs.
+    /// Gracefully stop scheduler tasks, then pause and persist all active jobs.
     pub async fn shutdown(&self) -> EngineResult<()> {
         self.queue_scheduler.shutdown().await;
         let jobs: Vec<Arc<dyn DownloadJob>> = self.jobs.read().values().cloned().collect();
@@ -732,6 +752,7 @@ impl DownloadManager {
 
 impl Drop for DownloadManager {
     fn drop(&mut self) {
+        self.queue_scheduler.abort_sync();
         if let Some(h) = self.event_pump_handle.write().take() {
             h.abort();
         }
