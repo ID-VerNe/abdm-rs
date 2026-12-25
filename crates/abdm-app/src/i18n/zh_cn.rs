@@ -11,7 +11,6 @@ pub static ZH_CN: Strings = Strings {
         theme_light: "浅色",
         theme_obsidian: "黑曜石",
         theme_deep_ocean: "深海蓝",
-        reset: "重置",
         browse: "浏览…",
                 register: "注册",
         unregister: "取消注册",
@@ -93,6 +92,7 @@ pub static ZH_CN: Strings = Strings {
         limit: "限速",
         unlimited: "不限速",
         limit_tooltip: "点击开关全局限速",
+        dismiss_toast: "关闭提示",
     },
     empty: EmptyStateStrings {
         no_downloads_title: "暂无下载任务",
@@ -408,6 +408,7 @@ pub static ZH_CN: Strings = Strings {
         link_copied: "链接已复制。",
         queue_started: "队列已启动。",
         queue_stopped: "队列已停止。",
+        download_reset: "下载已重置。",
     },
     tray: TrayStrings {
         tooltip: "ABDM-rs 下载管理器",

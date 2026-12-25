@@ -519,7 +519,10 @@ impl AbdmApp {
         let ui_events = self.ui_events.clone();
         self.rt.spawn(async move {
             if let Err(e) = mgr.start(id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                    message: format!("{e}"),
+                    refresh_snapshot: true,
+                });
             }
         });
     }
@@ -529,7 +532,10 @@ impl AbdmApp {
         let ui_events = self.ui_events.clone();
         self.rt.spawn(async move {
             if let Err(e) = mgr.resume(id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                    message: format!("{e}"),
+                    refresh_snapshot: true,
+                });
             }
         });
     }
@@ -539,7 +545,10 @@ impl AbdmApp {
         let ui_events = self.ui_events.clone();
         self.rt.spawn(async move {
             if let Err(e) = mgr.pause(id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                    message: format!("{e}"),
+                    refresh_snapshot: true,
+                });
             }
         });
     }
@@ -549,7 +558,10 @@ impl AbdmApp {
         let ui_events = self.ui_events.clone();
         self.rt.spawn(async move {
             if let Err(e) = mgr.start_queue(queue_id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                    message: format!("{e}"),
+                    refresh_snapshot: true,
+                });
             }
         });
     }
@@ -559,7 +571,10 @@ impl AbdmApp {
         let ui_events = self.ui_events.clone();
         self.rt.spawn(async move {
             if let Err(e) = mgr.stop_queue(queue_id).await {
-                ui_events.push(crate::backend::UiIncomingEvent::StatusMessage(format!("{e}")));
+                ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                    message: format!("{e}"),
+                    refresh_snapshot: true,
+                });
             }
         });
     }

@@ -33,7 +33,6 @@ mod tests {
         assert_non_empty("common.theme_light", s.common.theme_light);
         assert_non_empty("common.theme_obsidian", s.common.theme_obsidian);
         assert_non_empty("common.theme_deep_ocean", s.common.theme_deep_ocean);
-        assert_non_empty("common.reset", s.common.reset);
         assert_non_empty("common.browse", s.common.browse);
                 assert_non_empty("common.register", s.common.register);
         assert_non_empty("common.unregister", s.common.unregister);
@@ -117,6 +116,7 @@ mod tests {
         assert_non_empty("status_bar.limit", s.status_bar.limit);
         assert_non_empty("status_bar.unlimited", s.status_bar.unlimited);
         assert_non_empty("status_bar.limit_tooltip", s.status_bar.limit_tooltip);
+        assert_non_empty("status_bar.dismiss_toast", s.status_bar.dismiss_toast);
         assert_non_empty("empty.no_downloads_title", s.empty.no_downloads_title);
         assert_non_empty("empty.no_downloads_desc", s.empty.no_downloads_desc);
         assert_non_empty("empty.no_downloads_cta", s.empty.no_downloads_cta);
@@ -481,6 +481,7 @@ mod tests {
         assert_non_empty("toast.link_copied", s.toast.link_copied);
         assert_non_empty("toast.queue_started", s.toast.queue_started);
         assert_non_empty("toast.queue_stopped", s.toast.queue_stopped);
+        assert_non_empty("toast.download_reset", s.toast.download_reset);
 
         // Tray
         assert_non_empty("tray.tooltip", s.tray.tooltip);
@@ -591,6 +592,13 @@ mod tests {
             assert!(s.fmt_queued_item("a.zip").contains("a.zip"));
             assert!(s.fmt_added_item("a.zip").contains("a.zip"));
             assert!(s.fmt_add_failed("disk full").contains("disk full"));
+assert!(s.fmt_added_from_browser(42).contains("#42"));
+            assert_non_empty("fmt_removed_from_queue", &s.fmt_removed_from_queue());
+            assert!(s.fmt_removed_from_queue_count(3).contains('3'));
+            let move_err = s.fmt_move_to_queue_failed("Main", "not found");
+            assert!(move_err.contains("Main") && move_err.contains("not found"));
+            assert!(s.fmt_remove_from_queue_failed("locked").contains("locked"));
+            assert!(s.fmt_reset_failed("io error").contains("io error"));
             assert_non_empty("fmt_batch_tab_label(0)", &s.fmt_batch_tab_label(0));
             assert!(s.fmt_batch_tab_label(5).contains('5'));
             assert!(s.fmt_batch_selected_count(3, 5).contains('3'));
@@ -608,5 +616,53 @@ mod tests {
             assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
             assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
         }
+    }
+
+    #[test]
+    fn async_toast_formatters_are_localized_in_en_and_zh_cn() {
+        let en = get(Locale::En);
+        let zh = get(Locale::ZhCn);
+
+        assert_eq!(
+            en.fmt_added_from_browser(7),
+            "Added download #7 from browser."
+        );
+        assert_eq!(zh.fmt_added_from_browser(7), "已从浏览器添加下载 #7。");
+
+        assert_eq!(en.fmt_removed_from_queue(), "Removed from queue.");
+        assert_eq!(zh.fmt_removed_from_queue(), "已从队列移除。");
+
+        assert_eq!(
+            en.fmt_removed_from_queue_count(2),
+            "Removed 2 items from queue."
+        );
+        assert_eq!(
+            zh.fmt_removed_from_queue_count(2),
+            "已从队列移除 2 个项目。"
+        );
+
+        assert_eq!(
+            en.fmt_move_to_queue_failed("Main", "boom"),
+            "Could not move to queue \"Main\": boom."
+        );
+        assert_eq!(
+            zh.fmt_move_to_queue_failed("Main", "boom"),
+            "移至队列“Main”失败：boom。"
+        );
+
+        assert_eq!(
+            en.fmt_remove_from_queue_failed("boom"),
+            "Could not remove from queue: boom."
+        );
+        assert_eq!(
+            zh.fmt_remove_from_queue_failed("boom"),
+            "从队列移除失败：boom。"
+        );
+
+        assert_eq!(
+            en.fmt_reset_failed("boom"),
+            "Could not reset download: boom."
+        );
+        assert_eq!(zh.fmt_reset_failed("boom"), "重置下载失败：boom。");
     }
 }

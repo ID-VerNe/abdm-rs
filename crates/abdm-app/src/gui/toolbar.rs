@@ -5,7 +5,8 @@ use super::widgets::{
     danger_outline_button_enabled, icon_button, optical_button_text, primary_button,
     secondary_button, secondary_button_enabled,
 };
-use super::{AbdmApp, ToastKind};
+use super::AbdmApp;
+use crate::backend::UiIncomingEvent;
 use crate::view_model::RowSummary;
 
 impl AbdmApp {
@@ -96,7 +97,9 @@ impl AbdmApp {
                                         let qid = q.id;
                                         let qname = q.name.clone();
                                         let qm = self.manager.queue_manager();
+                                        let ui_events = self.ui_events.clone();
                                         self.rt.spawn(async move {
+                                            let mut first_error: Option<String> = None;
                                             for id in ids {
                                                 if let Err(e) = qm.add_to_queue(qid, id).await {
                                                     tracing::warn!(
@@ -104,15 +107,29 @@ impl AbdmApp {
                                                         download_id = id,
                                                         "Failed to move download to queue: {e}"
                                                     );
+                                                    if first_error.is_none() {
+                                                        first_error = Some(e.to_string());
+                                                    }
                                                 }
                                             }
+                                            if let Some(err) = first_error {
+                                                ui_events.push(UiIncomingEvent::ErrorToast {
+                                                    message: s
+                                                        .fmt_move_to_queue_failed(&qname, &err),
+                                                    refresh_snapshot: true,
+                                                });
+                                            } else {
+                                                let msg = if count == 1 {
+                                                    s.fmt_moved_to_queue(&qname)
+                                                } else {
+                                                    s.fmt_moved_to_queue_count(count, &qname)
+                                                };
+                                                ui_events.push(UiIncomingEvent::SuccessToast {
+                                                    message: msg,
+                                                    refresh_snapshot: true,
+                                                });
+                                            }
                                         });
-                                        let msg = if count == 1 {
-                                            s.fmt_moved_to_queue(&qname)
-                                        } else {
-                                            s.fmt_moved_to_queue_count(count, &qname)
-                                        };
-                                        self.set_toast(ToastKind::Success, msg);
                                     }
                                     ui.close_menu();
                                 }
@@ -127,15 +144,39 @@ impl AbdmApp {
                             {
                                 if !selected_ids.is_empty() {
                                     let ids = selected_ids.clone();
+                                    let count = ids.len();
                                     let qm = self.manager.queue_manager();
+                                    let ui_events = self.ui_events.clone();
                                     self.rt.spawn(async move {
+                                        let mut first_error: Option<String> = None;
                                         for id in ids {
-                                            if let Err(e) = qm.remove_item_from_all_queues(id).await {
+                                            if let Err(e) =
+                                                qm.remove_item_from_all_queues(id).await
+                                            {
                                                 tracing::warn!(
                                                     download_id = id,
                                                     "Failed to remove download from queues: {e}"
                                                 );
+                                                if first_error.is_none() {
+                                                    first_error = Some(e.to_string());
+                                                }
                                             }
+                                        }
+                                        if let Some(err) = first_error {
+                                            ui_events.push(UiIncomingEvent::ErrorToast {
+                                                message: s.fmt_remove_from_queue_failed(&err),
+                                                refresh_snapshot: true,
+                                            });
+                                        } else {
+                                            let msg = if count == 1 {
+                                                s.fmt_removed_from_queue()
+                                            } else {
+                                                s.fmt_removed_from_queue_count(count)
+                                            };
+                                            ui_events.push(UiIncomingEvent::SuccessToast {
+                                                message: msg,
+                                                refresh_snapshot: true,
+                                            });
                                         }
                                     });
                                 }

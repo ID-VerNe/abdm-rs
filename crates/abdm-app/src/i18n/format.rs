@@ -403,6 +403,48 @@ impl Strings {
         }
     }
 
+pub fn fmt_added_from_browser(&self, id: i64) -> String {
+        match self.locale {
+            Locale::En => format!("Added download #{id} from browser."),
+            Locale::ZhCn => format!("已从浏览器添加下载 #{id}。"),
+        }
+    }
+
+    pub fn fmt_removed_from_queue(&self) -> String {
+        match self.locale {
+            Locale::En => "Removed from queue.".to_string(),
+            Locale::ZhCn => "已从队列移除。".to_string(),
+        }
+    }
+
+    pub fn fmt_removed_from_queue_count(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("Removed {count} items from queue."),
+            Locale::ZhCn => format!("已从队列移除 {count} 个项目。"),
+        }
+    }
+
+    pub fn fmt_move_to_queue_failed(&self, queue_name: &str, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not move to queue \"{queue_name}\": {err}."),
+            Locale::ZhCn => format!("移至队列“{queue_name}”失败：{err}。"),
+        }
+    }
+
+    pub fn fmt_remove_from_queue_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not remove from queue: {err}."),
+            Locale::ZhCn => format!("从队列移除失败：{err}。"),
+        }
+    }
+
+    pub fn fmt_reset_failed(&self, err: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Could not reset download: {err}."),
+            Locale::ZhCn => format!("重置下载失败：{err}。"),
+        }
+    }
+
     pub fn fmt_batch_tab_label(&self, count: usize) -> String {
         if count == 0 {
             self.add_dialog.tab_multi.to_string()
