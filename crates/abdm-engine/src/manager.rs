@@ -867,6 +867,47 @@ impl DownloadManager {
             .count()
     }
 
+    /// Returns the number of unique downloads currently active or waiting for a concurrency slot.
+    pub fn active_or_waiting_count(&self) -> usize {
+        let mut ids: HashSet<DownloadId> = self
+            .jobs
+            .read()
+            .iter()
+            .filter_map(|(&id, j)| j.status().is_active().then_some(id))
+            .collect();
+        ids.extend(self.waiting_queue.read().iter().copied());
+        ids.len()
+    }
+
+    /// Returns `true` if any currently running queue still contains an unfinished download.
+    pub fn has_unfinished_work_in_running_queues(&self) -> bool {
+        let running = self.queue_scheduler.running_queues();
+        if running.is_empty() {
+            return false;
+        }
+        let jobs = self.jobs.read();
+        let waiting = self.waiting_queue.read();
+        for queue_id in running {
+            let Some(queue) = self.queue_manager.get_queue(queue_id) else {
+                continue;
+            };
+            for &item_id in &queue.queue_items {
+                if waiting.contains(&item_id) {
+                    return true;
+                }
+                if let Some(job) = jobs.get(&item_id) {
+                    let status = job.status();
+                    let finished = status == DownloadJobStatus::Finished
+                        || job.download_item().status() == DownloadStatus::Completed;
+                    if !finished {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Returns `true` if download `id` is currently queued in the concurrency waiting queue.
     pub fn is_waiting(&self, id: DownloadId) -> bool {
         self.waiting_queue.read().contains(&id)
@@ -982,6 +1023,26 @@ impl DownloadManager {
                 }
             }
         }
+    }
+
+    /// Releases scheduler sleep-inhibition guards and flushes all loaded download
+    /// metadata to disk before putting the OS to sleep or hibernation.
+    pub async fn prepare_for_sleep(&self) -> EngineResult<()> {
+        self.queue_scheduler.release_keep_awake().await;
+        let jobs: Vec<Arc<dyn DownloadJob>> = self.jobs.read().values().cloned().collect();
+        tracing::info!(
+            jobs = jobs.len(),
+            "Flushing download state and releasing sleep locks before power transition"
+        );
+        for job in jobs {
+            if let Err(e) = job.save_state().await {
+                tracing::warn!(
+                    download_id = job.id(),
+                    "Failed to save download state before sleep/hibernate: {e}"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Gracefully stop scheduler tasks, then pause and persist all active jobs.
@@ -1431,5 +1492,37 @@ mod tests {
         assert_eq!(third.len(), 2);
         assert!(third.iter().any(|it| it.id() == added_id));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn prepare_for_sleep_and_active_helpers_work_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: StoragePaths::new(dir.path().join("store")),
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(50),
+        })
+        .unwrap();
+        mgr.boot().await.unwrap();
+
+        assert_eq!(mgr.active_or_waiting_count(), 0);
+        assert!(!mgr.has_unfinished_work_in_running_queues());
+
+        let id = mgr
+            .add_download(NewDownloadItemProps::new(http_item(
+                0,
+                dir.path(),
+                "sleep.bin",
+            )))
+            .await
+            .unwrap();
+        mgr.waiting_queue.write().push_back(id);
+        assert_eq!(mgr.active_or_waiting_count(), 1);
+        mgr.waiting_queue.write().clear();
+        assert_eq!(mgr.active_or_waiting_count(), 0);
+
+        mgr.prepare_for_sleep().await.unwrap();
+        mgr.shutdown().await.unwrap();
     }
 }

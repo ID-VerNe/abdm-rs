@@ -19,6 +19,36 @@ fn default_max_concurrent() -> u32 {
     2
 }
 
+/// System power action triggered when downloads or queues finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PowerAction {
+    #[default]
+    None,
+    Shutdown,
+    Sleep,
+    Hibernate,
+}
+
+impl PowerAction {
+    pub const ALL: [Self; 4] = [Self::None, Self::Shutdown, Self::Sleep, Self::Hibernate];
+
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Relative severity used when deduplicating concurrent power triggers
+    /// (`Shutdown > Hibernate > Sleep > None`).
+    pub const fn severity(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Sleep => 1,
+            Self::Hibernate => 2,
+            Self::Shutdown => 3,
+        }
+    }
+}
+
 /// Persisted queue model matching Kotlin `QueueModel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueModel {
@@ -32,6 +62,8 @@ pub struct QueueModel {
     pub scheduled_times: ScheduleTimes,
     #[serde(default, rename = "stopQueueOnEmpty")]
     pub stop_queue_on_empty: bool,
+    #[serde(default, rename = "onCompletionPowerAction")]
+    pub power_action: PowerAction,
 }
 
 impl QueueModel {
@@ -43,6 +75,7 @@ impl QueueModel {
             queue_items: Vec::new(),
             scheduled_times: ScheduleTimes::default(),
             stop_queue_on_empty: false,
+            power_action: PowerAction::None,
         }
     }
 
@@ -286,6 +319,11 @@ impl QueueManager {
             .await
     }
 
+    pub async fn set_power_action(&self, queue_id: i64, action: PowerAction) -> Result<QueueModel> {
+        self.update_queue(queue_id, |q| q.power_action = action)
+            .await
+    }
+
     pub async fn set_scheduled_times(
         &self,
         queue_id: i64,
@@ -329,5 +367,74 @@ pub fn move_queue_items(items: &mut [DownloadId], ids: &[DownloadId], diff: isiz
             continue;
         }
         items.swap(index, new_pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{FileQueueStorage, TransactionalFileSaver};
+
+    #[test]
+    fn queue_model_deserializes_legacy_json_without_power_action() {
+        let legacy_json = r#"{
+            "id": 11,
+            "name": "Overnight",
+            "maxConcurrent": 3,
+            "queueItems": [1, 2],
+            "stopQueueOnEmpty": true
+        }"#;
+        let model: QueueModel = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(model.id, 11);
+        assert_eq!(model.name, "Overnight");
+        assert_eq!(model.max_concurrent, 3);
+        assert_eq!(model.queue_items, vec![1, 2]);
+        assert!(model.stop_queue_on_empty);
+        assert_eq!(model.power_action, PowerAction::None);
+    }
+
+    #[test]
+    fn queue_model_round_trips_all_power_actions() {
+        for action in PowerAction::ALL {
+            let mut model = QueueModel::new(12, "Batch");
+            model.power_action = action;
+            let json = serde_json::to_string(&model).unwrap();
+            let decoded: QueueModel = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded.power_action, action);
+            assert_eq!(decoded, model);
+        }
+        assert!(!PowerAction::None.is_active());
+        assert!(PowerAction::Sleep.is_active());
+        assert!(PowerAction::Hibernate.is_active());
+        assert!(PowerAction::Shutdown.is_active());
+        assert!(PowerAction::Shutdown.severity() > PowerAction::Hibernate.severity());
+        assert!(PowerAction::Hibernate.severity() > PowerAction::Sleep.severity());
+        assert!(PowerAction::Sleep.severity() > PowerAction::None.severity());
+    }
+
+    #[tokio::test]
+    async fn queue_manager_persists_power_action_across_reloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage: Arc<dyn QueueStorage> = Arc::new(FileQueueStorage::new(
+            dir.path().to_path_buf(),
+            TransactionalFileSaver::new(),
+        ));
+        let mgr = QueueManager::new(Arc::clone(&storage));
+        mgr.boot().await.unwrap();
+        let q = mgr.add_queue("Nightly").await.unwrap();
+        assert_eq!(q.power_action, PowerAction::None);
+
+        let updated = mgr
+            .set_power_action(q.id, PowerAction::Shutdown)
+            .await
+            .unwrap();
+        assert_eq!(updated.power_action, PowerAction::Shutdown);
+
+        let reloaded = QueueManager::new(storage);
+        reloaded.boot().await.unwrap();
+        assert_eq!(
+            reloaded.get_queue(q.id).unwrap().power_action,
+            PowerAction::Shutdown
+        );
     }
 }

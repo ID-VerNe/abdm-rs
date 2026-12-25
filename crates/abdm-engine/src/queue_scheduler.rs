@@ -123,7 +123,8 @@ pub fn plan_queue_starts(
     }
 
     QueueTickPlan {
-        stop_queue: queue.stop_queue_on_empty && remaining_unfinished == 0,
+        stop_queue: (queue.stop_queue_on_empty || queue.power_action.is_active())
+            && remaining_unfinished == 0,
         items_to_start,
     }
 }
@@ -169,6 +170,9 @@ enum SchedulerCommand {
     },
     StopBoundaryFired {
         queue_id: i64,
+    },
+    ReleaseKeepAwake {
+        reply: oneshot::Sender<()>,
     },
 }
 
@@ -345,6 +349,21 @@ impl QueueScheduler {
             }
         }
         stop_queue_direct(manager, &self.running_queues, &self.skipped_items, queue_id).await
+    }
+
+    /// Explicitly releases the scheduler's sleep-inhibition guard (if held)
+    /// without stopping scheduled timers.
+    pub(crate) async fn release_keep_awake(&self) {
+        let cmd_tx = self.runtime.read().as_ref().map(|rt| rt.cmd_tx.clone());
+        if let Some(tx) = cmd_tx {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if tx
+                .send(SchedulerCommand::ReleaseKeepAwake { reply: reply_tx })
+                .is_ok()
+            {
+                let _ = reply_rx.await;
+            }
+        }
     }
 
     /// Cancels and awaits all scheduler tasks cleanly, clearing running-queue state.
@@ -667,6 +686,12 @@ async fn handle_command(
             pause_queue_items(manager, queue_id).await;
             state.sync_keep_awake(manager);
         }
+        SchedulerCommand::ReleaseKeepAwake { reply } => {
+            if let Some(guard) = state.keep_awake.take() {
+                guard.release();
+            }
+            let _ = reply.send(());
+        }
     }
 }
 
@@ -970,6 +995,16 @@ mod tests {
         keep.stop_queue_on_empty = false;
         let plan_keep = plan_queue_starts(&keep, &HashSet::new(), &HashMap::new(), &HashSet::new());
         assert!(!plan_keep.stop_queue);
+
+        let mut with_power = keep;
+        with_power.power_action = abdm_core::PowerAction::Shutdown;
+        let plan_power = plan_queue_starts(
+            &with_power,
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+        );
+        assert!(plan_power.stop_queue);
     }
 
     #[test]

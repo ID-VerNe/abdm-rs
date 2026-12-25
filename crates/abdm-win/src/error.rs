@@ -30,6 +30,12 @@ pub enum WinError {
     #[error("Operation is only supported on Windows")]
     UnsupportedPlatform,
 
+    #[error("Power action `{action}` is unavailable on this system: {reason}")]
+    PowerActionUnavailable {
+        action: &'static str,
+        reason: String,
+    },
+
     #[error("Another instance of the application is already running")]
     AlreadyRunning,
 }

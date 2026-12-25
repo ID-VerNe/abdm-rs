@@ -3,6 +3,7 @@ mod category_dialog;
 mod delete_confirm;
 mod download_table;
 mod edit_download_dialog;
+mod power_countdown_dialog;
 mod progress_dialog;
 mod queue_dialog;
 mod selection;
@@ -29,7 +30,9 @@ use abdm_core::{
     FileCategoryStorage, FileProxyStorage, ProxyData, ProxyStorage, StoragePaths,
     TransactionalFileSaver,
 };
-use abdm_engine::{DownloadManager, DownloadManagerConfig, DownloadMonitor, MonitorSnapshot};
+use abdm_engine::{
+    DownloadManager, DownloadManagerConfig, DownloadManagerEvent, DownloadMonitor, MonitorSnapshot,
+};
 use abdm_win::appearance::{is_system_dark_mode, system_locale};
 use abdm_win::keep_awake::KeepAwakeGuard;
 use abdm_win::single_instance::{SingleInstanceGuard, WakeEvent, WakeListener};
@@ -41,6 +44,7 @@ use tokio::sync::mpsc;
 
 use crate::backend::{AddDownloadPrefill, AppIntegrationBackend, UiEventQueue};
 use crate::i18n::{LanguagePref, Locale, Strings};
+use crate::power::PowerActionCoordinator;
 use crate::theme::{
     apply_theme, configure_windows_fonts, AppThemeKind, ThemePalette, ThemePreference,
 };
@@ -50,6 +54,7 @@ use add_download_dialog::{AddDialogState, AddDialogWindowMeta, BatchAddResult};
 use category_dialog::CategoryDialogState;
 use delete_confirm::DeleteConfirmState;
 use edit_download_dialog::{EditDialogState, EditDialogWindowMeta};
+use power_countdown_dialog::PowerCountdownWindowMeta;
 use progress_dialog::ProgressWindowMeta;
 use queue_dialog::QueueDialogState;
 use selection::SelectionState;
@@ -170,6 +175,9 @@ pub struct AbdmApp {
     queue_dialog: Option<QueueDialogState>,
     category_dialog: Option<CategoryDialogState>,
     delete_confirm: Option<DeleteConfirmState>,
+    power: PowerActionCoordinator,
+    power_countdown_window: PowerCountdownWindowMeta,
+    focus_power_countdown_frames: u8,
     toast: Option<(ToastKind, String, std::time::Instant)>,
     port_override: Option<u16>,
     shutdown_done: bool,
@@ -332,13 +340,33 @@ impl AbdmApp {
         );
 
         let mut queue_rx = manager.subscribe_queue_events();
+        let mut manager_rx = manager.subscribe_events();
         let queue_ui_events = ui_events.clone();
         let queue_event_task = Some(rt.spawn(async move {
-            loop {
-                match queue_rx.recv().await {
-                    Ok(ev) => queue_ui_events.push(crate::backend::UiIncomingEvent::QueueEvent(ev)),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            let mut queue_open = true;
+            let mut manager_open = true;
+            while queue_open || manager_open {
+                tokio::select! {
+                    ev = queue_rx.recv(), if queue_open => match ev {
+                        Ok(ev) => queue_ui_events.push(crate::backend::UiIncomingEvent::QueueEvent(ev)),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => queue_open = false,
+                    },
+                    ev = manager_rx.recv(), if manager_open => match ev {
+                        Ok(DownloadManagerEvent::JobCompleted { item, .. }) => {
+                            queue_ui_events.push(crate::backend::UiIncomingEvent::DownloadCompleted {
+                                id: item.id(),
+                                name: item.name().to_string(),
+                            });
+                        }
+                        Ok(DownloadManagerEvent::JobRemoved { item, .. }) => {
+                            queue_ui_events.push(crate::backend::UiIncomingEvent::DownloadRemoved {
+                                id: item.id(),
+                            });
+                        }
+                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => manager_open = false,
+                    },
                 }
             }
         }));
@@ -425,6 +453,9 @@ impl AbdmApp {
             queue_dialog: None,
             category_dialog: None,
             delete_confirm: None,
+            power: PowerActionCoordinator::default(),
+            power_countdown_window: PowerCountdownWindowMeta::default(),
+            focus_power_countdown_frames: 0,
             toast: None,
             port_override: opts.port_override,
             shutdown_done: false,
@@ -700,6 +731,7 @@ impl eframe::App for AbdmApp {
         self.render_queue_dialog(ctx);
         self.render_category_dialog(ctx);
         self.render_delete_confirm(ctx);
+        self.render_power_countdown_window(ctx);
         self.maybe_auto_restart_update(ctx);
 
         let add_needs_fast_repaint = self
@@ -714,6 +746,7 @@ impl eframe::App for AbdmApp {
             || add_needs_fast_repaint
             || edit_needs_fast_repaint
             || !self.pending_progress_opens.is_empty()
+            || self.power.has_active_countdown()
         {
             Duration::from_millis(120)
         } else {

@@ -706,6 +706,23 @@ mod tests {
         assert_non_empty("tray.exit", s.tray.exit);
         assert_non_empty("tray.balloon_title", s.tray.balloon_title);
         assert_non_empty("tray.balloon_body", s.tray.balloon_body);
+
+        // Power
+        assert_non_empty("power.after_completion", s.power.after_completion);
+        assert_non_empty("power.action_none", s.power.action_none);
+        assert_non_empty("power.action_shutdown", s.power.action_shutdown);
+        assert_non_empty("power.action_sleep", s.power.action_sleep);
+        assert_non_empty("power.action_hibernate", s.power.action_hibernate);
+        assert_non_empty("power.status_chip_prefix", s.power.status_chip_prefix);
+        assert_non_empty("power.status_chip_tooltip", s.power.status_chip_tooltip);
+        assert_non_empty("power.progress_label", s.power.progress_label);
+        assert_non_empty("power.progress_hint", s.power.progress_hint);
+        assert_non_empty("power.countdown_title", s.power.countdown_title);
+        assert_non_empty("power.cancel", s.power.cancel);
+        assert_non_empty("power.execute_now", s.power.execute_now);
+        assert_non_empty("power.wait_for_all", s.power.wait_for_all);
+        assert_non_empty("power.cancelled_toast", s.power.cancelled_toast);
+        assert_non_empty("power.trigger_all_downloads", s.power.trigger_all_downloads);
     }
 
     #[test]
@@ -880,6 +897,34 @@ mod tests {
             assert!(s.fmt_queue_scheduled_started("Night").contains("Night"));
             assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
             assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
+            for action in abdm_core::PowerAction::ALL {
+                assert_non_empty("power_action_label", s.power_action_label(action));
+                assert_non_empty("fmt_power_status_chip", &s.fmt_power_status_chip(action));
+            }
+            assert!(s
+                .fmt_power_countdown_heading(abdm_core::PowerAction::Shutdown, 30)
+                .contains("30"));
+            assert!(s
+                .fmt_power_trigger_queue_completed("Overnight")
+                .contains("Overnight"));
+            assert!(s
+                .fmt_power_trigger_queue_end_time("Overnight")
+                .contains("Overnight"));
+            assert!(s
+                .fmt_power_trigger_download_completed("ubuntu.iso")
+                .contains("ubuntu.iso"));
+            assert!(s.fmt_power_active_downloads_warning(1).contains('1'));
+            assert!(s.fmt_power_active_downloads_warning(3).contains('3'));
+            assert_non_empty(
+                "fmt_power_deferred_toast",
+                &s.fmt_power_deferred_toast(abdm_core::PowerAction::Sleep),
+            );
+            assert!(s
+                .fmt_power_action_failed(abdm_core::PowerAction::Hibernate, "disabled")
+                .contains("disabled"));
+            assert!(s
+                .fmt_power_tray_notification(abdm_core::PowerAction::Shutdown, 30)
+                .contains("30"));
         }
     }
 

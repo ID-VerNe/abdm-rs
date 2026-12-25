@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use abdm_core::{DownloadId, DownloadJobStatus};
+use abdm_core::{DownloadId, DownloadJobStatus, PowerAction};
 use abdm_engine::{CompletedDownloadItemState, ProcessingDownloadItemState};
 use egui::RichText;
 
 use super::widgets::{
-    dialog_footer_divider, dialog_footer_frame, primary_button, progress_bar,
+    dialog_footer_divider, dialog_footer_frame, optical_button_text, primary_button, progress_bar,
     render_segmented_part_bar_labeled, secondary_button, RowAction,
 };
 use super::AbdmApp;
@@ -139,16 +139,11 @@ impl AbdmApp {
                     .map(|st| (chrono::Utc::now().timestamp_millis() - st).max(0) as u64)
                     .unwrap_or(0);
                 let title = s.fmt_progress_window_title(a.percent.unwrap_or(0), &a.name);
-                let error_reason = match &a.status {
-                    DownloadJobStatus::Canceled {
-                        reason,
-                        is_normal: false,
-                    } => Some(reason.as_str()),
-                    _ => None,
-                };
 
                 let mut body_actions = Vec::new();
                 let mut footer_actions = Vec::new();
+                let mut dl_power_action = self.power.download_action(id);
+                let prev_dl_power_action = dl_power_action;
                 let (clicked, os_closed) = Self::show_progress_viewport(
                     ctx,
                     &mut self.progress_window_meta,
@@ -163,8 +158,8 @@ impl AbdmApp {
                         render_active_progress_body(
                             ui,
                             a,
-                            error_reason,
                             elapsed_ms,
+                            &mut dl_power_action,
                             s,
                             p,
                             &mut body_actions,
@@ -174,6 +169,9 @@ impl AbdmApp {
                         render_active_progress_footer(ui, a, s, p, &mut footer_actions)
                     })),
                 );
+                if dl_power_action != prev_dl_power_action {
+                    self.power.set_download_action(id, dl_power_action);
+                }
                 actions.extend(body_actions);
                 actions.extend(footer_actions);
                 close_clicked = clicked;
@@ -302,12 +300,19 @@ impl AbdmApp {
 fn render_active_progress_body(
     ui: &mut egui::Ui,
     a: &ProcessingDownloadItemState,
-    error_reason: Option<&str>,
     elapsed_ms: u64,
+    power_action: &mut PowerAction,
     s: &Strings,
     p: ThemePalette,
     actions: &mut Vec<RowAction>,
 ) {
+    let error_reason = match &a.status {
+        DownloadJobStatus::Canceled {
+            reason,
+            is_normal: false,
+        } => Some(reason.as_str()),
+        _ => None,
+    };
     ui.add(egui::Label::new(RichText::new(&a.name).strong()).truncate())
         .on_hover_text(&a.name);
     ui.add(egui::Label::new(RichText::new(&a.download_link).small().color(p.muted)).truncate())
@@ -411,6 +416,23 @@ fn render_active_progress_body(
     );
     ui.add_space(4.0);
     render_segmented_part_bar_labeled(ui, &a.parts, s.progress.no_segments, p);
+
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(s.power.progress_label).color(p.muted));
+        egui::ComboBox::from_id_salt(("progress_power_action", a.id))
+            .selected_text(optical_button_text(ui, s.power_action_label(*power_action)))
+            .show_ui(ui, |ui| {
+                for action in PowerAction::ALL {
+                    ui.selectable_value(
+                        power_action,
+                        action,
+                        optical_button_text(ui, s.power_action_label(action)),
+                    );
+                }
+            });
+        ui.label(RichText::new(s.power.progress_hint).small().color(p.muted));
+    });
 }
 
 fn render_active_progress_footer(
