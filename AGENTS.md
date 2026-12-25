@@ -35,11 +35,33 @@ The upstream Kotlin repository at `D:\projects\download_manager\ab-download-mana
 11. **Release signing**: `scripts/generate_update_manifest.py` signs `SHA256SUMS` with the `UPDATE_SIGNING_KEY` GitHub secret (Ed25519 PKCS#8 PEM). Never commit the private key or weaken signature verification; keep `update.json` schema/field names aligned between the script and `updater/feed.rs`.
 12. **Auto restart safety**: optional auto-restart (default off) only fires when the updater state is `Ready`, `snapshot.active_count == 0`, and no settings/add/queue/category/delete dialog is open; it runs at most once per session.
 
+## Pre-Commit Hooks
+
+Enable the native `.githooks/pre-commit` hook once per clone (idempotent; skips without overwriting if `core.hooksPath` already points elsewhere):
+
+```powershell
+pwsh -File scripts/enable-hooks.ps1
+```
+
+Disable hooks and restore Git's default `.git/hooks` directory:
+
+```powershell
+pwsh -File scripts/enable-hooks.ps1 -Disable
+```
+
+What `.githooks/pre-commit` checks on staged files:
+- Exits cleanly on empty commits (no staged files).
+- Verifies Rust formatting on staged `.rs` files (`cargo fmt --check` / `rustfmt --edition 2021`).
+- Runs `scripts/check-staged.ps1 -Staged` to block PEM private keys (such as `UPDATE_SIGNING_KEY`), disallowed build outputs (`.exe`, `.dll`, `.pdb`, `.log`, `target/`, `dist/`), and oversized binary assets (`> 512 KiB`).
+
+Emergency bypass: `git commit --no-verify` skips only the local hook for that commit and **must not** be used routinely. Fix reported formatting or `POLICY:` violations before committing; GitHub Actions CI still enforces full checks on pull requests.
+
 ## Verification Commands
 
 Run after code changes (in `D:\projects\download_manager\abdm-rs`):
 
 ```powershell
+cargo fmt --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --workspace
