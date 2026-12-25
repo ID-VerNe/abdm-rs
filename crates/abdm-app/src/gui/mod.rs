@@ -45,7 +45,7 @@ use crate::theme::{
 };
 use crate::updater;
 use crate::view_model::{SidebarFilter, SortColumn, SortOrder};
-use add_download_dialog::{AddDialogState, AddDialogWindowMeta};
+use add_download_dialog::{AddDialogState, AddDialogWindowMeta, BatchAddResult};
 use category_dialog::CategoryDialogState;
 use delete_confirm::DeleteConfirmState;
 use progress_dialog::ProgressWindowMeta;
@@ -127,6 +127,8 @@ pub struct AbdmApp {
     queue_event_task: Option<tokio::task::JoinHandle<()>>,
     delete_result_tx: mpsc::UnboundedSender<DeleteBatchResult>,
     delete_result_rx: mpsc::UnboundedReceiver<DeleteBatchResult>,
+    batch_add_result_tx: mpsc::UnboundedSender<BatchAddResult>,
+    batch_add_result_rx: mpsc::UnboundedReceiver<BatchAddResult>,
     // Drop order matters: close the wake channel before releasing the mutex
     // so a new primary can never inherit an event still watched by this app.
     _wake_listener: Option<WakeListener>,
@@ -312,6 +314,7 @@ impl AbdmApp {
         });
 
         let (delete_result_tx, delete_result_rx) = mpsc::unbounded_channel();
+        let (batch_add_result_tx, batch_add_result_rx) = mpsc::unbounded_channel();
         let active_bridge_port = Arc::new(AtomicU16::new(0));
         let backend = Arc::new(
             AppIntegrationBackend::new(
@@ -381,6 +384,8 @@ impl AbdmApp {
             queue_event_task,
             delete_result_tx,
             delete_result_rx,
+            batch_add_result_tx,
+            batch_add_result_rx,
             _wake_listener: wake_listener,
             wake_pending,
             _single_instance: single_instance,
@@ -656,6 +661,7 @@ impl eframe::App for AbdmApp {
         }
         self.handle_incoming_events(ctx);
         self.handle_delete_results(ctx);
+        self.handle_batch_add_results(ctx);
         self.update_keep_awake();
         self.tick_update_scheduler(ctx);
 

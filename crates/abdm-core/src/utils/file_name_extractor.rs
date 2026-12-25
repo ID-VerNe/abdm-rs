@@ -231,7 +231,8 @@ pub fn sanitize_windows_filename(name: &str) -> String {
     sanitized
 }
 
-fn truncate_utf16_units(s: &str, max_units: usize) -> String {
+/// Truncates `s` to at most `max_units` UTF-16 code units without splitting Unicode scalar values.
+pub fn truncate_utf16_units(s: &str, max_units: usize) -> String {
     let mut units = 0usize;
     let mut out = String::new();
     for ch in s.chars() {

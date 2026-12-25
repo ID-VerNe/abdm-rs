@@ -13,7 +13,10 @@ use crate::destination::SegmentedDownloadDestination;
 use crate::error::{EngineError, EngineResult};
 use crate::http_client::{HttpDownloaderClient, RequestCredentials};
 use crate::job::{DownloadJob, JobContext, JobEvent};
-use crate::job_common::{mark_job_failed, mark_job_paused, persist_item_and_parts};
+use crate::job_common::{
+    cleanup_destination, mark_job_failed, mark_job_paused, pause_job_teardown,
+    persist_item_and_parts,
+};
 use crate::monitor::{JobProgressSnapshot, UiPart};
 use abdm_core::{
     DownloadId, DownloadItem, DownloadJobExtraConfig, DownloadJobStatus, DownloadStatus,
@@ -473,19 +476,13 @@ impl DownloadJob for HlsDownloadJob {
 
     async fn pause(&self) -> EngineResult<()> {
         self.boot().await?;
-        if let Some(tok) = self.cancel_token.lock().take() {
-            tok.cancel();
-        }
-        if let Some(handle) = self.coordinator_handle.lock().await.take() {
-            let _ = handle.await;
-        }
-        self.is_active.store(false, Ordering::Release);
-        {
-            let mut it = self.item.write();
-            if matches!(it.status, DownloadStatus::Downloading | DownloadStatus::Added) {
-                it.status = DownloadStatus::Paused;
-            }
-        }
+        pause_job_teardown(
+            &self.cancel_token,
+            &self.coordinator_handle,
+            &self.is_active,
+            |update| update(&mut self.item.write().status),
+        )
+        .await;
         let _ = self.save_state().await;
         Ok(())
     }
@@ -510,11 +507,7 @@ impl DownloadJob for HlsDownloadJob {
 
     async fn on_removed(&self, remove_output_file: bool) {
         let _ = self.pause().await;
-        let dest = self.destination.read();
-        dest.cleanup_junk();
-        if remove_output_file {
-            dest.delete_output();
-        }
+        cleanup_destination(&self.destination, remove_output_file);
     }
 
     fn reload_settings(&self) {

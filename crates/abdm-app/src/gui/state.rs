@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use abdm_core::{Category, DownloadId, DownloadJobStatus, QueueEvent, QueueModel};
+use abdm_core::{Category, DownloadId, DownloadJobStatus, DownloadStatus, QueueEvent, QueueModel};
 use abdm_engine::MonitorSnapshot;
 use abdm_win::keep_awake::KeepAwakeGuard;
 use parking_lot::RwLock;
@@ -368,7 +368,11 @@ pub(super) fn build_rows_from_snapshot(
             percent: a.percent.map(|p| p as f32),
             speed,
             eta_secs: a.status.is_active().then_some(a.remaining_time).flatten(),
-            status: map_job_status(&a.status, a.is_waiting, a.progress > 0),
+            status: map_job_status(
+                &a.status,
+                a.is_waiting,
+                a.progress > 0 || a.download_status == DownloadStatus::Paused,
+            ),
             date_added_ms: a.date_added,
             category_id: cat_id,
             category_name,
@@ -719,18 +723,18 @@ impl AbdmApp {
         }
 
         if space {
-            let any_active = selected_rows.iter().any(|r| r.status.is_active());
-            if any_active {
+            let any_pausable = selected_rows.iter().any(|r| r.status.can_be_paused());
+            if any_pausable {
                 for row in selected_rows
                     .iter()
-                    .filter(|r| r.status.is_active())
+                    .filter(|r| r.status.can_be_paused())
                 {
                     self.spawn_pause(row.id);
                 }
             } else {
                 for row in selected_rows
                     .iter()
-                    .filter(|r| !r.status.is_finished())
+                    .filter(|r| r.status.can_be_resumed())
                 {
                     self.spawn_resume(row.id);
                 }
@@ -849,7 +853,6 @@ impl AbdmApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use abdm_core::DownloadStatus;
     use abdm_engine::{CompletedDownloadItemState, ProcessingDownloadItemState};
 
     fn active_item(id: DownloadId, status: DownloadJobStatus) -> ProcessingDownloadItemState {
@@ -1305,5 +1308,37 @@ mod tests {
         assert!(is_toast_visible(ToastKind::Error, Duration::from_secs(4)));
         assert!(is_toast_visible(ToastKind::Error, Duration::from_secs(9)));
         assert!(!is_toast_visible(ToastKind::Error, Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn build_rows_maps_waiting_and_paused_zero_progress_items() {
+        let mut waiting = active_item(1, DownloadJobStatus::Idle);
+        waiting.progress = 0;
+        waiting.is_waiting = true;
+
+        let mut paused_zero = active_item(2, DownloadJobStatus::Idle);
+        paused_zero.progress = 0;
+        paused_zero.download_status = DownloadStatus::Paused;
+        paused_zero.is_waiting = false;
+
+        let snapshot = MonitorSnapshot {
+            active: vec![waiting, paused_zero],
+            ..Default::default()
+        };
+        let rows = build_rows_from_snapshot(
+            &snapshot,
+            &HashMap::new(),
+            &HashMap::new(),
+            "None",
+            false,
+            &|_| None,
+        );
+        assert_eq!(rows[0].status, RowStatusKind::Waiting);
+        assert!(rows[0].status.can_be_paused());
+        assert!(!rows[0].status.can_be_resumed());
+
+        assert_eq!(rows[1].status, RowStatusKind::Paused);
+        assert!(!rows[1].status.can_be_paused());
+        assert!(rows[1].status.can_be_resumed());
     }
 }
