@@ -149,6 +149,28 @@ where
     }
 }
 
+/// Returns `true` when the arguments invoke the browser-owned Native Messaging
+/// stdio host (`abdm-rs native-messaging run`).
+///
+/// Its stdin/stdout are binary pipe frames from the browser and must never be
+/// rebound to a console.
+#[cfg_attr(not(all(windows, not(debug_assertions))), allow(dead_code))]
+pub fn is_native_messaging_run<I, T>(args: I) -> bool
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    matches!(
+        Cli::try_parse_from(args),
+        Ok(Cli {
+            command: Some(Commands::NativeMessaging {
+                command: NativeMessagingCmd::Run
+            }),
+            ..
+        })
+    )
+}
+
 /// Parse `"Key: Value"` or `"Key=Value"` header CLI arguments.
 pub fn parse_header_arg(raw: &str) -> Option<(String, String)> {
     let idx = raw.find(':').or_else(|| raw.find('='))?;
@@ -336,6 +358,23 @@ mod tests {
             "download",
             "x"
         ]));
+    }
+
+    #[test]
+    fn native_messaging_run_detection() {
+        assert!(is_native_messaging_run([
+            "abdm-rs",
+            "native-messaging",
+            "run"
+        ]));
+        assert!(!is_native_messaging_run([
+            "abdm-rs",
+            "native-messaging",
+            "install"
+        ]));
+        assert!(!is_native_messaging_run(["abdm-rs", "native-messaging"]));
+        assert!(!is_native_messaging_run(["abdm-rs"]));
+        assert!(!is_native_messaging_run(["abdm-rs", "--unknown"]));
     }
 
     #[test]

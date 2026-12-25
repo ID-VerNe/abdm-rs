@@ -55,8 +55,13 @@ fn main() -> Result<()> {
     // subcommand is invoked from a terminal, re-attach to that terminal before
     // clap parses (so `--help`, errors and command output remain visible).
     // Launch from Explorer has no parent console and stays silent.
+    // The Native Messaging stdio host is owned by the browser (through the
+    // `.cmd` wrapper's hidden console); AttachConsole would replace its
+    // stdin/stdout pipes, so it must never re-attach.
     #[cfg(all(windows, not(debug_assertions)))]
-    if !cli::is_gui_only_invocation(std::env::args_os()) {
+    if !cli::is_gui_only_invocation(std::env::args_os())
+        && !cli::is_native_messaging_run(std::env::args_os())
+    {
         let _ = abdm_win::console::attach_parent_console();
     }
 
