@@ -4,16 +4,18 @@
 //! consumption, atomic item/parts persistence, and paused/failed lifecycle
 //! transitions to avoid duplication across downloaders.
 
+use crate::destination::{SegmentedDownloadDestination, SimpleDownloadDestination};
 use crate::error::{EngineError, EngineResult};
 use crate::job::{JobContext, JobEvent};
 use abdm_core::{
-    DownloadId, DownloadItem, DownloadJobStatus, Parts, SpeedLimiter,
+    DownloadId, DownloadItem, DownloadJobStatus, DownloadStatus, Parts, SpeedLimiter,
 };
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// Upper bound on exponential retry backoff delay.
@@ -202,6 +204,118 @@ pub(crate) fn classify_worker_error(err: EngineError, tries: u32, max_tries: u32
     }
 }
 
+/// Identifies whether a worker retry event belongs to an HTTP part or an HLS segment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WorkerTarget {
+    Part(i64),
+    Segment(i64),
+}
+
+/// Increment `tries`, classify `err`, emit a structured warning, and return `None` to retry
+/// or `Some(out_err)` when retries are exhausted or the error is non-retryable.
+pub(crate) fn handle_worker_retry(
+    download_id: DownloadId,
+    target: WorkerTarget,
+    err: EngineError,
+    tries: &mut u32,
+    max_tries: u32,
+    message: &str,
+) -> Option<EngineError> {
+    *tries += 1;
+    let (retry, out_err) = classify_worker_error(err, *tries, max_tries);
+    match target {
+        WorkerTarget::Part(part_id) => {
+            tracing::warn!(
+                download_id = download_id,
+                part_id = part_id,
+                attempt = *tries,
+                max_tries = max_tries,
+                retry = retry,
+                error = %out_err,
+                "{message}"
+            );
+        }
+        WorkerTarget::Segment(segment) => {
+            tracing::warn!(
+                download_id = download_id,
+                segment = segment,
+                attempt = *tries,
+                max_tries = max_tries,
+                retry = retry,
+                error = %out_err,
+                "{message}"
+            );
+        }
+    }
+    if retry {
+        None
+    } else {
+        Some(out_err)
+    }
+}
+
+/// Cancel a running coordinator, await its completion, clear `is_active`, and transition
+/// `Downloading`/`Added` status to `Paused`.
+pub(crate) async fn pause_job_teardown<F>(
+    cancel_token: &Mutex<Option<CancellationToken>>,
+    coordinator_handle: &AsyncMutex<Option<JoinHandle<()>>>,
+    is_active: &AtomicBool,
+    apply_status: F,
+) where
+    F: FnOnce(fn(&mut DownloadStatus)),
+{
+    if let Some(tok) = cancel_token.lock().take() {
+        tok.cancel();
+    }
+    if let Some(handle) = coordinator_handle.lock().await.take() {
+        let _ = handle.await;
+    }
+    is_active.store(false, Ordering::Release);
+    apply_status(|status| {
+        if matches!(*status, DownloadStatus::Downloading | DownloadStatus::Added) {
+            *status = DownloadStatus::Paused;
+        }
+    });
+}
+
+/// Abstraction over download destinations that support junk and output cleanup on removal.
+pub(crate) trait CleanupDestination {
+    fn cleanup_junk(&self);
+    fn delete_output(&self);
+}
+
+impl CleanupDestination for SimpleDownloadDestination {
+    fn cleanup_junk(&self) {
+        SimpleDownloadDestination::cleanup_junk(self);
+    }
+
+    fn delete_output(&self) {
+        SimpleDownloadDestination::delete_output(self);
+    }
+}
+
+impl CleanupDestination for SegmentedDownloadDestination {
+    fn cleanup_junk(&self) {
+        SegmentedDownloadDestination::cleanup_junk(self);
+    }
+
+    fn delete_output(&self) {
+        SegmentedDownloadDestination::delete_output(self);
+    }
+}
+
+/// Remove temporary junk files and, when requested, the final output file.
+pub(crate) fn cleanup_destination<D: CleanupDestination>(
+    destination: &RwLock<D>,
+    remove_output_file: bool,
+) {
+    let dest = destination.read();
+    dest.cleanup_junk();
+    if remove_output_file {
+        dest.delete_output();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +371,93 @@ mod tests {
             .await
             .expect("global tokens should have been refunded on cancel");
         assert!(got >= 18_000, "expected >= 18000 bytes refunded, got {got}");
+    }
+
+    #[test]
+    fn handle_worker_retry_retries_until_max_tries_and_stops_on_non_retryable() {
+        let mut tries = 0;
+        let retryable = EngineError::HttpStatus {
+            status_code: 503,
+            message: "Service Unavailable".to_string(),
+        };
+        assert!(handle_worker_retry(1, WorkerTarget::Part(0), retryable, &mut tries, 2, "part failed").is_none());
+        assert_eq!(tries, 1);
+
+        let retryable_again = EngineError::HttpStatus {
+            status_code: 503,
+            message: "Service Unavailable".to_string(),
+        };
+        let err = handle_worker_retry(1, WorkerTarget::Segment(3), retryable_again, &mut tries, 2, "seg failed")
+            .expect("second attempt should hit max_tries");
+        assert_eq!(tries, 2);
+        assert!(matches!(err, EngineError::TooManyError { .. }));
+
+        let mut fatal_tries = 0;
+        let fatal = EngineError::HttpStatus {
+            status_code: 404,
+            message: "Not Found".to_string(),
+        };
+        let err = handle_worker_retry(1, WorkerTarget::Part(1), fatal, &mut fatal_tries, 5, "fatal")
+            .expect("404 should not be retried");
+        assert_eq!(fatal_tries, 1);
+        assert!(matches!(err, EngineError::HttpStatus { status_code: 404, .. }));
+    }
+
+    #[tokio::test]
+    async fn pause_job_teardown_cancels_joins_and_transitions_status() {
+        let tok = CancellationToken::new();
+        let child_tok = tok.clone();
+        let cancel_token = Mutex::new(Some(tok));
+        let handle = tokio::spawn(async move {
+            child_tok.cancelled().await;
+        });
+        let coordinator_handle = AsyncMutex::new(Some(handle));
+        let is_active = AtomicBool::new(true);
+        let status = RwLock::new(DownloadStatus::Downloading);
+
+        pause_job_teardown(&cancel_token, &coordinator_handle, &is_active, |update| {
+            update(&mut status.write());
+        })
+        .await;
+
+        assert!(cancel_token.lock().is_none());
+        assert!(coordinator_handle.lock().await.is_none());
+        assert!(!is_active.load(Ordering::Acquire));
+        assert_eq!(*status.read(), DownloadStatus::Paused);
+
+        // Completed status must remain unchanged.
+        *status.write() = DownloadStatus::Completed;
+        pause_job_teardown(&cancel_token, &coordinator_handle, &is_active, |update| {
+            update(&mut status.write());
+        })
+        .await;
+        assert_eq!(*status.read(), DownloadStatus::Completed);
+    }
+
+    #[test]
+    fn cleanup_destination_invokes_junk_and_optional_output_delete() {
+        struct MockDest {
+            junk_cleaned: AtomicBool,
+            output_deleted: AtomicBool,
+        }
+        impl CleanupDestination for MockDest {
+            fn cleanup_junk(&self) {
+                self.junk_cleaned.store(true, Ordering::SeqCst);
+            }
+            fn delete_output(&self) {
+                self.output_deleted.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let dest = RwLock::new(MockDest {
+            junk_cleaned: AtomicBool::new(false),
+            output_deleted: AtomicBool::new(false),
+        });
+        cleanup_destination(&dest, false);
+        assert!(dest.read().junk_cleaned.load(Ordering::SeqCst));
+        assert!(!dest.read().output_deleted.load(Ordering::SeqCst));
+
+        cleanup_destination(&dest, true);
+        assert!(dest.read().output_deleted.load(Ordering::SeqCst));
     }
 }

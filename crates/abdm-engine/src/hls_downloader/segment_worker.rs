@@ -4,7 +4,8 @@ use crate::destination::SegmentedDownloadDestination;
 use crate::error::{EngineError, EngineResult};
 use crate::http_client::{HttpDownloaderClient, RequestCredentials};
 use crate::job_common::{
-    classify_worker_error, compute_retry_backoff, consume_speed_limiters, sleep_with_cancel,
+    compute_retry_backoff, consume_speed_limiters, handle_worker_retry, sleep_with_cancel,
+    WorkerTarget,
 };
 use abdm_core::{DownloadId, MediaSegment, PartDownloadStatus, SpeedLimiter};
 use parking_lot::{Mutex, RwLock};
@@ -94,40 +95,32 @@ pub(super) async fn download_single_segment(
             Ok(pair) => pair,
             Err(EngineError::Cancelled) => break Err(EngineError::Cancelled),
             Err(e) => {
-                tries += 1;
-                let (retry, out_err) = classify_worker_error(e, tries, SEGMENT_MAX_TRIES);
-                tracing::warn!(
-                    download_id = download_id,
-                    segment = seg_id,
-                    attempt = tries,
-                    max_tries = SEGMENT_MAX_TRIES,
-                    retry = retry,
-                    error = %out_err,
-                    "HLS segment connection failed"
-                );
-                if retry {
-                    continue;
+                if let Some(out_err) = handle_worker_retry(
+                    download_id,
+                    WorkerTarget::Segment(seg_id),
+                    e,
+                    &mut tries,
+                    SEGMENT_MAX_TRIES,
+                    "HLS segment connection failed",
+                ) {
+                    break Err(out_err);
                 }
-                break Err(out_err);
+                continue;
             }
         };
 
         if let Err(e) = info.expect_success() {
-            tries += 1;
-            let (retry, out_err) = classify_worker_error(e, tries, SEGMENT_MAX_TRIES);
-            tracing::warn!(
-                download_id = download_id,
-                segment = seg_id,
-                attempt = tries,
-                max_tries = SEGMENT_MAX_TRIES,
-                retry = retry,
-                error = %out_err,
-                "HLS segment response was unsuccessful"
-            );
-            if retry {
-                continue;
+            if let Some(out_err) = handle_worker_retry(
+                download_id,
+                WorkerTarget::Segment(seg_id),
+                e,
+                &mut tries,
+                SEGMENT_MAX_TRIES,
+                "HLS segment response was unsuccessful",
+            ) {
+                break Err(out_err);
             }
-            break Err(out_err);
+            continue;
         }
 
         seg_rt.segment.lock().length = info.content_length;
@@ -198,21 +191,17 @@ pub(super) async fn download_single_segment(
             }
             Err(e) => {
                 destination.read().remove_segment(seg_id);
-                tries += 1;
-                let (retry, out_err) = classify_worker_error(e, tries, SEGMENT_MAX_TRIES);
-                tracing::warn!(
-                    download_id = download_id,
-                    segment = seg_id,
-                    attempt = tries,
-                    max_tries = SEGMENT_MAX_TRIES,
-                    retry = retry,
-                    error = %out_err,
-                    "HLS segment stream failed"
-                );
-                if retry {
-                    continue;
+                if let Some(out_err) = handle_worker_retry(
+                    download_id,
+                    WorkerTarget::Segment(seg_id),
+                    e,
+                    &mut tries,
+                    SEGMENT_MAX_TRIES,
+                    "HLS segment stream failed",
+                ) {
+                    break Err(out_err);
                 }
-                break Err(out_err);
+                continue;
             }
         }
     };

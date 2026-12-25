@@ -116,7 +116,7 @@ impl Default for AppSettings {
             show_icon_labels: true,
             use_relative_date_time: true,
             thread_count: DownloadSettings::DEFAULT_THREAD_COUNT,
-            max_concurrent_downloads: 3,
+            max_concurrent_downloads: DownloadSettings::DEFAULT_MAX_CONCURRENT_DOWNLOADS,
             max_download_retry_count: 3,
             dynamic_part_creation: true,
             use_server_last_modified_time: false,
@@ -287,6 +287,7 @@ impl AppSettings {
     pub fn to_download_settings(&self) -> DownloadSettings {
         DownloadSettings {
             default_thread_count: self.thread_count.max(1),
+            max_concurrent_downloads: self.max_concurrent_downloads,
             dynamic_part_creation_mode: self.dynamic_part_creation,
             use_server_last_modified_time: self.use_server_last_modified_time,
             global_speed_limit: self.effective_global_speed_limit(),
@@ -357,5 +358,36 @@ mod tests {
         }));
         assert_eq!(invalid.update_check_interval_hours, 6);
         assert_eq!(invalid.update_download_throttle_hours, 24);
+    }
+
+    #[test]
+    fn to_download_settings_maps_max_concurrent_downloads_and_serde_defaults() {
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.to_download_settings().max_concurrent_downloads,
+            DownloadSettings::DEFAULT_MAX_CONCURRENT_DOWNLOADS
+        );
+
+        settings.max_concurrent_downloads = 7;
+        assert_eq!(settings.to_download_settings().max_concurrent_downloads, 7);
+
+        settings.max_concurrent_downloads = 0;
+        assert_eq!(settings.to_download_settings().max_concurrent_downloads, 0);
+
+        let legacy_json = serde_json::json!({
+            "default_thread_count": 8,
+            "dynamic_part_creation_mode": true,
+            "use_server_last_modified_time": false,
+            "global_speed_limit": 0,
+            "use_sparse_file_allocation": true,
+            "min_part_size": 524288,
+            "max_download_retry_count": 0,
+            "append_extension_to_incomplete_downloads": false
+        });
+        let deserialized: DownloadSettings = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(
+            deserialized.max_concurrent_downloads,
+            DownloadSettings::DEFAULT_MAX_CONCURRENT_DOWNLOADS
+        );
     }
 }

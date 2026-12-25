@@ -4,7 +4,7 @@
 //! `EmptyFileCreator.kt`, and `SegmentedDownloadDestination.kt`.
 
 use crate::error::{EngineError, EngineResult};
-use abdm_core::DownloadId;
+use abdm_core::{truncate_utf16_units, DownloadId};
 use parking_lot::Mutex;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -16,20 +16,6 @@ use std::os::windows::fs::FileExt;
 
 const WINDOWS_MAX_FULL_PATH_LEN: usize = 259;
 const MAX_FILE_LEN: usize = 255;
-
-fn truncate_utf16_units(s: &str, max_units: usize) -> String {
-    let mut units = 0usize;
-    let mut out = String::new();
-    for ch in s.chars() {
-        let ch_units = ch.len_utf16();
-        if units + ch_units > max_units {
-            break;
-        }
-        units += ch_units;
-        out.push(ch);
-    }
-    out
-}
 
 /// Build a temp sibling path by appending `suffix`, truncating the filename component
 /// to stay within Windows path/component UTF-16 length limits.
@@ -413,6 +399,7 @@ impl SimpleDownloadDestination {
 
         #[cfg(not(windows))]
         {
+            use std::io::{Seek, SeekFrom};
             let _g = self.write_lock.lock();
             let mut f = &*file;
             f.seek(SeekFrom::Start(offset))?;

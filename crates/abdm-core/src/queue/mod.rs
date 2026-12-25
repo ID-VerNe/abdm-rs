@@ -9,6 +9,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use tokio::sync::broadcast;
 
 pub const DEFAULT_QUEUE_ID: i64 = 0;
 pub const DEFAULT_QUEUE_NAME: &str = "Main";
@@ -57,18 +58,35 @@ pub enum QueueEvent {
     OnQueueStartTimeReached { queue_id: i64, was_active: bool },
 }
 
+/// Notifications emitted by [`QueueManager`] whenever persisted queue state changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueChange {
+    Reloaded,
+    Added { queue_id: i64 },
+    Updated { queue_id: i64 },
+    Deleted { queue_id: i64 },
+}
+
 /// Coordinates queue models and persists changes via `QueueStorage`.
 pub struct QueueManager {
     storage: Arc<dyn QueueStorage>,
     queues: RwLock<Vec<QueueModel>>,
+    change_tx: broadcast::Sender<QueueChange>,
 }
 
 impl QueueManager {
     pub fn new(storage: Arc<dyn QueueStorage>) -> Self {
+        let (change_tx, _rx) = broadcast::channel(64);
         Self {
             storage,
             queues: RwLock::new(Vec::new()),
+            change_tx,
         }
+    }
+
+    /// Subscribe to queue CRUD/reload change notifications.
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<QueueChange> {
+        self.change_tx.subscribe()
     }
 
     /// Loads queues from storage and ensures the default `Main` queue (id=0) exists.
@@ -81,6 +99,7 @@ impl QueueManager {
             loaded.insert(0, main);
         }
         *self.queues.write() = loaded;
+        let _ = self.change_tx.send(QueueChange::Reloaded);
         Ok(())
     }
 
@@ -113,6 +132,7 @@ impl QueueManager {
         let model = QueueModel::new(max_id + 1, name);
         self.storage.add_queue(&model).await?;
         self.queues.write().push(model.clone());
+        let _ = self.change_tx.send(QueueChange::Added { queue_id: model.id });
         Ok(model)
     }
 
@@ -128,6 +148,7 @@ impl QueueManager {
         };
         if existed {
             self.storage.delete_queue(queue_id).await?;
+            let _ = self.change_tx.send(QueueChange::Deleted { queue_id });
         }
         Ok(existed)
     }
@@ -158,6 +179,7 @@ impl QueueManager {
             q.clone()
         };
         self.storage.update_queue(&updated).await?;
+        let _ = self.change_tx.send(QueueChange::Updated { queue_id });
         Ok(updated)
     }
 

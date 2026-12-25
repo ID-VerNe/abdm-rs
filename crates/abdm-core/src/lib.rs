@@ -33,7 +33,7 @@ pub use proxy::{
     ProxyWithRules,
 };
 pub use queue::{
-    move_queue_items, DayOfWeek, QueueEvent, QueueManager, QueueModel, ScheduleTimes,
+    move_queue_items, DayOfWeek, QueueChange, QueueEvent, QueueManager, QueueModel, ScheduleTimes,
     DEFAULT_QUEUE_ID, DEFAULT_QUEUE_NAME, RESERVED_UNTIL_QUEUE_ID,
 };
 pub use settings::{
@@ -50,6 +50,6 @@ pub use utils::{
     decode_rfc5987_percent_encoding, extract_file_name_from_content_disposition,
     extract_file_name_from_url, get_extension, is_valid_windows_filename, numbered_path,
     parse_content_range, replace_extension, resolve_duplicate_path, sanitize_windows_filename,
-    wildcard_match, ContentRangeValue, DuplicateDownloadFilter, DuplicateFilterByPath,
-    OnDuplicateStrategy, SpeedLimiter, ThrottleDecision,
+    truncate_utf16_units, wildcard_match, ContentRangeValue, DuplicateDownloadFilter,
+    DuplicateFilterByPath, OnDuplicateStrategy, SpeedLimiter, ThrottleDecision,
 };
