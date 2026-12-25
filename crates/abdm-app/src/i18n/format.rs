@@ -473,4 +473,25 @@ impl Strings {
             Locale::ZhCn => format!("无法加载下载详情：{err}。"),
         }
     }
+
+    pub fn fmt_queue_scheduled_started(&self, queue_name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Scheduled queue \"{queue_name}\" started."),
+            Locale::ZhCn => format!("定时队列“{queue_name}”已启动。"),
+        }
+    }
+
+    pub fn fmt_queue_scheduled_stopped(&self, queue_name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Scheduled queue \"{queue_name}\" stopped."),
+            Locale::ZhCn => format!("定时队列“{queue_name}”已停止。"),
+        }
+    }
+
+    pub fn fmt_queue_completed_empty(&self, queue_name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Queue \"{queue_name}\" finished and stopped."),
+            Locale::ZhCn => format!("队列“{queue_name}”已完成并停止。"),
+        }
+    }
 }

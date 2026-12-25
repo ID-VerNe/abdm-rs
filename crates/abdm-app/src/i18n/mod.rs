@@ -581,6 +581,9 @@ mod tests {
             assert!(s.fmt_edit_saved_and_resumed("a.zip").contains("a.zip"));
             assert!(s.fmt_edit_save_failed("io").contains("io"));
             assert!(s.fmt_edit_load_failed("missing").contains("missing"));
+            assert!(s.fmt_queue_scheduled_started("Night").contains("Night"));
+            assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
+            assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
         }
     }
 }
