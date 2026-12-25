@@ -413,6 +413,7 @@ impl SimpleDownloadDestination {
 
         #[cfg(not(windows))]
         {
+            use std::io::{Seek, SeekFrom};
             let _g = self.write_lock.lock();
             let mut f = &*file;
             f.seek(SeekFrom::Start(offset))?;
