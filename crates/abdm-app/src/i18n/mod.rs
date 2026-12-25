@@ -499,6 +499,9 @@ mod tests {
             assert!(s.fmt_queued_item("a.zip").contains("a.zip"));
             assert!(s.fmt_added_item("a.zip").contains("a.zip"));
             assert!(s.fmt_add_failed("disk full").contains("disk full"));
+            assert!(s.fmt_queue_scheduled_started("Night").contains("Night"));
+            assert!(s.fmt_queue_scheduled_stopped("Night").contains("Night"));
+            assert!(s.fmt_queue_completed_empty("Night").contains("Night"));
         }
     }
 }
