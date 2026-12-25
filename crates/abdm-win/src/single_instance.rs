@@ -57,9 +57,7 @@ impl SingleInstanceGuard {
         let normalized = normalize_mutex_name(name)?;
         #[cfg(windows)]
         {
-            use windows_sys::Win32::Foundation::{
-                CloseHandle, GetLastError, ERROR_ALREADY_EXISTS,
-            };
+            use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
             use windows_sys::Win32::System::Threading::CreateMutexW;
 
             let wide = crate::error::to_wide_null(&normalized);
@@ -117,9 +115,7 @@ pub fn is_another_instance_running(name: &str) -> WinResult<bool> {
     let normalized = normalize_mutex_name(name)?;
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{
-            CloseHandle, GetLastError, ERROR_FILE_NOT_FOUND,
-        };
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_FILE_NOT_FOUND};
         use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
         use windows_sys::Win32::System::Threading::OpenMutexW;
 
@@ -191,13 +187,7 @@ impl WakeEvent {
             use windows_sys::Win32::System::Threading::{OpenEventW, EVENT_MODIFY_STATE};
 
             let wide = crate::error::to_wide_null(&normalized);
-            let handle = unsafe {
-                OpenEventW(
-                    SYNCHRONIZE | EVENT_MODIFY_STATE,
-                    0,
-                    wide.as_ptr(),
-                )
-            };
+            let handle = unsafe { OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, 0, wide.as_ptr()) };
             if handle.is_null() {
                 let err = unsafe { GetLastError() };
                 if err == ERROR_FILE_NOT_FOUND {
@@ -276,9 +266,7 @@ impl WakeEvent {
         {
             use std::thread;
             use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-            use windows_sys::Win32::System::Threading::{
-                CreateEventW, WaitForMultipleObjects,
-            };
+            use windows_sys::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
 
             let stop_handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
             if stop_handle.is_null() {
@@ -294,7 +282,8 @@ impl WakeEvent {
                     use windows_sys::Win32::Foundation::HANDLE;
                     let handles: [HANDLE; 2] = [wake as HANDLE, stop as HANDLE];
                     loop {
-                        let res = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) };
+                        let res =
+                            unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) };
                         if res == WAIT_OBJECT_0 {
                             on_wake();
                         } else {
@@ -396,10 +385,7 @@ mod tests {
 
     #[test]
     fn mutex_name_normalization() {
-        assert_eq!(
-            normalize_mutex_name("ABDM-rs").unwrap(),
-            r"Local\ABDM-rs"
-        );
+        assert_eq!(normalize_mutex_name("ABDM-rs").unwrap(), r"Local\ABDM-rs");
         assert_eq!(
             normalize_mutex_name(r"Global\ABDM-rs").unwrap(),
             r"Global\ABDM-rs"

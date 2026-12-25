@@ -146,10 +146,16 @@ impl HttpDownloadJob {
         match flush_res {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                tracing::warn!(download_id = id, "Failed to flush download file before saving state: {e}");
+                tracing::warn!(
+                    download_id = id,
+                    "Failed to flush download file before saving state: {e}"
+                );
             }
             Err(e) => {
-                tracing::warn!(download_id = id, "Flush task panicked before saving state: {e}");
+                tracing::warn!(
+                    download_id = id,
+                    "Flush task panicked before saving state: {e}"
+                );
             }
         }
         let item_snap = DownloadItem::Http(item.read().clone());
@@ -187,7 +193,17 @@ impl HttpDownloadJob {
 
         loop {
             if cancel.is_cancelled() {
-                Self::finish_paused(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                Self::finish_paused(
+                    &item,
+                    &status,
+                    &is_active,
+                    &ctx,
+                    &save_lock,
+                    &parts,
+                    &destination,
+                    id,
+                )
+                .await;
                 return;
             }
 
@@ -196,7 +212,17 @@ impl HttpDownloadJob {
                 !ps.is_empty() && ps.iter().all(|p| p.is_completed())
             };
             if already_all_done {
-                Self::finish_completed(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                Self::finish_completed(
+                    &item,
+                    &status,
+                    &is_active,
+                    &ctx,
+                    &save_lock,
+                    &parts,
+                    &destination,
+                    id,
+                )
+                .await;
                 return;
             }
 
@@ -214,29 +240,89 @@ impl HttpDownloadJob {
             let probe_info = match probe_res {
                 Ok(info) => info,
                 Err(EngineError::Cancelled) => {
-                    Self::finish_paused(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                    Self::finish_paused(
+                        &item,
+                        &status,
+                        &is_active,
+                        &ctx,
+                        &save_lock,
+                        &parts,
+                        &destination,
+                        id,
+                    )
+                    .await;
                     return;
                 }
                 Err(e) => {
-                    if handle_retry_or_fail(&e, id, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await {
+                    if handle_retry_or_fail(
+                        &e,
+                        id,
+                        &mut failed_tries,
+                        &mut downloaded_before_retry,
+                        max_retries,
+                        retry_base_delay,
+                        &parts,
+                        &status,
+                        &cancel,
+                    )
+                    .await
+                    {
                         continue;
                     }
-                    Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                    Self::finish_failed(
+                        e,
+                        &item,
+                        &status,
+                        &is_active,
+                        &ctx,
+                        &save_lock,
+                        &parts,
+                        &destination,
+                        id,
+                    )
+                    .await;
                     return;
                 }
             };
 
-            if let Err(e) = validate_probe_response(&item, &supports_concurrent, &strict_download, &probe_info) {
+            if let Err(e) =
+                validate_probe_response(&item, &supports_concurrent, &strict_download, &probe_info)
+            {
                 if e.is_critical_validation()
-                    || !handle_retry_or_fail(&e, id, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await
+                    || !handle_retry_or_fail(
+                        &e,
+                        id,
+                        &mut failed_tries,
+                        &mut downloaded_before_retry,
+                        max_retries,
+                        retry_base_delay,
+                        &parts,
+                        &status,
+                        &cancel,
+                    )
+                    .await
                 {
-                    Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                    Self::finish_failed(
+                        e,
+                        &item,
+                        &status,
+                        &is_active,
+                        &ctx,
+                        &save_lock,
+                        &parts,
+                        &destination,
+                        id,
+                    )
+                    .await;
                     return;
                 }
                 continue;
             }
 
-            let server_last_modified = probe_info.last_modified.as_deref().and_then(parse_last_modified_ms);
+            let server_last_modified = probe_info
+                .last_modified
+                .as_deref()
+                .and_then(parse_last_modified_ms);
             let content_len = item.read().content_length;
             let concurrent_ok = supports_concurrent.read().unwrap_or(false);
             let strict = strict_download.load(Ordering::Acquire);
@@ -247,19 +333,68 @@ impl HttpDownloadJob {
                 .unwrap_or(settings.default_thread_count)
                 .max(1) as i64;
 
-            if let Err(e) = create_initial_parts_if_empty(&parts, content_len, concurrent_ok, settings.min_part_size.max(1) as i64, max_threads) {
-                Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+            if let Err(e) = create_initial_parts_if_empty(
+                &parts,
+                content_len,
+                concurrent_ok,
+                settings.min_part_size.max(1) as i64,
+                max_threads,
+            ) {
+                Self::finish_failed(
+                    e,
+                    &item,
+                    &status,
+                    &is_active,
+                    &ctx,
+                    &save_lock,
+                    &parts,
+                    &destination,
+                    id,
+                )
+                .await;
                 return;
             }
 
-            if let Err(e) = prepare_destination_file(&destination, &status, &parts, content_len, concurrent_ok, strict).await {
-                Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+            if let Err(e) = prepare_destination_file(
+                &destination,
+                &status,
+                &parts,
+                content_len,
+                concurrent_ok,
+                strict,
+            )
+            .await
+            {
+                Self::finish_failed(
+                    e,
+                    &item,
+                    &status,
+                    &is_active,
+                    &ctx,
+                    &save_lock,
+                    &parts,
+                    &destination,
+                    id,
+                )
+                .await;
                 return;
             }
 
             if content_len == 0 {
-                let _ = Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id).await;
-                Self::finish_completed(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                let _ =
+                    Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id)
+                        .await;
+                Self::finish_completed(
+                    &item,
+                    &status,
+                    &is_active,
+                    &ctx,
+                    &save_lock,
+                    &parts,
+                    &destination,
+                    id,
+                )
+                .await;
                 return;
             }
 
@@ -271,7 +406,8 @@ impl HttpDownloadJob {
                 }
             }
             *status.write() = DownloadJobStatus::Downloading;
-            let _ = Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id).await;
+            let _ =
+                Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id).await;
             let _ = ctx
                 .event_tx
                 .send(JobEvent::Started(DownloadItem::Http(item.read().clone())));
@@ -279,8 +415,12 @@ impl HttpDownloadJob {
             let auto_save_cancel = cancel.child_token();
             let auto_save_handle = {
                 let (ctx, save_lock, item, parts, dest, token) = (
-                    ctx.clone(), Arc::clone(&save_lock), Arc::clone(&item),
-                    Arc::clone(&parts), Arc::clone(&destination), auto_save_cancel.clone(),
+                    ctx.clone(),
+                    Arc::clone(&save_lock),
+                    Arc::clone(&item),
+                    Arc::clone(&parts),
+                    Arc::clone(&destination),
+                    auto_save_cancel.clone(),
                 );
                 tokio::spawn(async move {
                     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -302,8 +442,18 @@ impl HttpDownloadJob {
                 .clone()
                 .or_else(|| probe_info.last_modified.clone());
             let download_res = run_part_pool(
-                &item, &ctx, &client, &destination, &parts, concurrent_ok, strict, if_range,
-                &job_limiter, &cancel, retry_base_delay, &split_count,
+                &item,
+                &ctx,
+                &client,
+                &destination,
+                &parts,
+                concurrent_ok,
+                strict,
+                if_range,
+                &job_limiter,
+                &cancel,
+                retry_base_delay,
+                &split_count,
             )
             .await;
 
@@ -311,7 +461,17 @@ impl HttpDownloadJob {
             let _ = auto_save_handle.await;
 
             if cancel.is_cancelled() {
-                Self::finish_paused(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                Self::finish_paused(
+                    &item,
+                    &status,
+                    &is_active,
+                    &ctx,
+                    &save_lock,
+                    &parts,
+                    &destination,
+                    id,
+                )
+                .await;
                 return;
             }
 
@@ -329,21 +489,71 @@ impl HttpDownloadJob {
                             }
                         }
                     }
-                    Self::finish_completed(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                    Self::finish_completed(
+                        &item,
+                        &status,
+                        &is_active,
+                        &ctx,
+                        &save_lock,
+                        &parts,
+                        &destination,
+                        id,
+                    )
+                    .await;
                     return;
                 }
                 Err(EngineError::Cancelled) => {
-                    Self::finish_paused(&item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                    Self::finish_paused(
+                        &item,
+                        &status,
+                        &is_active,
+                        &ctx,
+                        &save_lock,
+                        &parts,
+                        &destination,
+                        id,
+                    )
+                    .await;
                     return;
                 }
                 Err(e) => {
                     if e.is_critical_validation()
-                        || !handle_retry_or_fail(&e, id, &mut failed_tries, &mut downloaded_before_retry, max_retries, retry_base_delay, &parts, &status, &cancel).await
+                        || !handle_retry_or_fail(
+                            &e,
+                            id,
+                            &mut failed_tries,
+                            &mut downloaded_before_retry,
+                            max_retries,
+                            retry_base_delay,
+                            &parts,
+                            &status,
+                            &cancel,
+                        )
+                        .await
                     {
-                        Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &parts, &destination, id).await;
+                        Self::finish_failed(
+                            e,
+                            &item,
+                            &status,
+                            &is_active,
+                            &ctx,
+                            &save_lock,
+                            &parts,
+                            &destination,
+                            id,
+                        )
+                        .await;
                         return;
                     }
-                    let _ = Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id).await;
+                    let _ = Self::persist_state_inner(
+                        &ctx,
+                        &save_lock,
+                        &item,
+                        &parts,
+                        &destination,
+                        id,
+                    )
+                    .await;
                 }
             }
         }
@@ -539,20 +749,57 @@ impl DownloadJob for HttpDownloadJob {
         let token = CancellationToken::new();
         *self.cancel_token.lock() = Some(token.clone());
 
-        let (item, ctx, client, dest, parts, status, supports_concurrent, strict, is_active, save_lock, split_count) = (
-            Arc::clone(&self.item), self.ctx.clone(), self.client.clone(),
-            Arc::clone(&self.destination), Arc::clone(&self.parts), Arc::clone(&self.status),
-            Arc::clone(&self.supports_concurrent), Arc::clone(&self.strict_download),
-            Arc::clone(&self.is_active), Arc::clone(&self.save_lock), Arc::clone(&self.split_count),
+        let (
+            item,
+            ctx,
+            client,
+            dest,
+            parts,
+            status,
+            supports_concurrent,
+            strict,
+            is_active,
+            save_lock,
+            split_count,
+        ) = (
+            Arc::clone(&self.item),
+            self.ctx.clone(),
+            self.client.clone(),
+            Arc::clone(&self.destination),
+            Arc::clone(&self.parts),
+            Arc::clone(&self.status),
+            Arc::clone(&self.supports_concurrent),
+            Arc::clone(&self.strict_download),
+            Arc::clone(&self.is_active),
+            Arc::clone(&self.save_lock),
+            Arc::clone(&self.split_count),
         );
         *status.write() = DownloadJobStatus::Resuming;
         let job_limiter = self.job_limiter.clone();
-        let (id, max_retries, retry_base_delay) = (self.id, self.effective_max_retries(), self.effective_retry_base_delay());
+        let (id, max_retries, retry_base_delay) = (
+            self.id,
+            self.effective_max_retries(),
+            self.effective_retry_base_delay(),
+        );
 
         let handle = tokio::spawn(async move {
             Self::run_coordinator(
-                id, item, ctx, client, dest, parts, status, supports_concurrent, strict,
-                is_active, job_limiter, save_lock, token, max_retries, retry_base_delay, split_count,
+                id,
+                item,
+                ctx,
+                client,
+                dest,
+                parts,
+                status,
+                supports_concurrent,
+                strict,
+                is_active,
+                job_limiter,
+                save_lock,
+                token,
+                max_retries,
+                retry_base_delay,
+                split_count,
             )
             .await;
         });
@@ -593,7 +840,10 @@ impl DownloadJob for HttpDownloadJob {
         *self.status.write() = DownloadJobStatus::Idle;
         self.split_count.store(0, Ordering::Relaxed);
         self.save_state().await?;
-        let _ = self.ctx.event_tx.send(JobEvent::Changed(self.download_item()));
+        let _ = self
+            .ctx
+            .event_tx
+            .send(JobEvent::Changed(self.download_item()));
         Ok(())
     }
 
@@ -603,7 +853,8 @@ impl DownloadJob for HttpDownloadJob {
     }
 
     fn reload_settings(&self) {
-        self.job_limiter.set_bytes_per_second(self.item.read().speed_limit);
+        self.job_limiter
+            .set_bytes_per_second(self.item.read().speed_limit);
     }
 
     async fn update_item(
@@ -618,7 +869,9 @@ impl DownloadJob for HttpDownloadJob {
         let mut wrapped = DownloadItem::Http(self.item.read().clone());
         updater(&mut wrapped);
         let DownloadItem::Http(new_http) = wrapped else {
-            return Err(EngineError::Other("cannot change HTTP download item type to HLS".to_string()));
+            return Err(EngineError::Other(
+                "cannot change HTTP download item type to HLS".to_string(),
+            ));
         };
 
         let new_output = PathBuf::from(&new_http.folder).join(&new_http.name);
@@ -661,6 +914,14 @@ impl DownloadJob for HttpDownloadJob {
     }
 
     async fn save_state(&self) -> EngineResult<()> {
-        Self::persist_state_inner(&self.ctx, &self.save_lock, &self.item, &self.parts, &self.destination, self.id).await
+        Self::persist_state_inner(
+            &self.ctx,
+            &self.save_lock,
+            &self.item,
+            &self.parts,
+            &self.destination,
+            self.id,
+        )
+        .await
     }
 }

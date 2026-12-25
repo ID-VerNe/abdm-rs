@@ -1684,7 +1684,8 @@ async fn hls_active_update_credentials_restarts_and_preserves_segments() {
     assert_eq!(updated.download_page(), Some("https://example.com/watch"));
     assert_eq!(updated.user_agent(), Some("ABDM-Test-UA/1.0"));
 
-    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(hls_id))        .await
+    let ev = tokio::time::timeout(Duration::from_secs(15), mgr.wait_for_download(hls_id))
+        .await
         .unwrap()
         .unwrap();
     assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
@@ -1871,7 +1872,8 @@ async fn monitor_idle_pause_cached_index_and_lifecycle_updates() {
         .await
         .unwrap();
     mgr.start(fast_id).await.unwrap();
-    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(fast_id))        .await
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(fast_id))
+        .await
         .unwrap()
         .unwrap();
     assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
@@ -1920,5 +1922,6 @@ async fn monitor_idle_pause_cached_index_and_lifecycle_updates() {
     );
     assert_eq!(get_all_calls.load(Ordering::SeqCst), 1);
 
-    monitor.stop();    mgr.shutdown().await.unwrap();
+    monitor.stop();
+    mgr.shutdown().await.unwrap();
 }

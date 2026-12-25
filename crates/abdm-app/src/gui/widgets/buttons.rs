@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use egui::{
-    Color32, CornerRadius, Response, RichText, Stroke, TextStyle, Vec2, WidgetText,
-};
+use egui::{Color32, CornerRadius, Response, RichText, Stroke, TextStyle, Vec2, WidgetText};
 
 use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS, CONTROL_HEIGHT};
 
@@ -18,7 +16,9 @@ pub fn optical_button_text(ui: &egui::Ui, text: impl Into<WidgetText>) -> Widget
     // Mirror `Button::ui`'s wrap mode and available width so pre-layout does
     // not change wrapping or height behavior for unusually long labels.
     let wrap_width = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
-    let galley = text.into().into_galley(ui, None, wrap_width, TextStyle::Button);
+    let galley = text
+        .into()
+        .into_galley(ui, None, wrap_width, TextStyle::Button);
     WidgetText::Galley(optical_galley(ui, galley))
 }
 
@@ -355,7 +355,8 @@ pub fn tab_button(ui: &mut egui::Ui, label: &str, selected: bool, p: ThemePalett
             egui::pos2(r.left() + 10.0, r.bottom() - 3.0),
             egui::pos2(r.right() - 10.0, r.bottom() - 1.0),
         );
-        ui.painter().rect_filled(bar, CornerRadius::same(1), p.primary_variant);
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(1), p.primary_variant);
     }
     paint_focus_ring(ui, &resp, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
     resp
@@ -383,9 +384,9 @@ pub fn sort_header_button(
                     let visuals = ui.visuals_mut();
                     let idle_fg = if active { p.on_surface } else { p.muted };
                     let apply = |w: &mut egui::style::WidgetVisuals,
-                                     fill: Color32,
-                                     border: Color32,
-                                     fg: Color32| {
+                                 fill: Color32,
+                                 border: Color32,
+                                 fg: Color32| {
                         w.weak_bg_fill = fill;
                         w.bg_fill = fill;
                         w.bg_stroke = Stroke::new(1.0_f32, border);
@@ -479,11 +480,7 @@ pub fn status_badge_button(
     tooltip: &str,
     p: ThemePalette,
 ) -> Response {
-    let hover_fill = if bg == p.neutral_bg {
-        p.hover_bg
-    } else {
-        bg
-    };
+    let hover_fill = if bg == p.neutral_bg { p.hover_bg } else { bg };
     let style = ButtonStyle {
         normal_fill: bg,
         hover_fill,
@@ -507,12 +504,7 @@ pub fn status_badge_button(
 }
 
 /// Small compact secondary action button (search clear, etc.) with a 24px hit target.
-pub fn icon_button(
-    ui: &mut egui::Ui,
-    glyph: &str,
-    tooltip: &str,
-    p: ThemePalette,
-) -> Response {
+pub fn icon_button(ui: &mut egui::Ui, glyph: &str, tooltip: &str, p: ThemePalette) -> Response {
     let style = ButtonStyle {
         padding: Some(Vec2::new(6.0, 2.0)),
         min_size: Vec2::new(24.0, 24.0),
@@ -624,8 +616,7 @@ mod tests {
                             natural.size(),
                             "optical adjustment must preserve button text layout size"
                         );
-                        let residual =
-                            (cap_midpoint(ui, &galley) - galley.size().y * 0.5).abs();
+                        let residual = (cap_midpoint(ui, &galley) - galley.size().y * 0.5).abs();
                         assert!(
                             residual <= 0.5 + 1e-3,
                             "ppp={ppp} text={expected_text:?} residual={residual}"
@@ -675,8 +666,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let raw = ui.button("Raw");
-                let raw_optical =
-                    ui.button(optical_button_text(ui, "Raw"));
+                let raw_optical = ui.button(optical_button_text(ui, "Raw"));
                 heights.push(("raw", raw.rect.height()));
                 assert_eq!(raw_optical.rect.size(), raw.rect.size());
 
@@ -688,20 +678,23 @@ mod tests {
                 assert_eq!(heights.last().unwrap().1, plain.rect.height());
 
                 let small = ui.add(
-                    egui::Button::new(
-                        RichText::new("不限速").text_style(TextStyle::Body),
-                    )
-                    .small()
-                    .min_size(Vec2::new(0.0, 20.0)),
+                    egui::Button::new(RichText::new("不限速").text_style(TextStyle::Body))
+                        .small()
+                        .min_size(Vec2::new(0.0, 20.0)),
                 );
                 heights.push((
                     "chip",
-                    status_chip_button(ui, "不限速", true, "tip", p).rect.height(),
+                    status_chip_button(ui, "不限速", true, "tip", p)
+                        .rect
+                        .height(),
                 ));
                 assert_eq!(heights.last().unwrap().1, small.rect.height());
             });
         });
-        assert_eq!(heights[0].1, heights[1].1, "raw and primary buttons keep matching heights");
+        assert_eq!(
+            heights[0].1, heights[1].1,
+            "raw and primary buttons keep matching heights"
+        );
         assert_eq!(heights[2].1, 20.0, "compact chip keeps its 20px height");
     }
 
@@ -724,10 +717,7 @@ mod tests {
                     ));
                     rects.push(("mini", mini_button(ui, "New", "tip", p).rect));
                     rects.push(("icon", icon_button(ui, "Clear", "tip", p).rect));
-                    rects.push((
-                        "sort",
-                        sort_header_button(ui, "Size", true, false, p).rect,
-                    ));
+                    rects.push(("sort", sort_header_button(ui, "Size", true, false, p).rect));
                     rects.push((
                         "raw",
                         ui.add(egui::Button::new(optical_button_text(ui, "Raw")))

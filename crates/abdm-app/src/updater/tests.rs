@@ -59,7 +59,12 @@ fn manifest_json(version: &str, sums: &str, key: &SigningKey) -> String {
             }},
             "signed": {{ "sums": {}, "sig": "{}" }}
         }}"###,
-        sums.lines().next().unwrap().split_whitespace().next().unwrap(),
+        sums.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap(),
         serde_json::to_string(sums).unwrap(),
         sign_sums(version, sums, key)
     )
@@ -75,7 +80,14 @@ fn version_parsing_and_ordering() {
             patch: 2
         })
     );
-    assert_eq!(parse_version("1.2"), Some(Version { major: 1, minor: 2, patch: 0 }));
+    assert_eq!(
+        parse_version("1.2"),
+        Some(Version {
+            major: 1,
+            minor: 2,
+            patch: 0
+        })
+    );
     assert_eq!(parse_version("nope"), None);
     assert!(is_newer_version("v0.1.2", "0.1.1"));
     assert!(!is_newer_version("v0.1.1", "0.1.1"));
@@ -118,7 +130,10 @@ fn evaluates_release_and_selects_setup_asset() {
         .unwrap()
         .expect("newer release");
     assert_eq!(info.version, "0.2.0");
-    assert_eq!(info.download_url.as_deref(), Some("https://example.test/setup.exe"));
+    assert_eq!(
+        info.download_url.as_deref(),
+        Some("https://example.test/setup.exe")
+    );
     assert_eq!(info.asset_name.as_deref(), Some("abdm-rs-0.2.0-setup.exe"));
     assert_eq!(info.asset_size, Some(200));
     assert_eq!(info.notes, "Release notes");
@@ -191,26 +206,29 @@ fn parses_signed_manifest_and_rejects_tampering() {
     assert_eq!(info.sha256.as_deref(), Some("ab".repeat(32).as_str()));
     assert_eq!(info.notes, "## Changes\n\n- Fixed things");
     assert_eq!(info.asset_name.as_deref(), Some("abdm-rs-0.2.0-setup.exe"));
-    assert!(evaluate_update_manifest(&json, "0.3.0", &public_key).unwrap().is_none());
+    assert!(evaluate_update_manifest(&json, "0.3.0", &public_key)
+        .unwrap()
+        .is_none());
 
     let tampered = json.replace(&"ab".repeat(32), &"cd".repeat(32));
     assert!(evaluate_update_manifest(&tampered, "0.1.0", &public_key).is_err());
-    let wrong_key = SigningKey::from_bytes(&[9u8; 32]).verifying_key().to_bytes();
+    let wrong_key = SigningKey::from_bytes(&[9u8; 32])
+        .verifying_key()
+        .to_bytes();
     assert!(evaluate_update_manifest(&json, "0.1.0", &wrong_key).is_err());
     assert!(verify_signed_sums("0.2.0", &sums, "not-base64!", &public_key).is_err());
-    assert!(evaluate_update_manifest(
-        r#"{"version":"9.9.9","signed":null}"#,
-        "0.1.0",
-        &public_key
-    )
-    .is_err());
+    assert!(
+        evaluate_update_manifest(r#"{"version":"9.9.9","signed":null}"#, "0.1.0", &public_key)
+            .is_err()
+    );
 }
 
 #[test]
 fn embedded_key_verifies_manifest_generator_signature() {
     let public_key = decode_public_key(EMBEDDED_PUBLIC_KEY_B64).unwrap();
     let sums = "9c89df599c586660f88fd1a576d9f76e65993b9b03ba6223cba870b24524648b  abdm-rs-2027.0101.000000-setup.exe\nfd49005ce2e32e0d226f7cb1b02b5c2dd88c5d0ebc0da81267577ded96b60814  abdm-rs-2027.0101.000000-portable-x64.zip\n";
-    let sig = "IlwDOdApsYtKXxhqxvru1NHi3I+g6RVNsm8b2Z5JH+n08WD/qpbARCt/DOESsPBfttXzG/cQDzurSKAiBUCkCQ==";
+    let sig =
+        "IlwDOdApsYtKXxhqxvru1NHi3I+g6RVNsm8b2Z5JH+n08WD/qpbARCt/DOESsPBfttXzG/cQDzurSKAiBUCkCQ==";
     verify_signed_sums("2027.0101.000000", sums, sig, &public_key).unwrap();
     assert!(verify_signed_sums("2027.0101.000001", sums, sig, &public_key).is_err());
 }
@@ -223,8 +241,14 @@ fn parses_sha256sums_and_rejects_malformed_lines() {
         "b".repeat(64)
     );
     let parsed = parse_sha256sums(&sums).unwrap();
-    assert_eq!(parsed.get("setup.exe").map(String::as_str), Some("a".repeat(64).as_str()));
-    assert_eq!(parsed.get("portable.zip").map(String::as_str), Some("b".repeat(64).as_str()));
+    assert_eq!(
+        parsed.get("setup.exe").map(String::as_str),
+        Some("a".repeat(64).as_str())
+    );
+    assert_eq!(
+        parsed.get("portable.zip").map(String::as_str),
+        Some("b".repeat(64).as_str())
+    );
     assert!(parse_sha256sums("nothex  setup.exe").is_err());
     assert!(parse_sha256sums("").is_err());
 }
@@ -300,16 +324,10 @@ async fn signed_manifest_feed_uses_manifest_first_and_api_fallback() {
         releases_page: base.clone(),
     };
     let client = engine_client(Duration::from_secs(5));
-    let info = fetch_latest_update_with(
-        &client,
-        &endpoints,
-        &public_key,
-        "0.1.0",
-        "abdm-rs/test",
-    )
-    .await
-    .unwrap()
-    .expect("manifest update");
+    let info = fetch_latest_update_with(&client, &endpoints, &public_key, "0.1.0", "abdm-rs/test")
+        .await
+        .unwrap()
+        .expect("manifest update");
     assert_eq!(info.version, "0.2.0");
     assert_eq!(info.sha256.as_deref(), Some("a".repeat(64).as_str()));
 
@@ -329,14 +347,26 @@ async fn signed_manifest_feed_uses_manifest_first_and_api_fallback() {
         }}"#
     );
     let routes = vec![
-        TestRoute { path: "/api/latest".into(), status: 200, body: api_json },
-        TestRoute { path: "/SHA256SUMS".into(), status: 200, body: sums.clone() },
+        TestRoute {
+            path: "/api/latest".into(),
+            status: 200,
+            body: api_json,
+        },
+        TestRoute {
+            path: "/SHA256SUMS".into(),
+            status: 200,
+            body: sums.clone(),
+        },
         TestRoute {
             path: "/SHA256SUMS.sig".into(),
             status: 200,
             body: sign_sums("0.2.0", &sums, &key),
         },
-        TestRoute { path: "/update.json".into(), status: 404, body: "missing".into() },
+        TestRoute {
+            path: "/update.json".into(),
+            status: 404,
+            body: "missing".into(),
+        },
     ];
     tokio::spawn(serve_loop(listener, routes));
     let fallback_endpoints = UpdateEndpoints {
@@ -440,7 +470,10 @@ async fn wait_for_range_server(
 fn parse_range_header(header: &str, total: usize) -> (usize, usize) {
     let spec = header.trim().strip_prefix("bytes=").unwrap_or("bytes=0-");
     let (start, end) = spec.split_once('-').unwrap_or(("0", ""));
-    let start = start.parse::<usize>().unwrap_or(0).min(total.saturating_sub(1));
+    let start = start
+        .parse::<usize>()
+        .unwrap_or(0)
+        .min(total.saturating_sub(1));
     let end = if end.is_empty() {
         total.saturating_sub(1)
     } else {
@@ -488,10 +521,22 @@ async fn engine_download_resumes_with_range_after_dropped_connection() {
     .await
     .unwrap();
     assert_eq!(tokio::fs::read(&path).await.unwrap(), payload);
-    assert_eq!(sha256_file(&path).await.unwrap(), info.sha256.clone().unwrap());
-    assert!(saw_range.load(std::sync::atomic::Ordering::SeqCst), "retry must send Range resume header");
+    assert_eq!(
+        sha256_file(&path).await.unwrap(),
+        info.sha256.clone().unwrap()
+    );
+    assert!(
+        saw_range.load(std::sync::atomic::Ordering::SeqCst),
+        "retry must send Range resume header"
+    );
     assert!(!dir.path().join("abdm-rs-0.2.0-setup.exe.part").exists());
-    assert!(!dir.path().join(".engine").exists() || std::fs::read_dir(dir.path().join(".engine/parts")).unwrap().next().is_none());
+    assert!(
+        !dir.path().join(".engine").exists()
+            || std::fs::read_dir(dir.path().join(".engine/parts"))
+                .unwrap()
+                .next()
+                .is_none()
+    );
 }
 
 #[tokio::test]
@@ -569,7 +614,10 @@ async fn engine_download_checksum_mismatch_fails_cleanly() {
     )
     .await
     .unwrap_err();
-    assert!(err.to_string().contains("checksum mismatch"), "unexpected error: {err}");
+    assert!(
+        err.to_string().contains("checksum mismatch"),
+        "unexpected error: {err}"
+    );
     assert!(!Path::new(dir.path()).join("bad.exe.part").exists());
     assert!(!Path::new(dir.path()).join("bad.exe").exists());
 }

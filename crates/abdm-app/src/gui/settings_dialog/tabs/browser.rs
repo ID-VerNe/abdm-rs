@@ -29,7 +29,10 @@ pub(in crate::gui::settings_dialog) fn render_browser_tab(
     // 1. Bridge switch and the port it listens on.
     section_heading(ui, s.settings.section_bridge, p);
     ui.horizontal(|ui| {
-        ui.checkbox(&mut draft.settings.api_enabled, s.settings.browser_enable_bridge);
+        ui.checkbox(
+            &mut draft.settings.api_enabled,
+            s.settings.browser_enable_bridge,
+        );
         if live_port > 0 {
             let txt = s.fmt_bridge_listening(live_port);
             status_badge(ui, true, &txt, &txt, p);
@@ -70,17 +73,21 @@ pub(in crate::gui::settings_dialog) fn render_browser_tab(
 
     ui.horizontal(|ui| {
         if primary_button(ui, s.settings.browser_install_chrome_extension, true, p).clicked() {
-            draft.feedback = Some(match install_browser_extension(vec![Browser::Chrome], extra_id) {
-                Ok(_) => (true, s.fmt_browser_extension_submitted("Chrome")),
-                Err(e) => (false, s.fmt_browser_extension_failed(&e.to_string())),
-            });
+            draft.feedback = Some(
+                match install_browser_extension(vec![Browser::Chrome], extra_id) {
+                    Ok(_) => (true, s.fmt_browser_extension_submitted("Chrome")),
+                    Err(e) => (false, s.fmt_browser_extension_failed(&e.to_string())),
+                },
+            );
             refresh_browser_statuses(draft);
         }
         if secondary_button(ui, s.settings.browser_install_edge_extension, p).clicked() {
-            draft.feedback = Some(match install_browser_extension(vec![Browser::Edge], extra_id) {
-                Ok(_) => (true, s.fmt_browser_extension_submitted("Edge")),
-                Err(e) => (false, s.fmt_browser_extension_failed(&e.to_string())),
-            });
+            draft.feedback = Some(
+                match install_browser_extension(vec![Browser::Edge], extra_id) {
+                    Ok(_) => (true, s.fmt_browser_extension_submitted("Edge")),
+                    Err(e) => (false, s.fmt_browser_extension_failed(&e.to_string())),
+                },
+            );
             refresh_browser_statuses(draft);
         }
         if secondary_button(ui, s.settings.browser_open_extension_store, p).clicked() {
@@ -146,7 +153,11 @@ pub(in crate::gui::settings_dialog) fn render_browser_tab(
 
     ui.horizontal(|ui| {
         let targets: [(&str, Vec<Browser>, &str); 3] = [
-            (s.settings.browser_install_chrome, vec![Browser::Chrome], "Chrome"),
+            (
+                s.settings.browser_install_chrome,
+                vec![Browser::Chrome],
+                "Chrome",
+            ),
             (s.settings.browser_install_edge, vec![Browser::Edge], "Edge"),
             (
                 s.settings.browser_install_all,

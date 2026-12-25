@@ -182,10 +182,9 @@ pub fn evaluate_update_manifest(
             if name.is_empty() || url.is_empty() {
                 anyhow::bail!("update manifest installer entry is incomplete");
             }
-            let hash = sums
-                .get(&name)
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("installer {name} is missing from signed SHA256SUMS"))?;
+            let hash = sums.get(&name).cloned().ok_or_else(|| {
+                anyhow::anyhow!("installer {name} is missing from signed SHA256SUMS")
+            })?;
             if !asset.sha256.trim().is_empty() && !asset.sha256.trim().eq_ignore_ascii_case(&hash) {
                 anyhow::bail!("manifest installer sha256 does not match signed SHA256SUMS");
             }
@@ -197,8 +196,12 @@ pub fn evaluate_update_manifest(
             )
         }
     };
-    let html_url = non_empty(manifest.html_url)
-        .unwrap_or_else(|| format!("{}/tag/v{version}", UpdateEndpoints::default().releases_page));
+    let html_url = non_empty(manifest.html_url).unwrap_or_else(|| {
+        format!(
+            "{}/tag/v{version}",
+            UpdateEndpoints::default().releases_page
+        )
+    });
     Ok(Some(UpdateInfo {
         version,
         html_url,
@@ -217,10 +220,7 @@ pub fn evaluate_latest_release(json: &str, current: &str) -> anyhow::Result<Opti
     Ok(evaluate_release(release, current))
 }
 
-pub(crate) fn evaluate_release(
-    release: GithubRelease,
-    current: &str,
-) -> Option<UpdateInfo> {
+pub(crate) fn evaluate_release(release: GithubRelease, current: &str) -> Option<UpdateInfo> {
     let tag = release.tag_name.trim().to_string();
     if tag.is_empty() || !is_newer_version(&tag, current) {
         return None;
@@ -261,9 +261,7 @@ pub(crate) fn select_installer_asset(assets: &[GithubAsset]) -> Option<&GithubAs
 }
 
 fn find_asset<'a>(assets: &'a [GithubAsset], name: &str) -> Option<&'a GithubAsset> {
-    assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(name))
+    assets.iter().find(|a| a.name.eq_ignore_ascii_case(name))
 }
 
 /// Restricts asset names to a safe single path segment.
@@ -351,16 +349,18 @@ async fn fetch_from_github_api(
         find_asset(&release.assets, "SHA256SUMS"),
         find_asset(&release.assets, "SHA256SUMS.sig"),
     ) else {
-        anyhow::bail!("release v{} is missing signed SHA256SUMS assets", info.version);
+        anyhow::bail!(
+            "release v{} is missing signed SHA256SUMS assets",
+            info.version
+        );
     };
     let sums = fetch_text(client, &sums_asset.browser_download_url, user_agent).await?;
     let sig = fetch_text(client, &sig_asset.browser_download_url, user_agent).await?;
     verify_signed_sums(&info.version, &sums, &sig, public_key)?;
     let hashes = parse_sha256sums(&sums)?;
-    let hash = hashes
-        .get(&installer.name)
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("installer {} is missing from SHA256SUMS", installer.name))?;
+    let hash = hashes.get(&installer.name).cloned().ok_or_else(|| {
+        anyhow::anyhow!("installer {} is missing from SHA256SUMS", installer.name)
+    })?;
     info.sha256 = Some(hash);
     Ok(Some(info))
 }
@@ -388,7 +388,9 @@ pub async fn fetch_latest_update_with(
     match fetch_from_manifest(client, endpoints, public_key, current, user_agent).await {
         Ok(info) => Ok(info),
         Err(FeedError::Unavailable(err)) => {
-            tracing::warn!("signed update manifest unavailable ({err}); falling back to GitHub API");
+            tracing::warn!(
+                "signed update manifest unavailable ({err}); falling back to GitHub API"
+            );
             fetch_from_github_api(client, endpoints, public_key, current, user_agent).await
         }
         Err(FeedError::Security(err)) => Err(err),

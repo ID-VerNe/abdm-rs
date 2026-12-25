@@ -286,8 +286,11 @@ impl AddDialogState {
             if trimmed.is_empty() || !seen.insert(trimmed) {
                 continue;
             }
-            self.batch_items
-                .push(BatchDownloadRow::from_prefill(prefill, default_folder, categories));
+            self.batch_items.push(BatchDownloadRow::from_prefill(
+                prefill,
+                default_folder,
+                categories,
+            ));
             added += 1;
         }
         // Disable automatic probing when operating in batch mode.
@@ -318,10 +321,7 @@ impl AddDialogState {
             .map(AddDownloadPrefill::from_url)
             .collect();
         let loaded = self.load_prefills_into_batch(prefills, default_folder, categories, false);
-        self.batch_notice = Some((
-            false,
-            s.fmt_import_summary(loaded, parsed.skipped_invalid),
-        ));
+        self.batch_notice = Some((false, s.fmt_import_summary(loaded, parsed.skipped_invalid)));
         loaded
     }
 
@@ -333,10 +333,8 @@ impl AddDialogState {
     ) -> bool {
         match expand_wildcard(&self.wildcard) {
             Ok(urls) => {
-                let prefills: Vec<AddDownloadPrefill> = urls
-                    .into_iter()
-                    .map(AddDownloadPrefill::from_url)
-                    .collect();
+                let prefills: Vec<AddDownloadPrefill> =
+                    urls.into_iter().map(AddDownloadPrefill::from_url).collect();
                 let loaded =
                     self.load_prefills_into_batch(prefills, default_folder, categories, false);
                 self.batch_notice = Some((false, s.fmt_import_summary(loaded, 0)));
@@ -800,7 +798,8 @@ impl AbdmApp {
                             {
                                 let mut prefill = AddDownloadPrefill::from_url(state.url.trim());
                                 if !state.filename.trim().is_empty() {
-                                    prefill.suggested_name = Some(state.filename.trim().to_string());
+                                    prefill.suggested_name =
+                                        Some(state.filename.trim().to_string());
                                 }
                                 prefill.folder = Some(state.folder.clone());
                                 prefill.category_id = state.category_id;
@@ -909,12 +908,16 @@ impl AbdmApp {
 
             if state.submitted_once && !errors.is_empty() {
                 egui::TopBottomPanel::bottom(egui::Id::new("add_dl_errors"))
-                    .frame(egui::Frame::NONE.fill(p.error_bg).inner_margin(egui::Margin {
-                        left: 14,
-                        right: 14,
-                        top: 8,
-                        bottom: 8,
-                    }))
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.error_bg)
+                            .inner_margin(egui::Margin {
+                                left: 14,
+                                right: 14,
+                                top: 8,
+                                bottom: 8,
+                            }),
+                    )
                     .show(vp_ctx, |ui| {
                         for err in &errors {
                             form_error_label(ui, err, p);
@@ -1006,8 +1009,7 @@ impl AbdmApp {
                         state.import_url_list_text(&contents, &default_folder, &cats_snapshot, s);
                     }
                     Err(e) => {
-                        state.batch_notice =
-                            Some((true, s.fmt_import_read_failed(&e.to_string())));
+                        state.batch_notice = Some((true, s.fmt_import_read_failed(&e.to_string())));
                         state.mode = AddDialogMode::Multi;
                     }
                 }
@@ -1098,16 +1100,18 @@ impl AbdmApp {
             _ => state.queue_id,
         };
 
-        let res = self.rt.block_on(self.manager.add_download(NewDownloadItemProps {
-            download_item: item,
-            on_duplicate_strategy: state.duplicate_strategy,
-            extra_config: None,
-            context: DownloadItemContext {
-                added_by: Some("gui".to_string()),
-                queue_id,
-                ..Default::default()
-            },
-        }));
+        let res = self
+            .rt
+            .block_on(self.manager.add_download(NewDownloadItemProps {
+                download_item: item,
+                on_duplicate_strategy: state.duplicate_strategy,
+                extra_config: None,
+                context: DownloadItemContext {
+                    added_by: Some("gui".to_string()),
+                    queue_id,
+                    ..Default::default()
+                },
+            }));
 
         match res {
             Ok(id) => {

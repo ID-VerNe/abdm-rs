@@ -64,9 +64,7 @@ fn marquee_selects_intersecting_rows_and_supports_additive_drag() {
         additive: false,
         other_drag_active: false,
     };
-    assert!(state
-        .handle_pointer(body, &rows, &visible, press)
-        .is_none());
+    assert!(state.handle_pointer(body, &rows, &visible, press).is_none());
     assert!(!state.is_marquee_dragging());
 
     let drag = PointerSelectionInput {
@@ -120,7 +118,10 @@ fn marquee_without_movement_keeps_selection_for_normal_click() {
     let mut state = SelectionState::default();
     state.select_single(1);
     let body = rect(0.0, 0.0, 400.0, 200.0);
-    let rows = [(1, rect(0.0, 0.0, 400.0, 32.0)), (2, rect(0.0, 32.0, 400.0, 32.0))];
+    let rows = [
+        (1, rect(0.0, 0.0, 400.0, 32.0)),
+        (2, rect(0.0, 32.0, 400.0, 32.0)),
+    ];
     let visible = [1, 2];
     state.handle_pointer(
         body,

@@ -12,8 +12,7 @@ use abdm_core::{
 use base64::Engine as _;
 use parking_lot::RwLock;
 use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, IF_RANGE, RANGE,
-    USER_AGENT,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, IF_RANGE, RANGE, USER_AGENT,
 };
 use reqwest::{Client, Method, Response};
 use std::collections::HashMap;
@@ -155,10 +154,7 @@ impl HttpResponseInfo {
     pub fn from_response(resp: &Response) -> Self {
         let status = resp.status();
         let status_code = status.as_u16();
-        let message = status
-            .canonical_reason()
-            .unwrap_or("Unknown")
-            .to_string();
+        let message = status.canonical_reason().unwrap_or("Unknown").to_string();
         let final_url = resp.url().to_string();
 
         let mut response_headers = HashMap::new();
@@ -186,9 +182,7 @@ impl HttpResponseInfo {
         let is_partial = status_code == 206;
 
         let total_length = if is_partial {
-            content_range
-                .and_then(|cr| cr.full_size)
-                .or(content_length)
+            content_range.and_then(|cr| cr.full_size).or(content_length)
         } else {
             content_length
         };
@@ -202,7 +196,13 @@ impl HttpResponseInfo {
 
         let mime_type = response_headers
             .get("content-type")
-            .map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+            .map(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
             .filter(|v| !v.is_empty());
 
         let is_web_page = response_headers
@@ -364,8 +364,7 @@ impl HttpDownloaderClient {
 
         if let (Some(u), Some(p)) = (&creds.username, &creds.password) {
             if !u.is_empty() && !p.is_empty() {
-                let encoded =
-                    base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"));
+                let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"));
                 if let Ok(v) = HeaderValue::from_str(&format!("Basic {encoded}")) {
                     headers.insert(AUTHORIZATION, v);
                 }
@@ -389,7 +388,11 @@ impl HttpDownloaderClient {
                 headers.insert(RANGE, v);
             }
             if !headers.contains_key(IF_RANGE) {
-                if let Some(ir) = creds.if_range.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                if let Some(ir) = creds
+                    .if_range
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                 {
                     if let Ok(v) = HeaderValue::from_str(ir) {
                         headers.insert(IF_RANGE, v);
@@ -410,7 +413,11 @@ impl HttpDownloaderClient {
     ) -> EngineResult<(Response, HttpResponseInfo)> {
         let client = self.client_for_url(&creds.link)?;
         let headers = self.build_headers(creds, range);
-        let resp = client.request(method, &creds.link).headers(headers).send().await?;
+        let resp = client
+            .request(method, &creds.link)
+            .headers(headers)
+            .send()
+            .await?;
         let info = HttpResponseInfo::from_response(&resp);
         Ok((resp, info))
     }
@@ -649,9 +656,8 @@ mod tests {
         };
         assert!(HttpDownloaderClient::validate_config(&config).is_ok());
         let client = HttpDownloaderClient::new(config).unwrap();
-        let route =
-            resolve_proxy_for_url(&client.config().proxy_strategy, "https://example.test/")
-                .unwrap();
+        let route = resolve_proxy_for_url(&client.config().proxy_strategy, "https://example.test/")
+            .unwrap();
         assert_eq!(route.proxy.url, "socks5h://127.0.0.1:1080");
         assert_eq!(route.proxy.username.as_deref(), Some("alice"));
     }
@@ -806,7 +812,11 @@ mod tests {
         assert_eq!(target_seen.lock().unwrap().len(), 1);
 
         let (resp, _) = client
-            .connect(&RequestCredentials::new("http://example.test/file.bin"), None, None)
+            .connect(
+                &RequestCredentials::new("http://example.test/file.bin"),
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(resp.text().await.unwrap(), "proxy-body");

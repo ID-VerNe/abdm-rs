@@ -28,14 +28,11 @@ pub fn read_system_proxy() -> WinResult<SystemProxySettings> {
 
 /// Read system proxy settings from an arbitrary HKCU subkey (allows isolated tests).
 pub fn read_system_proxy_from_key(subkey: &str) -> WinResult<SystemProxySettings> {
-    let enabled = registry::get_u32(RegRoot::CurrentUser, subkey, "ProxyEnable")?
-        .unwrap_or(0)
-        != 0;
+    let enabled = registry::get_u32(RegRoot::CurrentUser, subkey, "ProxyEnable")?.unwrap_or(0) != 0;
     let proxy_server = registry::get_string(RegRoot::CurrentUser, subkey, Some("ProxyServer"))?
         .filter(|s| !s.trim().is_empty());
-    let proxy_override =
-        registry::get_string(RegRoot::CurrentUser, subkey, Some("ProxyOverride"))?
-            .filter(|s| !s.trim().is_empty());
+    let proxy_override = registry::get_string(RegRoot::CurrentUser, subkey, Some("ProxyOverride"))?
+        .filter(|s| !s.trim().is_empty());
     let auto_config_url =
         registry::get_string(RegRoot::CurrentUser, subkey, Some("AutoConfigURL"))?
             .filter(|s| !s.trim().is_empty());
@@ -309,8 +306,9 @@ fn winhttp_proxy_for_url(url: &str, pac_url: &str) -> WinResult<Option<String>> 
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{GetLastError, GlobalFree};
     use windows_sys::Win32::Networking::WinHttp::{
-        WinHttpCloseHandle, WinHttpOpen, WinHttpGetProxyForUrl, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_PROXY_INFO,
+        WinHttpCloseHandle, WinHttpGetProxyForUrl, WinHttpOpen,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_AUTOPROXY_CONFIG_URL,
+        WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_PROXY_INFO,
     };
 
     struct SessionHandle(*mut c_void);
@@ -330,7 +328,9 @@ fn winhttp_proxy_for_url(url: &str, pac_url: &str) -> WinResult<Option<String>> 
         while *ptr.add(len) != 0 {
             len += 1;
         }
-        Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)))
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+            ptr, len,
+        )))
     }
 
     let agent = to_wide_null("ABDM-rs");
@@ -363,12 +363,7 @@ fn winhttp_proxy_for_url(url: &str, pac_url: &str) -> WinResult<Option<String>> 
             lpszProxy: std::ptr::null_mut(),
             lpszProxyBypass: std::ptr::null_mut(),
         };
-        let ok = WinHttpGetProxyForUrl(
-            session.0,
-            url_wide.as_ptr(),
-            &mut options,
-            &mut info,
-        );
+        let ok = WinHttpGetProxyForUrl(session.0, url_wide.as_ptr(), &mut options, &mut info);
         if ok == 0 {
             let code = GetLastError();
             if !info.lpszProxy.is_null() {
@@ -481,25 +476,46 @@ mod tests {
             ..Default::default()
         };
         single.apply_proxy_server("127.0.0.1:7890");
-        assert_eq!(single.proxy_for_url("http://example.com/a"), Some("http://127.0.0.1:7890"));
-        assert_eq!(single.proxy_for_url("https://example.com/a"), Some("http://127.0.0.1:7890"));
+        assert_eq!(
+            single.proxy_for_url("http://example.com/a"),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            single.proxy_for_url("https://example.com/a"),
+            Some("http://127.0.0.1:7890")
+        );
 
         let mut per_proto = SystemProxySettings {
             enabled: true,
-            bypass_patterns: parse_proxy_override("<local>;*.internal.corp;192.168.*;exact.host:8080"),
+            bypass_patterns: parse_proxy_override(
+                "<local>;*.internal.corp;192.168.*;exact.host:8080",
+            ),
             ..Default::default()
         };
-        per_proto.apply_proxy_server("http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080");
-        assert_eq!(per_proto.proxy_for_url("http://example.com"), Some("http://127.0.0.1:8080"));
-        assert_eq!(per_proto.proxy_for_url("https://example.com"), Some("http://127.0.0.1:8443"));
-        assert_eq!(per_proto.proxy_for_url("ftp://example.com/file"), Some("socks5://127.0.0.1:1080"));
+        per_proto
+            .apply_proxy_server("http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080");
+        assert_eq!(
+            per_proto.proxy_for_url("http://example.com"),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            per_proto.proxy_for_url("https://example.com"),
+            Some("http://127.0.0.1:8443")
+        );
+        assert_eq!(
+            per_proto.proxy_for_url("ftp://example.com/file"),
+            Some("socks5://127.0.0.1:1080")
+        );
 
         // Bypass checks
         assert_eq!(per_proto.proxy_for_url("http://localhost:3000/test"), None);
         assert_eq!(per_proto.proxy_for_url("http://intranet/page"), None);
         assert_eq!(per_proto.proxy_for_url("http://127.0.0.1:9000/"), None);
         assert_eq!(per_proto.proxy_for_url("http://[::1]:8080/"), None);
-        assert_eq!(per_proto.proxy_for_url("https://api.internal.corp/v1"), None);
+        assert_eq!(
+            per_proto.proxy_for_url("https://api.internal.corp/v1"),
+            None
+        );
         assert_eq!(per_proto.proxy_for_url("http://192.168.1.10/status"), None);
         assert_eq!(per_proto.proxy_for_url("http://exact.host:8080/"), None);
         assert_eq!(
@@ -532,10 +548,7 @@ mod tests {
         // Leading dot matches the apex and subdomains, not lookalike suffixes.
         assert_eq!(settings.proxy_for_url("https://corp.example/a"), None);
         assert_eq!(settings.proxy_for_url("https://api.corp.example/a"), None);
-        assert_eq!(
-            settings.proxy_for_url("https://evilcorp.example/a"),
-            proxy
-        );
+        assert_eq!(settings.proxy_for_url("https://evilcorp.example/a"), proxy);
 
         // Port-specific rules match implicit default ports too.
         assert_eq!(settings.proxy_for_url("https://exact.host/"), None);

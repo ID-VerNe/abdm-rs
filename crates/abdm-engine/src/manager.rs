@@ -111,7 +111,7 @@ pub struct DownloadManager {
     retry_base_delay: Duration,
     jobs: Arc<RwLock<HashMap<DownloadId, Arc<dyn DownloadJob>>>>,
     contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>>,
-download_index: Arc<RwLock<DownloadIndex>>,
+    download_index: Arc<RwLock<DownloadIndex>>,
     index_init_lock: AsyncMutex<()>,
     waiting_queue: Arc<RwLock<VecDeque<DownloadId>>>,
     add_lock: AsyncMutex<()>,
@@ -196,7 +196,7 @@ impl DownloadManager {
             Arc::new(RwLock::new(HashMap::new()));
         let contexts: Arc<RwLock<HashMap<DownloadId, DownloadItemContext>>> =
             Arc::new(RwLock::new(HashMap::new()));
-let download_index: Arc<RwLock<DownloadIndex>> =
+        let download_index: Arc<RwLock<DownloadIndex>> =
             Arc::new(RwLock::new(DownloadIndex::default()));
         let waiting_queue: Arc<RwLock<VecDeque<DownloadId>>> =
             Arc::new(RwLock::new(VecDeque::new()));
@@ -214,7 +214,7 @@ let download_index: Arc<RwLock<DownloadIndex>> =
             retry_base_delay,
             jobs: Arc::clone(&jobs),
             contexts: Arc::clone(&contexts),
-download_index: Arc::clone(&download_index),
+            download_index: Arc::clone(&download_index),
             index_init_lock: AsyncMutex::new(()),
             waiting_queue,
             add_lock: AsyncMutex::new(()),
@@ -649,7 +649,11 @@ download_index: Arc::clone(&download_index),
         self.pause_internal(id, true).await
     }
 
-    pub(crate) async fn pause_internal(&self, id: DownloadId, mark_skipped: bool) -> EngineResult<()> {
+    pub(crate) async fn pause_internal(
+        &self,
+        id: DownloadId,
+        mark_skipped: bool,
+    ) -> EngineResult<()> {
         if mark_skipped {
             if let Some(qid) = self.queue_manager.find_item_in_queue(id) {
                 self.queue_scheduler.mark_item_skipped(qid, id);
@@ -751,11 +755,8 @@ download_index: Arc::clone(&download_index),
             })
             .unwrap_or(false);
 
-        let remove_output = should_remove_output_file(
-            item.status(),
-            mem_completed,
-            also_remove_file,
-        );
+        let remove_output =
+            should_remove_output_file(item.status(), mem_completed, also_remove_file);
         let job = match existing_job {
             Some(j) => j,
             None => {
@@ -768,7 +769,10 @@ download_index: Arc::clone(&download_index),
         job.on_removed(remove_output).await;
         self.jobs.write().remove(&id);
         if let Err(e) = self.queue_manager.remove_item_from_all_queues(id).await {
-            tracing::warn!(download_id = id, "Failed to remove download from queues: {e}");
+            tracing::warn!(
+                download_id = id,
+                "Failed to remove download from queues: {e}"
+            );
         }
         self.download_storage.remove_by_id(id).await?;
         remove_download_index(&self.download_index, id);
@@ -905,10 +909,7 @@ download_index: Arc::clone(&download_index),
                 continue;
             }
             if let Err(e) = job.resume().await {
-                tracing::warn!(
-                    download_id = id,
-                    "Failed to promote waiting download: {e}"
-                );
+                tracing::warn!(download_id = id, "Failed to promote waiting download: {e}");
             }
         }
     }
@@ -991,10 +992,16 @@ download_index: Arc::clone(&download_index),
         tracing::info!(jobs = jobs.len(), "Shutting down download manager");
         for job in jobs {
             if let Err(e) = job.pause().await {
-                tracing::warn!(download_id = job.id(), "Failed to pause download during shutdown: {e}");
+                tracing::warn!(
+                    download_id = job.id(),
+                    "Failed to pause download during shutdown: {e}"
+                );
             }
             if let Err(e) = job.save_state().await {
-                tracing::warn!(download_id = job.id(), "Failed to save download state during shutdown: {e}");
+                tracing::warn!(
+                    download_id = job.id(),
+                    "Failed to save download state during shutdown: {e}"
+                );
             }
         }
         Ok(())
@@ -1412,7 +1419,11 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         let added_id = mgr
-            .add_download(NewDownloadItemProps::new(http_item(0, dir.path(), "new.bin")))
+            .add_download(NewDownloadItemProps::new(http_item(
+                0,
+                dir.path(),
+                "new.bin",
+            )))
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);

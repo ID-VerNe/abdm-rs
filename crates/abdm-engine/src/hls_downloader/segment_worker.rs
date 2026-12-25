@@ -355,12 +355,21 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(res, Err(EngineError::TooManyError { .. })), "got {res:?}");
-        assert_eq!(connections.load(Ordering::SeqCst), SEGMENT_MAX_TRIES as usize);
+        assert!(
+            matches!(res, Err(EngineError::TooManyError { .. })),
+            "got {res:?}"
+        );
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            SEGMENT_MAX_TRIES as usize
+        );
         assert!(!seg.is_completed());
         assert!(matches!(
             seg.status(),
-            PartDownloadStatus::Canceled { is_normal: false, .. }
+            PartDownloadStatus::Canceled {
+                is_normal: false,
+                ..
+            }
         ));
         assert!(!seg.active.load(Ordering::Acquire));
     }
@@ -386,8 +395,14 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(res, Err(EngineError::TooManyError { .. })), "got {res:?}");
-        assert_eq!(connections.load(Ordering::SeqCst), SEGMENT_MAX_TRIES as usize);
+        assert!(
+            matches!(res, Err(EngineError::TooManyError { .. })),
+            "got {res:?}"
+        );
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            SEGMENT_MAX_TRIES as usize
+        );
         assert!(!dest.read().is_segment_valid(2));
     }
 
@@ -424,7 +439,10 @@ mod tests {
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         assert!(matches!(
             seg.status(),
-            PartDownloadStatus::Canceled { is_normal: true, .. }
+            PartDownloadStatus::Canceled {
+                is_normal: true,
+                ..
+            }
         ));
     }
 
@@ -462,7 +480,10 @@ mod tests {
         assert!(!seg.is_completed());
         assert!(matches!(
             seg.status(),
-            PartDownloadStatus::Canceled { is_normal: true, .. }
+            PartDownloadStatus::Canceled {
+                is_normal: true,
+                ..
+            }
         ));
     }
 
@@ -497,7 +518,10 @@ mod tests {
         assert!(!seg.is_completed());
         assert!(matches!(
             seg.status(),
-            PartDownloadStatus::Canceled { is_normal: false, .. }
+            PartDownloadStatus::Canceled {
+                is_normal: false,
+                ..
+            }
         ));
         assert!(!seg.active.load(Ordering::Acquire));
     }

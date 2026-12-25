@@ -7,7 +7,9 @@
 mod prepare;
 mod segment_worker;
 
-use self::prepare::{build_segments_from_playlist, fetch_media_playlist, revalidate_existing_segments};
+use self::prepare::{
+    build_segments_from_playlist, fetch_media_playlist, revalidate_existing_segments,
+};
 use self::segment_worker::{download_single_segment, SegmentRuntime};
 use crate::destination::SegmentedDownloadDestination;
 use crate::error::{EngineError, EngineResult};
@@ -81,7 +83,14 @@ impl HlsDownloadJob {
     ) -> EngineResult<()> {
         let item_snap = DownloadItem::Hls(item.read().clone());
         let seg_list: Vec<MediaSegment> = segments.read().iter().map(|s| s.snapshot()).collect();
-        persist_item_and_parts(ctx, save_lock, id, item_snap, Parts::MediaSegments { list: seg_list }).await
+        persist_item_and_parts(
+            ctx,
+            save_lock,
+            id,
+            item_snap,
+            Parts::MediaSegments { list: seg_list },
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -105,24 +114,34 @@ impl HlsDownloadJob {
 
         if segments.read().is_empty() {
             let creds = RequestCredentials::from_hls_creds(&item.read().credentials());
-            let (playlist_url, playlist) = match fetch_media_playlist(&client, &creds, &cancel).await {
-                Ok(pair) => pair,
-                Err(EngineError::Cancelled) => {
-                    Self::finish_paused(&item, &status, &is_active, &ctx, &save_lock, &segments, id).await;
-                    return;
-                }
-                Err(e) => {
-                    Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &segments, id).await;
-                    return;
-                }
-            };
+            let (playlist_url, playlist) =
+                match fetch_media_playlist(&client, &creds, &cancel).await {
+                    Ok(pair) => pair,
+                    Err(EngineError::Cancelled) => {
+                        Self::finish_paused(
+                            &item, &status, &is_active, &ctx, &save_lock, &segments, id,
+                        )
+                        .await;
+                        return;
+                    }
+                    Err(e) => {
+                        Self::finish_failed(
+                            e, &item, &status, &is_active, &ctx, &save_lock, &segments, id,
+                        )
+                        .await;
+                        return;
+                    }
+                };
             match build_segments_from_playlist(&playlist_url, &playlist) {
                 Ok(list) => {
                     item.write().duration = Some(playlist.total_duration());
                     *segments.write() = list;
                 }
                 Err(e) => {
-                    Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &segments, id).await;
+                    Self::finish_failed(
+                        e, &item, &status, &is_active, &ctx, &save_lock, &segments, id,
+                    )
+                    .await;
                     return;
                 }
             }
@@ -131,7 +150,17 @@ impl HlsDownloadJob {
         }
 
         if segments.read().iter().all(|s| s.is_completed()) {
-            Self::finish_completed(&item, &status, &is_active, &ctx, &save_lock, &segments, &destination, id).await;
+            Self::finish_completed(
+                &item,
+                &status,
+                &is_active,
+                &ctx,
+                &save_lock,
+                &segments,
+                &destination,
+                id,
+            )
+            .await;
             return;
         }
 
@@ -149,7 +178,13 @@ impl HlsDownloadJob {
             .send(JobEvent::Started(DownloadItem::Hls(item.read().clone())));
 
         let pool_res = Self::run_segment_pool(
-            &item, &ctx, &client, &destination, &segments, &job_limiter, &cancel,
+            &item,
+            &ctx,
+            &client,
+            &destination,
+            &segments,
+            &job_limiter,
+            &cancel,
         )
         .await;
 
@@ -159,13 +194,27 @@ impl HlsDownloadJob {
         }
         match pool_res {
             Ok(()) => {
-                Self::finish_completed(&item, &status, &is_active, &ctx, &save_lock, &segments, &destination, id).await;
+                Self::finish_completed(
+                    &item,
+                    &status,
+                    &is_active,
+                    &ctx,
+                    &save_lock,
+                    &segments,
+                    &destination,
+                    id,
+                )
+                .await;
             }
             Err(EngineError::Cancelled) => {
-                Self::finish_paused(&item, &status, &is_active, &ctx, &save_lock, &segments, id).await;
+                Self::finish_paused(&item, &status, &is_active, &ctx, &save_lock, &segments, id)
+                    .await;
             }
             Err(e) => {
-                Self::finish_failed(e, &item, &status, &is_active, &ctx, &save_lock, &segments, id).await;
+                Self::finish_failed(
+                    e, &item, &status, &is_active, &ctx, &save_lock, &segments, id,
+                )
+                .await;
             }
         }
     }
@@ -216,15 +265,27 @@ impl HlsDownloadJob {
                 seg_creds.link = seg_rt.snapshot().link;
 
                 let (client, dest, global_limiter, job_limiter, token, retry_delay, tx) = (
-                    client.clone(), Arc::clone(destination), ctx.global_speed_limiter.clone(),
-                    job_limiter.clone(), pool_cancel.clone(), ctx.retry_base_delay, done_tx.clone(),
+                    client.clone(),
+                    Arc::clone(destination),
+                    ctx.global_speed_limiter.clone(),
+                    job_limiter.clone(),
+                    pool_cancel.clone(),
+                    ctx.retry_base_delay,
+                    done_tx.clone(),
                 );
 
                 active_count += 1;
                 active_tasks.push(tokio::spawn(async move {
                     let res = download_single_segment(
-                        download_id, seg_rt, seg_creds, client, dest, global_limiter, job_limiter,
-                        token, retry_delay,
+                        download_id,
+                        seg_rt,
+                        seg_creds,
+                        client,
+                        dest,
+                        global_limiter,
+                        job_limiter,
+                        token,
+                        retry_delay,
                     )
                     .await;
                     let _ = tx.send((seg_id, res));
@@ -438,7 +499,9 @@ impl DownloadJob for HlsDownloadJob {
         if self.booted.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        if let Some(Parts::MediaSegments { list }) = self.ctx.part_storage.get_parts(self.id).await? {
+        if let Some(Parts::MediaSegments { list }) =
+            self.ctx.part_storage.get_parts(self.id).await?
+        {
             *self.segments.write() = list
                 .into_iter()
                 .map(|s| Arc::new(SegmentRuntime::new(s)))
@@ -456,16 +519,32 @@ impl DownloadJob for HlsDownloadJob {
         *self.cancel_token.lock() = Some(token.clone());
 
         let (id, item, ctx, client, dest, segments, status, is_active, save_lock) = (
-            self.id, Arc::clone(&self.item), self.ctx.clone(), self.client.clone(),
-            Arc::clone(&self.destination), Arc::clone(&self.segments), Arc::clone(&self.status),
-            Arc::clone(&self.is_active), Arc::clone(&self.save_lock),
+            self.id,
+            Arc::clone(&self.item),
+            self.ctx.clone(),
+            self.client.clone(),
+            Arc::clone(&self.destination),
+            Arc::clone(&self.segments),
+            Arc::clone(&self.status),
+            Arc::clone(&self.is_active),
+            Arc::clone(&self.save_lock),
         );
         *status.write() = DownloadJobStatus::Resuming;
         let job_limiter = self.job_limiter.clone();
 
         let handle = tokio::spawn(async move {
             Self::run_coordinator(
-                id, item, ctx, client, dest, segments, status, is_active, job_limiter, save_lock, token,
+                id,
+                item,
+                ctx,
+                client,
+                dest,
+                segments,
+                status,
+                is_active,
+                job_limiter,
+                save_lock,
+                token,
             )
             .await;
         });
@@ -501,7 +580,10 @@ impl DownloadJob for HlsDownloadJob {
         }
         *self.status.write() = DownloadJobStatus::Idle;
         self.save_state().await?;
-        let _ = self.ctx.event_tx.send(JobEvent::Changed(self.download_item()));
+        let _ = self
+            .ctx
+            .event_tx
+            .send(JobEvent::Changed(self.download_item()));
         Ok(())
     }
 
@@ -511,7 +593,8 @@ impl DownloadJob for HlsDownloadJob {
     }
 
     fn reload_settings(&self) {
-        self.job_limiter.set_bytes_per_second(self.item.read().speed_limit);
+        self.job_limiter
+            .set_bytes_per_second(self.item.read().speed_limit);
     }
 
     async fn update_item(
@@ -525,7 +608,9 @@ impl DownloadJob for HlsDownloadJob {
         let mut wrapped = DownloadItem::Hls(self.item.read().clone());
         updater(&mut wrapped);
         let DownloadItem::Hls(new_hls) = wrapped else {
-            return Err(EngineError::Other("cannot change HLS download item type to HTTP".to_string()));
+            return Err(EngineError::Other(
+                "cannot change HLS download item type to HTTP".to_string(),
+            ));
         };
         let new_output = PathBuf::from(&new_hls.folder).join(&new_hls.name);
         let output_changed = prev_output != new_output;
@@ -561,6 +646,13 @@ impl DownloadJob for HlsDownloadJob {
     }
 
     async fn save_state(&self) -> EngineResult<()> {
-        Self::persist_state_inner(&self.ctx, &self.save_lock, &self.item, &self.segments, self.id).await
+        Self::persist_state_inner(
+            &self.ctx,
+            &self.save_lock,
+            &self.item,
+            &self.segments,
+            self.id,
+        )
+        .await
     }
 }

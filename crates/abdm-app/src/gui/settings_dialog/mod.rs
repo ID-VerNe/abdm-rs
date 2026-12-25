@@ -99,10 +99,7 @@ impl SettingsDraft {
             self.proxy_port_str.trim() != live_proxy.proxy_with_rules.proxy.port.to_string();
         let exclude_dirty = ProxyRules::from_whitespace_separated(&self.proxy_exclude_text)
             .exclude_url_patterns
-            != live_proxy
-                .proxy_with_rules
-                .rules
-                .exclude_url_patterns;
+            != live_proxy.proxy_with_rules.rules.exclude_url_patterns;
         s_cmp != *live_settings || self.proxy != *live_proxy || port_dirty || exclude_dirty
     }
 }
@@ -413,7 +410,9 @@ impl AbdmApp {
         self.updater
             .update_download_settings(self.settings.to_download_settings());
         self.updater
-            .update_schedule(crate::updater::UpdateSchedule::from_settings(&self.settings));
+            .update_schedule(crate::updater::UpdateSchedule::from_settings(
+                &self.settings,
+            ));
         if !old_settings.check_updates_on_startup && self.settings.check_updates_on_startup {
             self.update_startup_due_at =
                 Some(std::time::Instant::now() + crate::updater::STARTUP_CHECK_DELAY);

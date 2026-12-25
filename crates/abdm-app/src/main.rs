@@ -36,7 +36,8 @@ fn load_configured_port(data_dir: Option<&std::path::Path>, override_port: Optio
         Some(d) => StoragePaths::new(d),
         None => StoragePaths::default_paths(),
     };
-    let storage = FileAppSettingsStorage::new(paths.app_settings_file(), TransactionalFileSaver::new());
+    let storage =
+        FileAppSettingsStorage::new(paths.app_settings_file(), TransactionalFileSaver::new());
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
@@ -118,7 +119,8 @@ fn main() -> Result<()> {
         Some(Commands::Integration {
             command: IntegrationCmd::Port { port },
         }) => {
-            let target_port = port.unwrap_or_else(|| load_configured_port(cli.data_dir.as_deref(), cli.port));
+            let target_port =
+                port.unwrap_or_else(|| load_configured_port(cli.data_dir.as_deref(), cli.port));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;

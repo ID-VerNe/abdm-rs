@@ -336,10 +336,8 @@ impl SimpleDownloadDestination {
         let file = if self.use_sparse_file && abdm_win::sparse_file::can_create_sparse_file(parent)
         {
             on_progress(None);
-            match abdm_win::sparse_file::create_sparse_file_if_supported(
-                &target,
-                Some(target_len),
-            ) {
+            match abdm_win::sparse_file::create_sparse_file_if_supported(&target, Some(target_len))
+            {
                 Ok((f, _is_sparse)) => f,
                 Err(_) => create_regular_preallocated(&target, target_len)?,
             }
@@ -601,10 +599,7 @@ impl SegmentedDownloadDestination {
         for src_path in &sources {
             let mut src = File::open(src_path).map_err(|e| {
                 let _ = fs::remove_file(&tmp_output);
-                EngineError::Other(format!(
-                    "missing HLS segment '{}': {e}",
-                    src_path.display()
-                ))
+                EngineError::Other(format!("missing HLS segment '{}': {e}", src_path.display()))
             })?;
             loop {
                 let n = src.read(&mut buf)?;
@@ -725,7 +720,10 @@ mod tests {
         fs::write(&dst, b"old-data").unwrap();
 
         let res = atomic_replace_with(&src, &dst, |_from, _to| {
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "simulated failure"))
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "simulated failure",
+            ))
         });
         assert!(res.is_err());
         assert_eq!(fs::read(&dst).unwrap(), b"old-data");
@@ -734,7 +732,11 @@ mod tests {
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();
-        assert_eq!(entries.len(), 2, "backup file must be restored and not left behind");
+        assert_eq!(
+            entries.len(),
+            2,
+            "backup file must be restored and not left behind"
+        );
     }
 
     #[test]
@@ -749,7 +751,10 @@ mod tests {
         let res = atomic_replace_with(&src, &dst, |from, to| {
             calls += 1;
             if calls == 1 {
-                Err(io::Error::new(io::ErrorKind::AlreadyExists, "simulate legacy windows"))
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "simulate legacy windows",
+                ))
             } else {
                 fs::rename(from, to)
             }
@@ -761,7 +766,11 @@ mod tests {
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();
-        assert_eq!(entries.len(), 1, "backup file must be deleted after successful replace");
+        assert_eq!(
+            entries.len(),
+            1,
+            "backup file must be deleted after successful replace"
+        );
     }
 
     #[test]

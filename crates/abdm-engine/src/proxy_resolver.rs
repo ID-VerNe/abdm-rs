@@ -61,9 +61,11 @@ impl ProxyResolver {
         target_url: &str,
     ) -> Option<ResolvedProxyRoute> {
         match strategy {
-            ProxyStrategy::UseSystem => resolve_system_proxy_with_pac(target_url, |pac_url, url| {
-                self.resolve_pac_cached(pac_url, url)
-            }),
+            ProxyStrategy::UseSystem => {
+                resolve_system_proxy_with_pac(target_url, |pac_url, url| {
+                    self.resolve_pac_cached(pac_url, url)
+                })
+            }
             ProxyStrategy::ByScript { script_path } => {
                 self.resolve_script_proxy(script_path, target_url)
             }
@@ -137,11 +139,10 @@ fn pac_cache_key(pac_url: &str, target_url: &str) -> String {
 #[cfg(test)]
 fn resolution_cache_key(strategy: &ProxyStrategy, target_url: &str) -> Option<String> {
     match strategy {
-        ProxyStrategy::ByScript { script_path } => normalize_pac_url(script_path)
-            .map(|pac_url| pac_cache_key(&pac_url, target_url)),
-        ProxyStrategy::Direct
-        | ProxyStrategy::UseSystem
-        | ProxyStrategy::Manual(_) => None,
+        ProxyStrategy::ByScript { script_path } => {
+            normalize_pac_url(script_path).map(|pac_url| pac_cache_key(&pac_url, target_url))
+        }
+        ProxyStrategy::Direct | ProxyStrategy::UseSystem | ProxyStrategy::Manual(_) => None,
     }
 }
 
@@ -173,22 +174,21 @@ fn evaluate_pac_proxy(
     pac_url: &str,
     target_url: &str,
 ) -> abdm_win::WinResult<Option<ResolvedProxyRoute>> {
-    Ok(match abdm_win::proxy::resolve_pac_proxy_for_url(target_url, pac_url)? {
-        Some(raw) => {
-            let route = resolved_proxy_from_url(&raw);
-            if route.is_none() {
-                tracing::warn!("PAC script returned an invalid proxy URL; connecting directly");
+    Ok(
+        match abdm_win::proxy::resolve_pac_proxy_for_url(target_url, pac_url)? {
+            Some(raw) => {
+                let route = resolved_proxy_from_url(&raw);
+                if route.is_none() {
+                    tracing::warn!("PAC script returned an invalid proxy URL; connecting directly");
+                }
+                route
             }
-            route
-        }
-        None => None,
-    })
+            None => None,
+        },
+    )
 }
 
-fn resolve_system_proxy_with_pac<F>(
-    target_url: &str,
-    resolve_pac: F,
-) -> Option<ResolvedProxyRoute>
+fn resolve_system_proxy_with_pac<F>(target_url: &str, resolve_pac: F) -> Option<ResolvedProxyRoute>
 where
     F: Fn(&str, &str) -> abdm_win::WinResult<Option<ResolvedProxyRoute>>,
 {
@@ -242,9 +242,7 @@ pub fn resolve_proxy_for_url(
                 },
             })
         }
-        ProxyStrategy::UseSystem => {
-            resolve_system_proxy_with_pac(target_url, evaluate_pac_proxy)
-        }
+        ProxyStrategy::UseSystem => resolve_system_proxy_with_pac(target_url, evaluate_pac_proxy),
         ProxyStrategy::ByScript { script_path } => {
             let Some(pac_url) = normalize_pac_url(script_path) else {
                 tracing::warn!("Ignoring invalid PAC script URL; connecting directly");
@@ -316,24 +314,28 @@ mod tests {
     fn validates_manual_proxy_and_pac_urls() {
         assert!(ProxyResolver::validate(&ProxyStrategy::Direct).is_ok());
         assert!(ProxyResolver::validate(&ProxyStrategy::UseSystem).is_ok());
-        assert!(ProxyResolver::validate(&ProxyStrategy::Manual(ProxyWithRules {
-            proxy: ProxyConfig {
-                host: "127.0.0.1".to_string(),
-                port: 8080,
+        assert!(
+            ProxyResolver::validate(&ProxyStrategy::Manual(ProxyWithRules {
+                proxy: ProxyConfig {
+                    host: "127.0.0.1".to_string(),
+                    port: 8080,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .is_ok());
-        assert!(ProxyResolver::validate(&ProxyStrategy::Manual(ProxyWithRules {
-            proxy: ProxyConfig {
-                host: "bad host".to_string(),
-                port: 8080,
+            }))
+            .is_ok()
+        );
+        assert!(
+            ProxyResolver::validate(&ProxyStrategy::Manual(ProxyWithRules {
+                proxy: ProxyConfig {
+                    host: "bad host".to_string(),
+                    port: 8080,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .is_err());
+            }))
+            .is_err()
+        );
         assert!(ProxyResolver::validate(&ProxyStrategy::ByScript {
             script_path: "not-a-url".to_string(),
         })
@@ -376,10 +378,7 @@ mod tests {
         assert!(resolution_cache_key(&ProxyStrategy::Direct, "https://example.com/file").is_none());
 
         let resolver = ProxyResolver::default();
-        resolver
-            .cache
-            .write()
-            .insert("stale".to_string(), None);
+        resolver.cache.write().insert("stale".to_string(), None);
         assert_eq!(resolver.cache_len(), 1);
         resolver.clear();
         assert_eq!(resolver.cache_len(), 0);

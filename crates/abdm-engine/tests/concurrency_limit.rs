@@ -6,8 +6,7 @@ use abdm_core::{
     HttpDownloadItem, NewDownloadItemProps, StoragePaths,
 };
 use abdm_engine::{
-    DownloadManager, DownloadManagerConfig, DownloadManagerEvent, DownloadMonitor,
-    HttpClientConfig,
+    DownloadManager, DownloadManagerConfig, DownloadManagerEvent, DownloadMonitor, HttpClientConfig,
 };
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
@@ -258,7 +257,10 @@ async fn fifo_waiting_queue_enforces_cap_and_updates_monitor() {
         mgr.resume(id).await.unwrap();
     }
 
-    wait_until(Duration::from_secs(5), || state.started_snapshot().len() == 2).await;
+    wait_until(Duration::from_secs(5), || {
+        state.started_snapshot().len() == 2
+    })
+    .await;
 
     assert_eq!(mgr.get_active_count(), 2);
     assert_eq!(mgr.waiting_ids(), ids[2..].to_vec());
@@ -345,7 +347,10 @@ async fn concurrent_resume_storm_never_exceeds_limit() {
         res.unwrap();
     }
 
-    wait_until(Duration::from_secs(5), || state.started_snapshot().len() == 2).await;
+    wait_until(Duration::from_secs(5), || {
+        state.started_snapshot().len() == 2
+    })
+    .await;
     assert_eq!(mgr.get_active_count(), 2);
     assert_eq!(mgr.waiting_ids().len(), 8);
     assert!(state.peak() <= 2);
@@ -396,7 +401,10 @@ async fn pause_and_remove_waiting_items_and_pause_active_promotes_next() {
     for &id in &ids {
         mgr.resume(id).await.unwrap();
     }
-    wait_until(Duration::from_secs(5), || state.started_snapshot() == vec![0]).await;
+    wait_until(Duration::from_secs(5), || {
+        state.started_snapshot() == vec![0]
+    })
+    .await;
     assert_eq!(mgr.waiting_ids(), vec![ids[1], ids[2], ids[3], ids[4]]);
 
     // Pause waiting item 1 -> leaves waiting queue, transitions to Paused.

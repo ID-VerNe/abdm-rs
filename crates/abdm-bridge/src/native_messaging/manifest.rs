@@ -310,16 +310,13 @@ pub fn uninstall_manifests(config: &ManifestConfig) -> Result<()> {
 
     if remove_chrome {
         let chrome_path = config.chrome_manifest_path();
-        let still_referenced = Browser::ALL
-            .iter()
-            .filter(|b| !b.is_firefox())
-            .any(|b| {
-                let subkey = b.registry_subkey(&config.registry_root, &config.host_name);
-                matches!(
-                    get_hkcu_string_value(&subkey, ""),
-                    Ok(Some(v)) if Path::new(&v) == chrome_path.as_path()
-                )
-            });
+        let still_referenced = Browser::ALL.iter().filter(|b| !b.is_firefox()).any(|b| {
+            let subkey = b.registry_subkey(&config.registry_root, &config.host_name);
+            matches!(
+                get_hkcu_string_value(&subkey, ""),
+                Ok(Some(v)) if Path::new(&v) == chrome_path.as_path()
+            )
+        });
         if !still_referenced && chrome_path.exists() {
             fs::remove_file(&chrome_path)?;
         }
@@ -421,7 +418,10 @@ mod tests {
         let firefox_json: FirefoxNativeMessagingManifest =
             serde_json::from_str(&fs::read_to_string(cfg.firefox_manifest_path()).unwrap())
                 .unwrap();
-        assert_eq!(firefox_json.allowed_extensions, vec![DEFAULT_FIREFOX_EXTENSION_ID]);
+        assert_eq!(
+            firefox_json.allowed_extensions,
+            vec![DEFAULT_FIREFOX_EXTENSION_ID]
+        );
 
         // Uninstall removes files and registry values
         uninstall_manifests(&cfg).unwrap();

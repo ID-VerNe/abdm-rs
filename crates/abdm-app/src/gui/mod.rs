@@ -283,10 +283,8 @@ impl AbdmApp {
                 normalized_categories += 1;
             }
         }
-        let rebased = rebase_legacy_category_paths(
-            &mut categories_vec,
-            &settings.default_download_folder,
-        );
+        let rebased =
+            rebase_legacy_category_paths(&mut categories_vec, &settings.default_download_folder);
         if normalized_categories > 0 || rebased > 0 {
             tracing::info!(
                 normalized = normalized_categories,
@@ -491,7 +489,12 @@ impl AbdmApp {
         });
     }
 
-    pub(super) fn apply_theme_pref(&mut self, ctx: &egui::Context, pref: ThemePreference, persist: bool) {
+    pub(super) fn apply_theme_pref(
+        &mut self,
+        ctx: &egui::Context,
+        pref: ThemePreference,
+        persist: bool,
+    ) {
         self.theme_pref = pref;
         self.settings.theme = pref.id().to_string();
         let resolved = pref.resolve(is_system_dark_mode());
@@ -674,10 +677,8 @@ impl eframe::App for AbdmApp {
         self.tick_update_scheduler(ctx);
 
         let (rows, filtered_indices) = self.get_or_rebuild_rows();
-        let filtered: Vec<&crate::view_model::RowSummary> = filtered_indices
-            .iter()
-            .map(|&idx| &rows[idx])
-            .collect();
+        let filtered: Vec<&crate::view_model::RowSummary> =
+            filtered_indices.iter().map(|&idx| &rows[idx]).collect();
         let visible_ids: Vec<DownloadId> = filtered.iter().map(|row| row.id).collect();
         self.selection.retain_visible(&visible_ids);
 
@@ -787,10 +788,7 @@ pub fn run_gui(opts: GuiLaunchOptions) -> anyhow::Result<()> {
             // Normal launch while already running: wake the existing window
             // instead of creating a duplicate process.
             abdm_win::taskbar::allow_foreground();
-            match abdm_win::single_instance::signal_wake(
-                &wake_name,
-                Duration::from_millis(1500),
-            ) {
+            match abdm_win::single_instance::signal_wake(&wake_name, Duration::from_millis(1500)) {
                 Ok(true) => tracing::info!("Another instance is already running; woke it"),
                 Ok(false) => tracing::warn!(
                     "Another instance is already running but did not answer the wake signal"
@@ -837,10 +835,7 @@ pub fn run_gui(opts: GuiLaunchOptions) -> anyhow::Result<()> {
         // sane size and OS-chosen position.
         window_builder: Some(Box::new(|mut builder| {
             builder.position = None;
-            builder.inner_size = Some(egui::vec2(
-                DEFAULT_WINDOW_SIZE[0],
-                DEFAULT_WINDOW_SIZE[1],
-            ));
+            builder.inner_size = Some(egui::vec2(DEFAULT_WINDOW_SIZE[0], DEFAULT_WINDOW_SIZE[1]));
             builder.min_inner_size = Some(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
             builder.maximized = None;
             builder.fullscreen = None;

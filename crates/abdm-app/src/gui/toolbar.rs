@@ -87,10 +87,7 @@ impl AbdmApp {
                         ui.menu_button(optical_button_text(ui, s.toolbar.move_to_queue), |ui| {
                             let queues = self.manager.queue_manager().get_all();
                             for q in queues {
-                                if ui
-                                    .button(optical_button_text(ui, &q.name))
-                                    .clicked()
-                                {
+                                if ui.button(optical_button_text(ui, &q.name)).clicked() {
                                     if !selected_ids.is_empty() {
                                         let ids = selected_ids.clone();
                                         let count = ids.len();
@@ -136,10 +133,7 @@ impl AbdmApp {
                             }
                             ui.separator();
                             if ui
-                                .button(optical_button_text(
-                                    ui,
-                                    s.toolbar.remove_from_queue,
-                                ))
+                                .button(optical_button_text(ui, s.toolbar.remove_from_queue))
                                 .clicked()
                             {
                                 if !selected_ids.is_empty() {
@@ -150,8 +144,7 @@ impl AbdmApp {
                                     self.rt.spawn(async move {
                                         let mut first_error: Option<String> = None;
                                         for id in ids {
-                                            if let Err(e) =
-                                                qm.remove_item_from_all_queues(id).await
+                                            if let Err(e) = qm.remove_item_from_all_queues(id).await
                                             {
                                                 tracing::warn!(
                                                     download_id = id,

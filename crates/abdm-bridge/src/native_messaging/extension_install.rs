@@ -142,7 +142,9 @@ pub fn query_store_extension_with_registry_root(
 }
 
 /// Convenience helper for the official extension ID.
-pub fn query_official_store_extension(browsers: &[Browser]) -> Result<Vec<ExtensionRegistrationStatus>> {
+pub fn query_official_store_extension(
+    browsers: &[Browser],
+) -> Result<Vec<ExtensionRegistrationStatus>> {
     query_store_extension(browsers, DEFAULT_CHROME_EXTENSION_ID)
 }
 
@@ -162,22 +164,21 @@ mod tests {
     #[test]
     fn external_extension_subkeys_match_chrome_and_edge() {
         assert_eq!(
-            external_extension_subkey(
-                Browser::Chrome,
-                "SOFTWARE",
-                DEFAULT_CHROME_EXTENSION_ID
-            )
-            .unwrap(),
-            format!(
-                r"SOFTWARE\Google\Chrome\Extensions\{DEFAULT_CHROME_EXTENSION_ID}"
-            )
+            external_extension_subkey(Browser::Chrome, "SOFTWARE", DEFAULT_CHROME_EXTENSION_ID)
+                .unwrap(),
+            format!(r"SOFTWARE\Google\Chrome\Extensions\{DEFAULT_CHROME_EXTENSION_ID}")
         );
         assert_eq!(
             external_extension_subkey(Browser::Edge, "SOFTWARE", DEFAULT_CHROME_EXTENSION_ID)
                 .unwrap(),
             format!(r"SOFTWARE\Microsoft\Edge\Extensions\{DEFAULT_CHROME_EXTENSION_ID}")
         );
-        assert!(external_extension_subkey(Browser::Firefox, "SOFTWARE", DEFAULT_CHROME_EXTENSION_ID).is_err());
+        assert!(external_extension_subkey(
+            Browser::Firefox,
+            "SOFTWARE",
+            DEFAULT_CHROME_EXTENSION_ID
+        )
+        .is_err());
         assert!(external_extension_subkey(Browser::Chrome, "SOFTWARE", "not-an-id").is_err());
     }
 
@@ -211,7 +212,11 @@ mod tests {
         )
         .unwrap();
         for st in &installed {
-            assert!(st.is_registered(), "expected registered for {:?}", st.browser);
+            assert!(
+                st.is_registered(),
+                "expected registered for {:?}",
+                st.browser
+            );
             assert_eq!(st.update_url.as_deref(), Some(CHROME_WEB_STORE_UPDATE_URL));
             assert!(
                 st.registry_key.contains(&test_root),
@@ -232,6 +237,8 @@ mod tests {
             DEFAULT_CHROME_EXTENSION_ID,
         )
         .unwrap();
-        assert!(after.iter().all(|st| !st.is_registered() && st.update_url.is_none()));
+        assert!(after
+            .iter()
+            .all(|st| !st.is_registered() && st.update_url.is_none()));
     }
 }

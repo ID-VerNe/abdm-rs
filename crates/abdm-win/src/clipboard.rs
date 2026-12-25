@@ -64,6 +64,9 @@ mod tests {
         #[cfg(windows)]
         assert!(res.is_ok());
         #[cfg(not(windows))]
-        assert!(matches!(res, Err(crate::error::WinError::UnsupportedPlatform)));
+        assert!(matches!(
+            res,
+            Err(crate::error::WinError::UnsupportedPlatform)
+        ));
     }
 }

@@ -197,9 +197,7 @@ impl AbdmApp {
                                             None
                                         };
                                         let header_label = match indicator {
-                                            Some(order) => {
-                                                s.fmt_table_sort_header(title, order)
-                                            }
+                                            Some(order) => s.fmt_table_sort_header(title, order),
                                             None => title.to_string(),
                                         };
                                         if sort_header_button(

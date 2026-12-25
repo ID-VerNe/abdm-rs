@@ -158,14 +158,11 @@ pub(super) fn render_download_row(
 
     let (_, cell) = r.col(|ui| {
         *row_rect = row_rect.union(ui.max_rect());
-        ui.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.add(egui::Label::new(
-                    RichText::new(format_optional_bytes_localized(row.size, s)).monospace(),
-                ));
-            },
-        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(
+                RichText::new(format_optional_bytes_localized(row.size, s)).monospace(),
+            ));
+        });
     });
     record_row_response(&cell, actions);
 
@@ -192,27 +189,21 @@ pub(super) fn render_download_row(
 
     let (_, cell) = r.col(|ui| {
         *row_rect = row_rect.union(ui.max_rect());
-        ui.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.add(egui::Label::new(
-                    RichText::new(format_speed(row.speed)).monospace(),
-                ));
-            },
-        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(
+                RichText::new(format_speed(row.speed)).monospace(),
+            ));
+        });
     });
     record_row_response(&cell, actions);
 
     let (_, cell) = r.col(|ui| {
         *row_rect = row_rect.union(ui.max_rect());
-        ui.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.add(egui::Label::new(
-                    RichText::new(format_eta(row.eta_secs)).monospace(),
-                ));
-            },
-        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(
+                RichText::new(format_eta(row.eta_secs)).monospace(),
+            ));
+        });
     });
     record_row_response(&cell, actions);
 
@@ -222,12 +213,13 @@ pub(super) fn render_download_row(
         ui.horizontal(|ui| {
             status_pill(ui, row.status.localized_label(s), row.status, p);
             if let Some(err) = &row.error_message {
-                let label = ui.add(
-                    egui::Label::new(RichText::new(err.as_str()).small().color(p.error))
-                        .truncate()
-                        .sense(Sense::click()),
-                )
-                .on_hover_text(err);
+                let label = ui
+                    .add(
+                        egui::Label::new(RichText::new(err.as_str()).small().color(p.error))
+                            .truncate()
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_text(err);
                 record_row_response(&label, actions);
                 if click_gesture.is_some() && label.clicked() && !label.double_clicked() {
                     actions.push(RowAction::OpenProgress(row.id));

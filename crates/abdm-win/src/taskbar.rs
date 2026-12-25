@@ -69,7 +69,9 @@ pub fn focus_window(hwnd: isize) -> WinResult<()> {
                 ShowWindow(h, SW_SHOW);
             }
             if SetForegroundWindow(h) == 0 {
-                return Err(crate::error::WinError::from_last_error("SetForegroundWindow"));
+                return Err(crate::error::WinError::from_last_error(
+                    "SetForegroundWindow",
+                ));
             }
         }
         Ok(())
@@ -86,9 +88,7 @@ pub fn focus_window(hwnd: isize) -> WinResult<()> {
 pub fn allow_foreground() {
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, ASFW_ANY,
-        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
         AllowSetForegroundWindow(ASFW_ANY);
     }
 }
@@ -188,9 +188,7 @@ mod imp {
 
     impl ComGuard {
         fn init() -> Result<Self, HRESULT> {
-            let hr = unsafe {
-                CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32)
-            };
+            let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
             if hr == S_OK || hr == S_FALSE {
                 Ok(Self {
                     should_uninitialize: true,

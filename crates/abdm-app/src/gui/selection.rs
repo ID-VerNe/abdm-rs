@@ -203,7 +203,11 @@ impl SelectionState {
         input: PointerSelectionInput,
     ) -> Option<Rect> {
         let Some(pos) = input.pos else {
-            return self.marquee.as_ref().filter(|m| m.moved).map(|m| m.rect().intersect(body_rect));
+            return self
+                .marquee
+                .as_ref()
+                .filter(|m| m.moved)
+                .map(|m| m.rect().intersect(body_rect));
         };
 
         if self.marquee.is_none() {

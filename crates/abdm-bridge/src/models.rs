@@ -183,7 +183,11 @@ mod tests {
                 assert_eq!(c.download_page.as_deref(), Some("https://example.com/dl"));
                 assert_eq!(c.suggested_name.as_deref(), Some("archive.zip"));
                 assert_eq!(
-                    c.headers.as_ref().unwrap().get("Referer").map(String::as_str),
+                    c.headers
+                        .as_ref()
+                        .unwrap()
+                        .get("Referer")
+                        .map(String::as_str),
                     Some("https://example.com")
                 );
             }

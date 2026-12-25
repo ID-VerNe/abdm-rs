@@ -9,9 +9,7 @@ use parking_lot::{Mutex, RwLock};
 
 use super::download::download_installer;
 use super::feed::{embedded_public_key, fetch_latest_update_with, UpdateEndpoints};
-use super::state::{
-    self, default_state_path, PersistedUpdateState, UpdateSchedule,
-};
+use super::state::{self, default_state_path, PersistedUpdateState, UpdateSchedule};
 use super::types::{current_version, CheckTrigger, UpdateInfo, UpdateState};
 
 /// Coordinates all updater state transitions shared by the UI and background tasks.
@@ -121,9 +119,7 @@ impl UpdateService {
     }
 
     pub fn dismiss(&self, version: &str) {
-        self.persisted
-            .lock()
-            .dismiss(version, state::unix_now());
+        self.persisted.lock().dismiss(version, state::unix_now());
         self.persist_snapshot();
     }
 
@@ -146,11 +142,7 @@ impl UpdateService {
 
     pub fn periodic_check_due(&self, now: u64) -> bool {
         let interval = self.schedule.read().check_interval_secs;
-        !self.state.lock().is_busy()
-            && self
-                .persisted
-                .lock()
-                .periodic_check_due_with(now, interval)
+        !self.state.lock().is_busy() && self.persisted.lock().periodic_check_due_with(now, interval)
     }
 
     /// Consumes one due download retry; returns false when not due or the state is busy.
@@ -253,9 +245,7 @@ impl UpdateService {
             CheckTrigger::Manual | CheckTrigger::Retry => true,
             CheckTrigger::Startup | CheckTrigger::Scheduled => {
                 let throttle = self.schedule.read().download_throttle_secs;
-                self.persisted
-                    .lock()
-                    .download_allowed_with(now, throttle)
+                self.persisted.lock().download_allowed_with(now, throttle)
             }
         }
     }
@@ -287,9 +277,7 @@ impl UpdateService {
         }
         tracing::info!(version = %info.version, "Starting update installer download");
         ctx.request_repaint();
-        self.persisted
-            .lock()
-            .record_download(state::unix_now());
+        self.persisted.lock().record_download(state::unix_now());
         self.persist_snapshot();
 
         let info_for_progress = info.clone();

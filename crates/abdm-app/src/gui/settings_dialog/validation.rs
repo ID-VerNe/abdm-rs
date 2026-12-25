@@ -6,9 +6,7 @@
 
 use std::path::Path;
 
-use abdm_core::{
-    expand_path_vars, normalize_portable_path, ProxyMode, ProxyRules, SpeedLimitMode,
-};
+use abdm_core::{expand_path_vars, normalize_portable_path, ProxyMode, ProxyRules, SpeedLimitMode};
 
 use super::SettingsDraft;
 use crate::i18n::Strings;
@@ -21,9 +19,7 @@ pub(super) struct DraftValidation {
 
 impl DraftValidation {
     pub(super) fn is_valid(&self) -> bool {
-        self.folder_error.is_none()
-            && self.proxy_errors.is_empty()
-            && self.speed_error.is_none()
+        self.folder_error.is_none() && self.proxy_errors.is_empty() && self.speed_error.is_none()
     }
 
     pub(super) fn first_error(&self) -> Option<&'static str> {
@@ -114,8 +110,7 @@ impl SettingsDraft {
             if auth_enabled && cfg.username.as_deref().unwrap_or("").trim().is_empty() {
                 proxy_errors.push(s.settings.proxy_username_required);
             }
-        } else if self.proxy.proxy_mode == ProxyMode::Pac
-            && !is_valid_pac_url(&self.proxy.pac.uri)
+        } else if self.proxy.proxy_mode == ProxyMode::Pac && !is_valid_pac_url(&self.proxy.pac.uri)
         {
             proxy_errors.push(s.settings.proxy_pac_invalid);
         }
@@ -180,7 +175,10 @@ mod tests {
         let nested_new = existing_dir.join("nested").join("new");
         assert!(is_usable_folder_path(&existing_dir.to_string_lossy()));
         assert!(is_usable_folder_path(&nested_new.to_string_lossy()));
-        assert!(is_usable_folder_path(&format!(" {} ", existing_dir.display())));
+        assert!(is_usable_folder_path(&format!(
+            " {} ",
+            existing_dir.display()
+        )));
 
         let existing_file = tmp.path().join("file.bin");
         std::fs::write(&existing_file, b"x").unwrap();
@@ -256,7 +254,10 @@ mod tests {
         assert!(!draft.validate(s).proxy_errors.is_empty());
         for valid in ["127.0.0.1", "localhost", "proxy.local", "[::1]"] {
             draft.proxy.proxy_with_rules.proxy.host = valid.to_string();
-            assert!(draft.validate(s).proxy_errors.is_empty(), "{valid} should be valid");
+            assert!(
+                draft.validate(s).proxy_errors.is_empty(),
+                "{valid} should be valid"
+            );
         }
 
         // Proxy auth requires a username; blank passwords are allowed and stored as

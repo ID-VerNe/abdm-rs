@@ -105,7 +105,9 @@ impl Strings {
 
     pub fn fmt_probe_failed(&self, err: &str) -> String {
         match self.locale {
-            Locale::En => format!("Could not fetch info: {err}. Check the link or network and retry."),
+            Locale::En => {
+                format!("Could not fetch info: {err}. Check the link or network and retry.")
+            }
             Locale::ZhCn => format!("探测失败：{err}。请检查链接或网络后重试。"),
         }
     }
@@ -130,7 +132,6 @@ impl Strings {
             _ => String::new(),
         }
     }
-
 
     pub fn fmt_current_version(&self, version: &str) -> String {
         match self.locale {
@@ -262,7 +263,9 @@ impl Strings {
     pub fn fmt_browser_extension_failed(&self, err: &str) -> String {
         match self.locale {
             Locale::En => {
-                format!("Browser extension setup failed: {err}. Check registry permissions and retry.")
+                format!(
+                    "Browser extension setup failed: {err}. Check registry permissions and retry."
+                )
             }
             Locale::ZhCn => {
                 format!("浏览器扩展安装失败：{err}。请检查注册表权限后重试。")
@@ -291,7 +294,9 @@ impl Strings {
     pub fn fmt_native_host_failed(&self, err: &str) -> String {
         match self.locale {
             Locale::En => {
-                format!("Native Messaging setup failed: {err}. Check registry permissions and retry.")
+                format!(
+                    "Native Messaging setup failed: {err}. Check registry permissions and retry."
+                )
             }
             Locale::ZhCn => {
                 format!("原生消息宿主操作失败：{err}。请检查注册表权限后重试。")
@@ -403,7 +408,7 @@ impl Strings {
         }
     }
 
-pub fn fmt_edit_window_title(&self, name: &str) -> String {
+    pub fn fmt_edit_window_title(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("{} - {name}", self.edit_dialog.title),
             Locale::ZhCn => format!("{} - {name}", self.edit_dialog.title),
@@ -492,7 +497,7 @@ pub fn fmt_edit_window_title(&self, name: &str) -> String {
         }
     }
 
-pub fn fmt_edit_saved(&self, name: &str) -> String {
+    pub fn fmt_edit_saved(&self, name: &str) -> String {
         match self.locale {
             Locale::En => format!("Updated link for \"{name}\"."),
             Locale::ZhCn => format!("已更新“{name}”的链接与凭据。"),
@@ -559,13 +564,18 @@ pub fn fmt_edit_saved(&self, name: &str) -> String {
             Locale::En => format!(
                 "Range expands to {count} items, exceeding the maximum of {max} URLs per batch."
             ),
-            Locale::ZhCn => format!(
-                "当前范围将展开 {count} 项，已超过单批最多 {max} 条链接的限制。"
-            ),
+            Locale::ZhCn => {
+                format!("当前范围将展开 {count} 项，已超过单批最多 {max} 条链接的限制。")
+            }
         }
     }
 
-    pub fn fmt_batch_item_attachments(&self, header_count: usize, has_page: bool, is_hls: bool) -> String {
+    pub fn fmt_batch_item_attachments(
+        &self,
+        header_count: usize,
+        has_page: bool,
+        is_hls: bool,
+    ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if header_count > 0 {
             parts.push(match self.locale {

@@ -197,7 +197,10 @@ async fn transactional_file_saver_and_all_storages_roundtrip() {
     let target = tmp.path().join("atomic.json");
     saver.write_text(&target, r#"{"v":1}"#).unwrap();
     saver.write_text(&target, r#"{"v":2}"#).unwrap();
-    assert_eq!(saver.read_text(&target).unwrap().as_deref(), Some(r#"{"v":2}"#));
+    assert_eq!(
+        saver.read_text(&target).unwrap().as_deref(),
+        Some(r#"{"v":2}"#)
+    );
     let leftovers: Vec<_> = fs::read_dir(tmp.path())
         .unwrap()
         .flatten()
@@ -329,7 +332,8 @@ async fn missing_proxy_file_defaults_to_system_proxy_but_saved_direct_is_preserv
 async fn settings_storage_recovers_per_field_and_tolerates_broken_json() {
     let tmp = TempDir::new().unwrap();
     let paths = StoragePaths::new(tmp.path());
-    let store = FileAppSettingsStorage::new(paths.app_settings_file(), TransactionalFileSaver::new());
+    let store =
+        FileAppSettingsStorage::new(paths.app_settings_file(), TransactionalFileSaver::new());
     fs::create_dir_all(paths.app_settings_file().parent().unwrap()).unwrap();
     fs::write(
         paths.app_settings_file(),
@@ -426,9 +430,19 @@ fn schedule_times_next_occurrence_and_overnight_window() {
     };
 
     // Start time 22:00 is later today (offset 0).
-    assert_eq!(schedule.nearest_day_offset(&now, schedule.start_time).unwrap(), 0);
+    assert_eq!(
+        schedule
+            .nearest_day_offset(&now, schedule.start_time)
+            .unwrap(),
+        0
+    );
     // End time 06:00 already passed today -> Thursday (offset 2).
-    assert_eq!(schedule.nearest_day_offset(&now, schedule.end_time).unwrap(), 2);
+    assert_eq!(
+        schedule
+            .nearest_day_offset(&now, schedule.end_time)
+            .unwrap(),
+        2
+    );
 
     // Overnight window check: Tuesday 23:00 and Wednesday 02:00 are inside.
     let tue_night = Utc.from_utc_datetime(&NaiveDateTime::new(
@@ -523,7 +537,11 @@ fn rebase_category_paths_moves_children_of_previous_default_folder() {
     let current = current.to_string_lossy().into_owned();
 
     let mut cats = default_categories(Path::new(&previous));
-    let custom_path = base.join("Elsewhere").join("Custom").to_string_lossy().into_owned();
+    let custom_path = base
+        .join("Elsewhere")
+        .join("Custom")
+        .to_string_lossy()
+        .into_owned();
     cats.push(Category {
         id: 6,
         name: "Custom".to_string(),
@@ -537,7 +555,12 @@ fn rebase_category_paths_moves_children_of_previous_default_folder() {
 
     assert_eq!(rebase_category_paths(&mut cats, &previous, &current), 6);
     for (idx, expected_name) in [
-        "Compressed", "Programs", "Videos", "Music", "Pictures", "Documents",
+        "Compressed",
+        "Programs",
+        "Videos",
+        "Music",
+        "Pictures",
+        "Documents",
     ]
     .into_iter()
     .enumerate()
@@ -621,7 +644,10 @@ fn rebase_category_paths_moves_children_of_previous_default_folder() {
         .to_string_lossy()
         .into_owned();
     single_custom[1].path = custom_tools.clone();
-    assert_eq!(rebase_legacy_category_paths(&mut single_custom, &current), 0);
+    assert_eq!(
+        rebase_legacy_category_paths(&mut single_custom, &current),
+        0
+    );
     assert_eq!(single_custom[1].path, custom_tools);
 
     #[cfg(windows)]
@@ -694,10 +720,8 @@ fn content_disposition_and_url_filename_extraction() {
 
     // Plain `filename=` must NOT perform percent-decoding (RFC 6266).
     assert_eq!(
-        extract_file_name_from_content_disposition(
-            r#"attachment; filename="report%20100%25.pdf""#
-        )
-        .as_deref(),
+        extract_file_name_from_content_disposition(r#"attachment; filename="report%20100%25.pdf""#)
+            .as_deref(),
         Some("report%20100%25.pdf")
     );
     assert_eq!(
@@ -733,7 +757,10 @@ fn sanitize_windows_filename_handles_illegal_and_reserved_names() {
 
     // DEL (0x7F), C1 controls (0x80..=0x9F), and Unicode bidi controls must be replaced.
     assert_eq!(sanitize_windows_filename("foo\x7fbar.txt"), "foo_bar.txt");
-    assert_eq!(sanitize_windows_filename("foo\u{0085}bar.txt"), "foo_bar.txt");
+    assert_eq!(
+        sanitize_windows_filename("foo\u{0085}bar.txt"),
+        "foo_bar.txt"
+    );
     assert_eq!(
         sanitize_windows_filename("invoice\u{202E}fdp.exe"),
         "invoice_fdp.exe"
@@ -861,7 +888,10 @@ fn speed_limiter_deterministic_evaluation() {
         ThrottleDecision::WaitNanos(100_000_000)
     );
     // At t=200ms, 200 bytes have refilled.
-    assert_eq!(limiter.evaluate_at(200_000_000, 200), ThrottleDecision::Allow(200));
+    assert_eq!(
+        limiter.evaluate_at(200_000_000, 200),
+        ThrottleDecision::Allow(200)
+    );
 
     // Unlimited allows immediately.
     limiter.set_bytes_per_second(0);
@@ -949,7 +979,10 @@ async fn queue_store_skips_corrupt_files_and_delete_all_is_idempotent() {
 
     let q1 = QueueModel::new(1, "Main");
     let q2 = QueueModel::new(2, "Night");
-    store.set_all_queues(&[q1.clone(), q2.clone()]).await.unwrap();
+    store
+        .set_all_queues(&[q1.clone(), q2.clone()])
+        .await
+        .unwrap();
     assert_eq!(
         store.get_all_queues().await.unwrap(),
         vec![q1.clone(), q2.clone()]
@@ -961,7 +994,10 @@ async fn queue_store_skips_corrupt_files_and_delete_all_is_idempotent() {
 
     // Full replacement removes old json files but leaves non-queue files alone.
     let q9 = QueueModel::new(9, "Replaced");
-    store.set_all_queues(std::slice::from_ref(&q9)).await.unwrap();
+    store
+        .set_all_queues(std::slice::from_ref(&q9))
+        .await
+        .unwrap();
     assert_eq!(store.get_all_queues().await.unwrap(), vec![q9]);
     assert!(dir.join("keep.txt").exists());
 

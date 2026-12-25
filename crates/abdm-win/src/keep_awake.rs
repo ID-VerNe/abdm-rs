@@ -43,10 +43,8 @@ impl KeepAwakeGuard {
                 .spawn(move || {
                     let prev = unsafe { SetThreadExecutionState(flags) };
                     if prev == 0 {
-                        let _ = ready_tx.send(Err(WinError::from_code(
-                            "SetThreadExecutionState",
-                            0,
-                        )));
+                        let _ =
+                            ready_tx.send(Err(WinError::from_code("SetThreadExecutionState", 0)));
                         return;
                     }
                     let _ = ready_tx.send(Ok(()));

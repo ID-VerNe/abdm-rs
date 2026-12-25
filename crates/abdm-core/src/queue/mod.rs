@@ -108,7 +108,11 @@ impl QueueManager {
     }
 
     pub fn get_queue(&self, queue_id: i64) -> Option<QueueModel> {
-        self.queues.read().iter().find(|q| q.id == queue_id).cloned()
+        self.queues
+            .read()
+            .iter()
+            .find(|q| q.id == queue_id)
+            .cloned()
     }
 
     pub fn get_main_queue(&self) -> Result<QueueModel> {
@@ -132,7 +136,9 @@ impl QueueManager {
         let model = QueueModel::new(max_id + 1, name);
         self.storage.add_queue(&model).await?;
         self.queues.write().push(model.clone());
-        let _ = self.change_tx.send(QueueChange::Added { queue_id: model.id });
+        let _ = self
+            .change_tx
+            .send(QueueChange::Added { queue_id: model.id });
         Ok(model)
     }
 
@@ -271,7 +277,11 @@ impl QueueManager {
             .await
     }
 
-    pub async fn set_stop_queue_on_empty(&self, queue_id: i64, enabled: bool) -> Result<QueueModel> {
+    pub async fn set_stop_queue_on_empty(
+        &self,
+        queue_id: i64,
+        enabled: bool,
+    ) -> Result<QueueModel> {
         self.update_queue(queue_id, |q| q.stop_queue_on_empty = enabled)
             .await
     }

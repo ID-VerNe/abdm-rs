@@ -35,14 +35,16 @@ impl AbdmApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let stat = |ui: &mut egui::Ui, label: &str, value: &str, value_color: egui::Color32| {
-                        ui.label(RichText::new(s.fmt_status_bar_label(label)).small().color(p.muted));
+                    let stat = |ui: &mut egui::Ui,
+                                label: &str,
+                                value: &str,
+                                value_color: egui::Color32| {
                         ui.label(
-                            RichText::new(value)
+                            RichText::new(s.fmt_status_bar_label(label))
                                 .small()
-                                .monospace()
-                                .color(value_color),
+                                .color(p.muted),
                         );
+                        ui.label(RichText::new(value).small().monospace().color(value_color));
                     };
 
                     stat(

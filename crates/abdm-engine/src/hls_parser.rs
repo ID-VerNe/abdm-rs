@@ -169,7 +169,9 @@ pub fn parse_m3u8(content: &str) -> Result<HlsPlaylist, M3u8ParseError> {
     }
 
     let collected: Vec<&str> = lines.collect();
-    let is_master = collected.iter().any(|l| l.starts_with("#EXT-X-STREAM-INF:"));
+    let is_master = collected
+        .iter()
+        .any(|l| l.starts_with("#EXT-X-STREAM-INF:"));
 
     if is_master {
         parse_master_playlist(&collected).map(HlsPlaylist::Master)
@@ -376,7 +378,11 @@ fn parse_attribute_list(input: &str) -> std::collections::HashMap<String, String
             while i < chars.len() && chars[i] != ',' {
                 i += 1;
             }
-            chars[val_start..i].iter().collect::<String>().trim().to_string()
+            chars[val_start..i]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_string()
         };
 
         if !key.is_empty() {

@@ -239,7 +239,10 @@ pub fn filter_and_sort_rows<'a>(
 
     out.sort_by(|a, b| {
         let ord = match sort_col {
-            SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            SortColumn::Name => a
+                .name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase()),
             SortColumn::Size => a.size.unwrap_or(0).cmp(&b.size.unwrap_or(0)),
             SortColumn::Progress => a
                 .percent

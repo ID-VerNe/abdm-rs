@@ -240,9 +240,18 @@ mod tests {
 
         let non_canonical = sub.join("..").join("target file.bin");
         let resolved = normalize_explorer_path(&non_canonical).unwrap();
-        assert!(!resolved.starts_with(r"\\?\"), "unexpected verbatim prefix: {resolved}");
-        assert!(!resolved.contains(".."), "path not canonicalized: {resolved}");
-        assert!(resolved.ends_with(r"\target file.bin"), "unexpected path: {resolved}");
+        assert!(
+            !resolved.starts_with(r"\\?\"),
+            "unexpected verbatim prefix: {resolved}"
+        );
+        assert!(
+            !resolved.contains(".."),
+            "path not canonicalized: {resolved}"
+        );
+        assert!(
+            resolved.ends_with(r"\target file.bin"),
+            "unexpected path: {resolved}"
+        );
 
         let missing = dir.path().join("missing.bin");
         assert!(matches!(

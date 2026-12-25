@@ -87,7 +87,9 @@ pub(in crate::gui::settings_dialog) fn render_network_tab(
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut cfg.host).desired_width(220.0));
                     ui.label(":");
-                    ui.add(egui::TextEdit::singleline(&mut draft.proxy_port_str).desired_width(70.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.proxy_port_str).desired_width(70.0),
+                    );
                 });
                 ui.end_row();
 
@@ -124,15 +126,12 @@ pub(in crate::gui::settings_dialog) fn render_network_tab(
 
                 ui.label(s.settings.proxy_exclude);
                 ui.add(
-                    egui::TextEdit::singleline(&mut draft.proxy_exclude_text)
-                        .desired_width(320.0),
+                    egui::TextEdit::singleline(&mut draft.proxy_exclude_text).desired_width(320.0),
                 );
                 ui.end_row();
             } else if draft.proxy.proxy_mode == ProxyMode::Pac {
                 ui.label(s.settings.proxy_pac_url);
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.proxy.pac.uri).desired_width(320.0),
-                );
+                ui.add(egui::TextEdit::singleline(&mut draft.proxy.pac.uri).desired_width(320.0));
                 ui.end_row();
             }
         });

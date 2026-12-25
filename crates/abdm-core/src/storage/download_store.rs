@@ -71,7 +71,10 @@ impl FileDownloadListStorage {
                 );
             }
         }
-        let max = list_numeric_json_ids(folder)?.into_iter().max().unwrap_or(-1);
+        let max = list_numeric_json_ids(folder)?
+            .into_iter()
+            .max()
+            .unwrap_or(-1);
         fs::create_dir_all(folder)?;
         saver.write_object(&last_id_file, &max)?;
         Ok(max)

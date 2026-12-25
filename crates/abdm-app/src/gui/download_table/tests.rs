@@ -108,11 +108,9 @@ fn table_builder_emits_row_text_shapes_for_completed_items() {
                         body.row(32.0, |mut r| {
                             r.col(|ui| {
                                 let resp = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&row.name).color(p.on_surface),
-                                    )
-                                    .truncate()
-                                    .sense(Sense::click()),
+                                    egui::Label::new(RichText::new(&row.name).color(p.on_surface))
+                                        .truncate()
+                                        .sense(Sense::click()),
                                 );
                                 if resp.clicked() {
                                     dummy_sel = Some(row.id);
@@ -179,10 +177,7 @@ fn select_gesture_maps_ctrl_shift_combinations() {
     );
 }
 
-fn run_select_table_frame(
-    ctx: &egui::Context,
-    events: Vec<egui::Event>,
-) -> (egui::Rect, bool) {
+fn run_select_table_frame(ctx: &egui::Context, events: Vec<egui::Event>) -> (egui::Rect, bool) {
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,

@@ -165,8 +165,7 @@ pub fn contract_downloads_path(raw: &str) -> String {
     let Some(downloads) = downloads_directory() else {
         return trimmed.to_string();
     };
-    contract_under(trimmed, &downloads, DOWNLOADS_PATH_TOKEN)
-        .unwrap_or_else(|| trimmed.to_string())
+    contract_under(trimmed, &downloads, DOWNLOADS_PATH_TOKEN).unwrap_or_else(|| trimmed.to_string())
 }
 
 /// Canonicalizes user-entered paths for storage: accepts `$home`, `$download`,
@@ -288,10 +287,7 @@ mod tests {
             contract_downloads_path(&downloads.to_string_lossy()),
             DOWNLOADS_PATH_TOKEN
         );
-        assert_eq!(
-            contract_downloads_path("$DOWNLOAD/ABDM"),
-            "$DOWNLOAD/ABDM"
-        );
+        assert_eq!(contract_downloads_path("$DOWNLOAD/ABDM"), "$DOWNLOAD/ABDM");
         assert_eq!(contract_downloads_path("D:\\Media"), "D:\\Media");
         let sibling = format!("{}-other", downloads.display());
         assert_eq!(contract_downloads_path(&sibling), sibling);

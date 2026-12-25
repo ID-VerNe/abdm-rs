@@ -85,7 +85,7 @@ mod imp {
     use std::mem::size_of;
 
     use windows_sys::Win32::Foundation::{
-        GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM, ERROR_CLASS_ALREADY_EXISTS,
+        GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
@@ -174,8 +174,10 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let state_ptr = GetWindowLongPtrW(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA)
-            as *const TrayState;
+        let state_ptr = GetWindowLongPtrW(
+            hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+        ) as *const TrayState;
         if state_ptr.is_null() {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
@@ -263,12 +265,20 @@ mod imp {
                     on_command: Box::new(on_command),
                     taskbar_created_msg,
                 }));
-                SetWindowLongPtrW(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA, state as isize);
+                SetWindowLongPtrW(
+                    hwnd,
+                    windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+                    state as isize,
+                );
 
                 let nid = notify_icon_data(hwnd, &*state);
                 if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
                     let code = GetLastError();
-                    SetWindowLongPtrW(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA, 0);
+                    SetWindowLongPtrW(
+                        hwnd,
+                        windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+                        0,
+                    );
                     DestroyWindow(hwnd);
                     drop(Box::from_raw(state));
                     return Err(WinError::from_code("Shell_NotifyIconW", code));
@@ -359,7 +369,11 @@ mod imp {
                     self.hwnd,
                     windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
                 ) as *mut TrayState;
-                SetWindowLongPtrW(self.hwnd, windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA, 0);
+                SetWindowLongPtrW(
+                    self.hwnd,
+                    windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+                    0,
+                );
                 DestroyWindow(self.hwnd);
                 if !state_ptr.is_null() {
                     drop(Box::from_raw(state_ptr));
@@ -408,10 +422,7 @@ mod tests {
         let mut buf = [0xFFFFu16; 5];
         write_wide_fixed(&mut buf, "ab😀cd");
         // "ab" + surrogate pair fills 4 units; the trailing NUL uses the last slot.
-        assert_eq!(
-            &buf,
-            &[b'a' as u16, b'b' as u16, 0xD83D, 0xDE00, 0]
-        );
+        assert_eq!(&buf, &[b'a' as u16, b'b' as u16, 0xD83D, 0xDE00, 0]);
 
         // Never splits a surrogate pair: only 2 slots remain after "a" (one is
         // reserved for NUL), so the emoji must be dropped as a whole.

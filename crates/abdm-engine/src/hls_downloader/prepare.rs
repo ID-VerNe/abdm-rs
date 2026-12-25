@@ -4,7 +4,9 @@
 use crate::destination::SegmentedDownloadDestination;
 use crate::error::{EngineError, EngineResult};
 use crate::hls_downloader::segment_worker::SegmentRuntime;
-use crate::hls_parser::{is_hls_content_type, parse_m3u8, resolve_hls_url, HlsPlaylist, MediaPlaylist};
+use crate::hls_parser::{
+    is_hls_content_type, parse_m3u8, resolve_hls_url, HlsPlaylist, MediaPlaylist,
+};
 use crate::http_client::{HttpDownloaderClient, RequestCredentials};
 use abdm_core::{MediaSegment, PartDownloadStatus};
 use parking_lot::RwLock;
@@ -53,11 +55,11 @@ pub(super) async fn fetch_media_playlist(
                 body_bytes.len()
             )));
         }
-        let text = String::from_utf8(body_bytes.to_vec())
-            .map_err(|e| EngineError::BadHlsResponse(format!("playlist is not valid UTF-8: {e}")))?;
+        let text = String::from_utf8(body_bytes.to_vec()).map_err(|e| {
+            EngineError::BadHlsResponse(format!("playlist is not valid UTF-8: {e}"))
+        })?;
 
-        let parsed =
-            parse_m3u8(&text).map_err(|e| EngineError::BadHlsResponse(e.to_string()))?;
+        let parsed = parse_m3u8(&text).map_err(|e| EngineError::BadHlsResponse(e.to_string()))?;
 
         match parsed {
             HlsPlaylist::Master(master) => {
@@ -338,8 +340,8 @@ mod tests {
             Some((500, Some(1720)))
         );
 
-        let segs = build_segments_from_playlist("https://cdn.example.com/vod/index.m3u8", &media)
-            .unwrap();
+        let segs =
+            build_segments_from_playlist("https://cdn.example.com/vod/index.m3u8", &media).unwrap();
         assert_eq!(segs.len(), 3);
         let init = segs[0].snapshot();
         assert_eq!(init.segment_index, 9);
@@ -375,7 +377,11 @@ mod tests {
             false,
         ));
         dest.read().ensure_temp_dir().unwrap();
-        dest.read().open_segment_writer(1).unwrap().write_all(b"ok").unwrap();
+        dest.read()
+            .open_segment_writer(1)
+            .unwrap()
+            .write_all(b"ok")
+            .unwrap();
 
         let present = Arc::new(SegmentRuntime::new(MediaSegment {
             is_completed: true,

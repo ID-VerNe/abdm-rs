@@ -283,7 +283,8 @@ pub(super) fn render_single_view(
                 });
             }
 
-            if state.filename.trim().is_empty() && !(state.submitted_once && has_validation_errors) {
+            if state.filename.trim().is_empty() && !(state.submitted_once && has_validation_errors)
+            {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(s.add_dialog.hint_auto_filename)

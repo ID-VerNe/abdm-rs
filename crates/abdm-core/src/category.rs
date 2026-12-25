@@ -80,7 +80,12 @@ impl Category {
 
 /// Returns the 6 default categories mirroring Kotlin `DefaultCategories`.
 pub fn default_categories(default_download_folder: &Path) -> Vec<Category> {
-    let rel = |sub: &str| default_download_folder.join(sub).to_string_lossy().into_owned();
+    let rel = |sub: &str| {
+        default_download_folder
+            .join(sub)
+            .to_string_lossy()
+            .into_owned()
+    };
     let exts = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
 
     vec![
@@ -103,8 +108,8 @@ pub fn default_categories(default_download_folder: &Path) -> Vec<Category> {
             path: rel("Programs"),
             use_path: true,
             accepted_file_types: exts(&[
-                "apk", "exe", "msi", "msix", "bat", "sh", "jar", "app", "deb", "rpm",
-                "appimage", "dmg", "pkg", "bin",
+                "apk", "exe", "msi", "msix", "bat", "sh", "jar", "app", "deb", "rpm", "appimage",
+                "dmg", "pkg", "bin",
             ]),
             accepted_url_patterns: Vec::new(),
             items: Vec::new(),
@@ -127,9 +132,7 @@ pub fn default_categories(default_download_folder: &Path) -> Vec<Category> {
             icon: "music".to_string(),
             path: rel("Music"),
             use_path: true,
-            accepted_file_types: exts(&[
-                "mp3", "wav", "aac", "flac", "ogg", "aiff", "wma", "m4a",
-            ]),
+            accepted_file_types: exts(&["mp3", "wav", "aac", "flac", "ogg", "aiff", "wma", "m4a"]),
             accepted_url_patterns: Vec::new(),
             items: Vec::new(),
         },
@@ -140,8 +143,8 @@ pub fn default_categories(default_download_folder: &Path) -> Vec<Category> {
             path: rel("Pictures"),
             use_path: true,
             accepted_file_types: exts(&[
-                "jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "svg", "webp", "heic",
-                "ico", "raw", "psd",
+                "jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "svg", "webp", "heic", "ico",
+                "raw", "psd",
             ]),
             accepted_url_patterns: Vec::new(),
             items: Vec::new(),
@@ -206,7 +209,12 @@ pub fn rebase_category_paths(
 }
 
 const DEFAULT_CATEGORY_FOLDER_NAMES: [&str; 6] = [
-    "Compressed", "Programs", "Videos", "Music", "Pictures", "Documents",
+    "Compressed",
+    "Programs",
+    "Videos",
+    "Music",
+    "Pictures",
+    "Documents",
 ];
 
 /// Repairs category folders left behind by older builds that changed the
@@ -251,8 +259,7 @@ pub fn rebase_legacy_category_paths(categories: &mut [Category], current_root: &
             continue;
         }
         if let Some((_, count)) = candidates.iter_mut().find(|(root, _)| {
-            strip_path_prefix(parent, root).is_some()
-                && strip_path_prefix(root, parent).is_some()
+            strip_path_prefix(parent, root).is_some() && strip_path_prefix(root, parent).is_some()
         }) {
             *count += 1;
         } else {
@@ -281,11 +288,9 @@ pub fn auto_categorize<'a>(
     file_name: &str,
     url: Option<&str>,
 ) -> Option<&'a Category> {
-    categories
-        .iter()
-        .find(|c| {
-            c.has_filters()
-                && c.accept_file_name(file_name)
-                && url.map_or(!c.has_url_patterns(), |u| c.accept_url(u))
-        })
+    categories.iter().find(|c| {
+        c.has_filters()
+            && c.accept_file_name(file_name)
+            && url.map_or(!c.has_url_patterns(), |u| c.accept_url(u))
+    })
 }

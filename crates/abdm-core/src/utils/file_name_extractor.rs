@@ -71,9 +71,7 @@ fn decode_mime_words(input: &str) -> String {
             let encoding = caps["encoding"].to_ascii_uppercase();
             let text = &caps["text"];
             let raw_bytes = match encoding.as_str() {
-                "B" => base64::engine::general_purpose::STANDARD
-                    .decode(text)
-                    .ok(),
+                "B" => base64::engine::general_purpose::STANDARD.decode(text).ok(),
                 "Q" => Some(decode_quoted_printable_q(text)),
                 _ => None,
             };
@@ -172,16 +170,16 @@ pub fn extract_file_name_from_url(url_str: &str) -> Option<String> {
 /// - Falls back to `"download"` if nothing usable remains.
 pub fn sanitize_windows_filename(name: &str) -> String {
     // Strip any path prefix before sanitizing individual chars.
-    let basename = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(name);
+    let basename = name.rsplit(['/', '\\']).next().unwrap_or(name);
 
     let mut sanitized: String = basename
         .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if (c as u32) <= 0x1F || (c as u32) == 0x7F || (0x80..=0x9F).contains(&(c as u32)) => {
+            c if (c as u32) <= 0x1F
+                || (c as u32) == 0x7F
+                || (0x80..=0x9F).contains(&(c as u32)) =>
+            {
                 '_'
             }
             '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '_',

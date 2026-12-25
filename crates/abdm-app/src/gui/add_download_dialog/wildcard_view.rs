@@ -1,9 +1,7 @@
 use abdm_core::{extract_file_name_from_url, sanitize_windows_filename};
 use egui::RichText;
 
-use super::batch::{
-    preview_wildcard, WildcardPadding, WildcardRangeKind, WildcardSpec,
-};
+use super::batch::{preview_wildcard, WildcardPadding, WildcardRangeKind, WildcardSpec};
 use crate::gui::widgets::{card_frame, inline_banner, optical_button_text};
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
@@ -157,10 +155,8 @@ pub(super) fn render_wildcard_view(
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(&fname).small().strong());
                                 ui.add(
-                                    egui::Label::new(
-                                        RichText::new(url).small().color(p.muted),
-                                    )
-                                    .truncate(),
+                                    egui::Label::new(RichText::new(url).small().color(p.muted))
+                                        .truncate(),
                                 );
                             });
                         }
@@ -168,13 +164,7 @@ pub(super) fn render_wildcard_view(
                 }
                 Err(err) => {
                     let msg = err.message(s);
-                    inline_banner(
-                        ui,
-                        &msg,
-                        p.error,
-                        p.error_bg,
-                        p.error.linear_multiply(0.45),
-                    );
+                    inline_banner(ui, &msg, p.error, p.error_bg, p.error.linear_multiply(0.45));
                 }
             }
         });
