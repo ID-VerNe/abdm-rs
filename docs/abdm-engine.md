@@ -1,20 +1,21 @@
 # abdm-engine 引擎文档
 
-> 本文档基于源码静态阅读写成，覆盖 `crates/abdm-engine/src` 下全部 17 个 `.rs` 文件（crate 内另有 `tests/engine_integration.rs`，不计入）。未经运行时验证。2026-12-23 按最新源码复核更新。
+> 本文档基于源码静态阅读写成，覆盖 `crates/abdm-engine/src` 下全部 18 个 `.rs` 文件（crate 内另有 `tests/engine_integration.rs`、`tests/concurrency_limit.rs`、`tests/queue_scheduler_tests.rs`，不计入）。2026-12-26 按最新源码复核更新。
 
 ## 1. Crate 职责
 
 `abdm-engine` 是 abdm-rs 的异步下载引擎层，负责：
 
-- 发起并管理 HTTP(S) 请求（探测、下载、断点续传）
+- 发起并管理 HTTP(S) 请求（探测、下载、断点续传、每主机规则应用）
 - 实现多连接分片下载（HTTP 多线程下载 + 动态分片）
 - 实现 HLS（M3U8）流媒体分片下载与组装
-- 管理下载任务生命周期（添加/启动/暂停/重置/删除）与持久化
-- 提供下载进度监控（速度、平均速度、ETA、UI 快照）
+- 管理下载任务生命周期（添加/启动/等待队列/暂停/重置/删除）、全局并发上限与持久化
+- 运行后台 Tokio 队列调度器（定时启停窗口、队列空停、防休眠）
+- 提供事件驱动的下载进度监控（速度、平均速度、ETA、已完成索引缓存、UI 快照）
 
-它依赖 `abdm-core`（数据模型、存储、限速器、队列）与 `abdm-win`（Windows 平台能力：稀疏文件、磁盘空间、系统代理）。核心依赖：tokio、reqwest、parking_lot、async-trait、tokio-util（`CancellationToken`）。
+它依赖 `abdm-core`（数据模型、存储、限速器、每主机规则、队列）与 `abdm-win`（Windows 平台能力：稀疏文件、磁盘空间、系统代理、防休眠）。核心依赖：tokio、reqwest、parking_lot、async-trait、tokio-util（`CancellationToken`）。
 
-模块结构（见 [lib.rs](file:///d:/projects/download_manager/abdm-rs/crates/abdm-engine/src/lib.rs)）：
+模块结构（见 [lib.rs](../crates/abdm-engine/src/lib.rs)）：
 
 | 模块 | 职责 |
 |---|---|
@@ -27,8 +28,9 @@
 | `job_common`（私有） | 两种下载器共享的重试退避、限速消费、原子持久化辅助 |
 | `http_downloader` | 多连接 HTTP 下载任务（`mod` / `prepare` / `pool` / `part_worker`） |
 | `hls_downloader` | HLS 下载任务（`mod` / `prepare` / `segment_worker`） |
-| `manager` | `DownloadManager` 总协调器、`DownloaderRegistry` |
-| `monitor` | 速度跟踪、ETA、UI 快照、`DownloadMonitor` 轮询发布 |
+| `manager` | `DownloadManager` 总协调器、`DownloaderRegistry`、全局并发限制与每主机规则应用 |
+| `queue_scheduler` | 后台 Tokio 队列调度器：`SchedulerClock`/`SystemClock`、`SchedulerConfig`、`plan_queue_starts`/`QueueTickPlan` |
+| `monitor` | 速度跟踪、ETA、UI 快照、事件驱动 `DownloadMonitor` 与已完成列表缓存 |
 
 源码注释表明整个 crate 是从一个 Kotlin 实现移植而来（对应 `DownloadManager.kt`、`HttpDownloadJob.kt`、`HLSPartDownloader.kt` 等）。
 
@@ -264,27 +266,36 @@ stateDiagram-v2
 
 主要 API 行为：
 
-- **`from_config`**：确保存储目录、构造文件存储、HTTP 客户端、data 目录后组装。`DownloadManagerConfig` 默认：`StoragePaths::default_paths()`、`DownloadSettings::default()`、`HttpClientConfig::default()`、`retry_base_delay` **250ms**（manager.rs:58-75）。
-- **`boot()`**：队列 boot + 恢复所有非 Completed 任务的 job。
-- **`add_download(props)`**：校验 item、目录可建、文件名合法（Windows 非法字符自动 sanitize）；`add_lock` 串行化下做查重（按目标路径），按 `OnDuplicateStrategy` 处理：`AddNumber`（`pick_unique_name` 生成 `stem_N.ext`，同时避开磁盘文件与库内名字）、`Override`（删旧任务与磁盘文件）、`Abort`（报 `DuplicateAbort`）。分配 id、入库、创建并 boot job、可选入队、发 `JobAdded`。
-- **`resume` / `start`**：`get_or_create_job`（活跃 map 没有则从存储重建）后调 `job.resume()`。
-- 其余公共方法：`probe_url`（探测 URL）、`list_downloads` / `get_download`（查存储）、`get_job` / `get_job_status` / `get_active_count`（查活跃 map）、`reset`（重置回 Added）、`update_settings` / `limit_global_speed`（热更设置与全局限速）、`active_job_snapshots`（全部 job 的进度快照，供监控）。
-- **`pause` / `pause_all` / `shutdown`**：暂停并持久化；`shutdown` 对全部 job 依次 pause + save_state。
-- **`remove(id, also_remove_file)`**：非 Completed 任务删文件总是 true；Completed 由参数决定。调 `job.on_removed()`，从活跃 map、所有队列、下载存储、分片存储移除，发 `JobRemoved`。
-- **`change_config` / `update_credentials`**：透传到 `job.update_item()`；HTTP 任务改链接时会自动 pause→resume。
-- **`wait_for_download(id)`**：先订阅事件再查当前状态（避免漏事件），循环收 broadcast 直到该 id 出现 Completed/Paused/Error/Removed；`Lagged` 继续。
-- **事件泵**：pump 任务把 job 的 `JobEvent` 映射为 `DownloadManagerEvent`，补上 context，JobCompleted 时从活跃 map 移除 job（存储中 item 保留）；manager Drop 时 abort 泵任务。
+- **`from_config` / `new_with_scheduler_config`**：确保存储目录、构造文件存储（含 `per_host_settings.json` 加载）、HTTP 客户端、data 目录与后台 `QueueScheduler` 后组装。`DownloadManagerConfig` 默认：`StoragePaths::default_paths()`、`DownloadSettings::default()`、`HttpClientConfig::default()`、`retry_base_delay` **250ms**。
+- **`boot()`**：队列 boot + 恢复所有非 Completed 任务的 job + 启动后台队列调度器。
+- **`add_download(props)`**：校验 item、目录可建、文件名合法（Windows 非法字符自动 sanitize），并按匹配到的每主机规则补齐未显式设置的字段（`apply_host_rule_to_download_item`）；`add_lock` 串行化下做查重（按目标路径），按 `OnDuplicateStrategy` 处理：`AddNumber`（`pick_unique_name` 生成 `stem_N.ext`，同时避开磁盘文件与库内名字）、`Override`（删旧任务与磁盘文件）、`Abort`（报 `DuplicateAbort`）。分配 id、入库、创建并 boot job、可选入队、发 `JobAdded`。
+- **全局并发上限与等待队列**：`start` / `resume` 强制遵守 `max_concurrent_downloads`；当前活跃数已达上限时把任务加入 FIFO 等待队列（`is_waiting`、`waiting_ids`、`active_or_waiting_count`），待有活跃任务暂停/完成/出错/移除或上调并发上限时自动提拔等待任务启动。
+- **每主机下载规则**：`per_host_settings` / `set_per_host_settings` / `reload_per_host_settings` / `match_per_host_settings` 管理 `per_host_settings.json` 内存副本；`probe_url` 与新加/启动任务均自动应用匹配规则（精确主机优先于通配符，不覆盖显式凭据/头/线程数/限速）。
+- **队列控制与调度事件**：`start_queue`、`stop_queue`、`is_queue_running`、`running_queues`、`has_unfinished_work_in_running_queues`、`subscribe_queue_events`。
+- **校验和与凭据更新**：`change_config`、`update_credentials`、`update_credentials_and_checksum`、`update_file_checksum`；HTTP 任务改链接时会自动 pause→resume。
+- **睡眠前准备与关闭**：`pause` / `pause_all` / `prepare_for_sleep`（暂停活跃任务、刷盘并释放防休眠守卫，供系统睡眠/休眠电源动作调用）/ `shutdown`（停止调度器并对全部 job 依次 pause + save_state）。
+- **其余公共方法**：`probe_url`、`list_downloads` / `get_download`、`get_job` / `get_job_status` / `get_active_count`、`reset`、`update_settings` / `limit_global_speed` / `reload_settings`、`active_job_snapshots`、`remove(id, also_remove_file)`、`wait_for_download(id)`。
+- **事件泵**：pump 任务把 job 的 `JobEvent` 映射为 `DownloadManagerEvent`，补上 context，在终态时推进等待队列并在 `JobCompleted` 时从活跃 map 移除 job（存储中 item 保留）；manager Drop 时 abort 泵任务。
 
-## 10. 进度监控（monitor.rs）
+## 10. 后台队列调度器（queue_scheduler.rs）
+
+由 `DownloadManager` 拥有的后台 Tokio 调度器，脱离 GUI 帧率限制，即使主窗口最小化到托盘仍能准时启停队列：
+
+- **`SchedulerClock` / `SystemClock`**：抽象壁钟时间与本地调度时间计算，生产环境基于 `chrono::Local`，测试可注入可控虚拟时钟。
+- **`SchedulerConfig`**：默认 `max_sleep_chunk = 30s`（分段休眠以检测时钟漂移）、`clock_jump_threshold_ms = 5_000`（识别系统休眠唤醒/DST/手动改时钟）、`stale_boundary_grace_ms = 60_000`（超过宽限期的陈旧边界直接跳过而非误触发）。
+- **纯规划函数 `plan_queue_starts` → `QueueTickPlan`**：按队列 `max_concurrent` 计算待启动任务列表，并在 `stop_queue_on_empty || queue.power_action.is_active()` 且无剩余未完成项时标记 `stop_queue = true`。
+- **跨午夜窗口与防休眠**：正确处理 `start_time > end_time` 的跨午夜停止边界（对应 `ScheduleTimes::is_within_window`），监听 `QueueManager::subscribe_changes()` 实时重算边界，并在有运行中队列时持有 `KeepAwakeGuard`。
+
+## 11. 进度监控（monitor.rs）
 
 - **`SpeedTracker`**：每 id 记录上一次 `(bytes, Instant)`，算瞬时速度；维护最近 5 次（`SPEED_HISTORY_WINDOW`）滑窗算平均速度。字节计数回退（任务重置）时按当前值/时长重算。`retain_ids` 清理已消失任务。
 - **`compute_eta_seconds`**：`(content_length - progress) / speed`；长度未知或速度 0 时 None。
 - **`compute_percent`**：0..=100；total 为 `LENGTH_UNKNOWN` 时 None。
 - **`UiPart`**：单个分片/分段的 UI 表示；`part_space` 为该分片占总量的比例（HTTP 按长度占比，HLS 按 1/总分段数），供分段进度条布局。`from_ranged`（HTTP 分片）与 `from_segment`（HLS 分段）两种构造。
 - **`build_processing_state`**：把 job 的 `JobProgressSnapshot` 组装为 `ProcessingDownloadItemState`（含速度/平均速度/ETA/percent/是否 HLS/分段计数）。HLS 且总长未知时 percent 退化为「已完成分段数/总分段数」。非活跃任务速度显示为 0。
-- **`DownloadMonitor::start(manager, poll_interval)`**：spawn 轮询任务，双触发——定时 tick（MissedTickBehavior::Skip）或收到任意 manager 事件即刷新；`collect_snapshot` 汇总活跃 job 快照（记速度、算 ETA）+ 从存储读全部 Completed item，产出 `MonitorSnapshot{active, completed, total_speed, active_count}`，经 `watch` 通道发布。UI 侧 `subscribe()` 拿 `watch::Receiver`，`snapshot()` 取当前值，`refresh_now()` 强制刷新（测试/UI 用），`set_use_average_speed()` 切换 ETA 用瞬时还是平均速度。Drop/`stop()` 取消轮询任务。
+- **`DownloadMonitor::start(manager, poll_interval)`**：事件驱动 + 按需轮询 + **已完成列表缓存（`completed_cache`）**。仅当存在活跃/等待中下载（`should_poll_snapshot`）时才启用周期 ticker（`MissedTickBehavior::Skip`），空闲时不空转；收到 `DownloadManagerEvent` 时立即刷新，仅当事件可能影响已完成列表（完成/删除/重置/lagged）时才重读磁盘重建 `completed_cache`。产出 `MonitorSnapshot{active, completed, total_speed, active_count}` 经 `watch` 通道发布。UI 侧 `subscribe()` 拿 `watch::Receiver`，`snapshot()` 取当前值，`refresh_now()` 强制刷新，`set_use_average_speed()` 切换 ETA 算法。Drop/`stop()` 取消监控任务。
 
-## 11. 与 abdm-core 的接口关系
+## 12. 与 abdm-core 的接口关系
 
 `abdm-engine` 不含数据模型与存储实现，全部来自 `abdm-core`（引擎是其消费方）：
 
@@ -313,5 +324,6 @@ stateDiagram-v2
 7. 持久化时机
 8. 任务生命周期总览
 9. DownloadManager（manager.rs）
-10. 进度监控（monitor.rs）
-11. 与 abdm-core 的接口关系
+10. 后台队列调度器（queue_scheduler.rs）
+11. 进度监控（monitor.rs）
+12. 与 abdm-core 的接口关系

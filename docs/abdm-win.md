@@ -1,8 +1,8 @@
 # abdm-win 模块文档
 
-> 本文档基于对 `crates/abdm-win/src` 全部 16 个 `.rs` 文件的源码静态阅读编写，未实际运行验证。
+> 本文档基于对 `crates/abdm-win/src` 全部 17 个 `.rs` 文件的源码静态阅读编写，2026-12-26 按最新源码复核更新。
 
-`abdm-win` 是 ABDM-rs 的 Windows 平台能力层：注册表读写、开机自启、URL 协议注册、系统代理读取、稀疏文件、剪贴板、防休眠、单实例锁、任务栏与托盘图标等，全部封装为安全 Rust API，供上层 crate（如 UI 层、`abdm-bridge`）调用。
+`abdm-win` 是 ABDM-rs 的 Windows 平台能力层：注册表读写、开机自启、URL 协议注册、系统代理读取与 WinHTTP PAC 评估、稀疏文件、剪贴板、控制台附着、防休眠、系统电源动作（关机/睡眠/休眠）、单实例锁、任务栏与托盘图标等，全部封装为安全 Rust API，供上层 crate（如 UI 层、`abdm-bridge`、`abdm-engine`）调用。
 
 ## 章节清单
 
@@ -12,27 +12,29 @@
 4. [startup.rs — 开机自启注册](#4-startuprs--开机自启注册)
 5. [deeplink.rs — 自定义 URL 协议注册](#5-deeplinkrs--自定义-url-协议注册)
 6. [proxy.rs — 系统代理设置读取与解析](#6-proxyrs--系统代理设置读取与解析)
-7. [appearance.rs — 深浅色模式与区域设置](#7-appearancecrs--深浅色模式与区域设置)
-8. [sparse_file.rs — NTFS/ReFS 稀疏文件](#8-sparsefilers--ntfsrefs-稀疏文件)
+7. [appearance.rs — 深浅色模式与区域设置](#7-appearancers--深浅色模式与区域设置)
+8. [sparse_file.rs — NTFS/ReFS 稀疏文件](#8-sparse_filers--ntfsrefs-稀疏文件)
 9. [clipboard.rs — 剪贴板文本读取](#9-clipboardrs--剪贴板文本读取)
 10. [keep_awake.rs — 防休眠 RAII 守卫](#10-keep_awakers--防休眠-raii-守卫)
-11. [shell.rs — 资源管理器操作与磁盘空间](#11-shellrs--资源管理器操作与磁盘空间)
-12. [single_instance.rs — 命名 Mutex 单实例锁](#12-single_incerts--命名-mutex-单实例锁)
-13. [taskbar.rs — 任务栏按钮显隐](#13-taskbarrs--任务栏按钮显隐)
-14. [tray.rs — 系统托盘图标](#14-trayrs--系统托盘图标)
-15. [window_icon.rs — 进程内窗口图标同步](#15-window_iconrs--进程内窗口图标同步)
-16. [测试钩子约定](#16-测试钩子约定)
-17. [跨平台回退约定（UnsupportedPlatform）](#17-跨平台回退约定unsupportedplatform)
-18. [Windows API 汇总表](#18-windows-api-汇总表)
+11. [power.rs — 系统电源动作（关机/睡眠/休眠）](#11-powerrs--系统电源动作关机睡眠休眠)
+12. [shell.rs — 资源管理器操作与磁盘空间](#12-shellrs--资源管理器操作与磁盘空间)
+13. [single_instance.rs — 命名 Mutex 单实例锁与唤醒事件](#13-single_instancers--命名-mutex-单实例锁与唤醒事件)
+14. [taskbar.rs — 任务栏按钮显隐与窗口前台唤起](#14-taskbarrs--任务栏按钮显隐与窗口前台唤起)
+15. [tray.rs — 系统托盘图标](#15-trayrs--系统托盘图标)
+16. [window_icon.rs — 进程内窗口图标同步](#16-window_iconrs--进程内窗口图标同步)
+17. [测试钩子约定](#17-测试钩子约定)
+18. [跨平台回退约定（UnsupportedPlatform）](#18-跨平台回退约定unsupportedplatform)
+19. [Windows API 汇总表](#19-windows-api-汇总表)
 
 ---
 
 ## 1. crate 结构与导出
 
-`lib.rs` 声明 15 个公开模块（`appearance`、`clipboard`、`console`、`deeplink`、`error`、`keep_awake`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
+`lib.rs` 声明 16 个公开模块（`appearance`、`clipboard`、`console`、`deeplink`、`error`、`keep_awake`、`power`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
 
 - `WinError` / `WinResult`（error）
 - `KeepAwakeGuard`（keep_awake）
+- `SystemPowerAction`（power）
 - `SystemProxySettings`（proxy）
 - `RegRoot`（registry）
 - `DiskSpaceInfo`（shell）
@@ -41,7 +43,7 @@
 
 ### console.rs — 父控制台附着（GUI 子系统 release 构建）
 
-**职责**：release 二进制以 Windows GUI 子系统（`windows_subsystem = "windows"`）链接，自身没有控制台。当用户从终端调用 CLI 子命令或 `--help` 时，`attach_parent_console()` 调用 `AttachConsole(ATTACH_PARENT_PROCESS)` 重新附着到父控制台，保证 `println!` / clap 输出可见；从资源管理器启动（没有父控制台）或 stdout 被重定向（管道、Native Messaging）时调用失败并返回 `false`，不会创建新的控制台窗口。调试构建本身是 console 子系统，无需调用。非 Windows 回退固定返回 `false`。测试 `attach_parent_console_is_safe_to_call` 只验证重复调用不会崩溃。
+**职责**：release 二进制以 Windows GUI 子系统（`windows_subsystem = "windows"`）链接，自身没有控制台。当用户从终端调用 CLI 子命令或 `--help` 时，`attach_parent_console()` 调用 `AttachConsole(ATTACH_PARENT_PROCESS)` 重新附着到父控制台，保证 `println!` / clap 输出可见；从资源管理器启动（没有父控制台）时调用失败并返回 `false`，不会创建新的控制台窗口。在附着前，先通过 `GetStdHandle` + `GetConsoleMode` 检测 `stdin`/`stdout`/`stderr` 是否已重定向到管道、文件或 `NUL`（例如经 `.cmd` 包装启动的 Native Messaging 主机或 `> file`）；若任一标准句柄已重定向，则跳过 `AttachConsole` 并直接返回 `false`，避免覆盖重定向句柄。调试构建本身是 console 子系统，无需调用。非 Windows 回退固定返回 `false`。测试 `attach_parent_console_is_safe_to_call` 只验证重复调用不会崩溃。
 
 ## 2. error.rs — 统一错误类型
 
@@ -58,6 +60,7 @@
 | `PathNotFound(String)` | 路径不存在 |
 | `UnsupportedPlatform` | 非 Windows 平台回退 |
 | `AlreadyRunning` | 单实例锁已被占用 |
+| `PowerActionUnavailable { action, reason }` | 系统固件或电源策略禁用了睡眠/休眠等电源动作 |
 
 构造辅助：
 - `WinError::from_code(api, code)` — 显式错误码；
@@ -191,7 +194,22 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`keep_awake_guard_acquires_and_drops_cleanly`（仅 Windows，move 到另一线程 drop 验证 `Send` 安全性）。
 
-## 11. shell.rs — 资源管理器操作与磁盘空间
+## 11. power.rs — 系统电源动作（关机/睡眠/休眠）
+
+**职责**：在下载或队列完成后的可取消倒计时到期时，检测并执行 Windows 系统电源动作（关机、睡眠、休眠）。
+
+**核心类型与 API**：
+- `SystemPowerAction`：`Shutdown` / `Sleep` / `Hibernate`（含 `as_str()`）。
+- `check_available(action) -> WinResult<()>`：在销毁应用状态前提前校验目标电源动作是否受硬件/电源策略支持（`Shutdown` 始终返回 `Ok(())`；`Sleep` 查 `IsPwrSuspendAllowed`；`Hibernate` 查 `IsPwrHibernateAllowed`；不可用返回 `WinError::PowerActionUnavailable`）。
+- `execute(action) -> WinResult<()>`：先做可用性校验，再执行动作——调用方必须先释放全部 `KeepAwakeGuard` 并刷新持久化状态到磁盘：
+  - `Sleep` / `Hibernate`：调用 `SetSuspendState(hibernate, 0, 0)`；
+  - `Shutdown`：以 `CREATE_NO_WINDOW` 标志调用 `%SystemRoot%\System32\shutdown.exe /s /t 0`，不弹出控制台窗口。
+
+**测试钩子**：内部抽象私有 trait `PowerBackend` 与 `check_available_with`/`execute_with`，单元测试注入 `FakePowerBackend` 验证所有分支而不触发真实主机电源切换。
+
+**跨平台回退**：非 Windows 平台返回 `Err(WinError::UnsupportedPlatform)`。
+
+## 12. shell.rs — 资源管理器操作与磁盘空间
 
 **职责**：下载完成后的「在资源管理器中显示」「打开文件/文件夹/URL」，以及下载前磁盘空间检查。
 
@@ -206,7 +224,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`explorer_select_arg_formatting_and_prefix_stripping`（跨平台纯逻辑）；`normalize_explorer_path_canonicalizes_and_strips_verbatim`、`disk_space_query_works_for_existing_and_nonexistent_child`（仅 Windows，tempdir 实测，含不存在子路径场景）。
 
-## 12. single_instance.rs — 命名 Mutex 单实例锁与唤醒事件
+## 13. single_instance.rs — 命名 Mutex 单实例锁与唤醒事件
 
 **职责**：防止应用多开并唤醒已有实例；通过命名事件把次启动请求送达主实例 UI 线程。
 
@@ -227,7 +245,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`mutex_name_normalization`（跨平台纯逻辑）；`single_instance_mutex_lifecycle`、`wake_event_roundtrip_and_auto_reset`、`wake_listener_invokes_callback_and_stops_cleanly`（仅 Windows，UUID 命名对象完整生命周期）。
 
-## 13. taskbar.rs — 任务栏按钮显隐与窗口前台唤起
+## 14. taskbar.rs — 任务栏按钮显隐与窗口前台唤起
 
 **职责**：「关闭到托盘」流程——主窗口关闭时保持最小化（iconic）而非隐藏，因为 iconic 窗口仍收 `WM_PAINT`，egui 事件循环得以继续运行，浏览器唤醒仍能弹出新建下载窗口；任务栏按钮通过 COM 单独移除，使窗口只存在于通知区。另提供二次启动唤醒时恢复并聚焦已有窗口的辅助函数。
 
@@ -244,7 +262,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`null_window_is_not_minimized`（双平台）；`taskbar_helpers_report_unsupported_platform`（仅非 Windows 跑，验证回退）。
 
-## 14. tray.rs — 系统托盘图标
+## 15. tray.rs — 系统托盘图标
 
 **职责**：通知区图标。左键/双击 → `ShowMainWindow`；右键 → 上下文菜单（显示窗口 / 退出）。drop `TrayIcon` 时移除图标并销毁宿主窗口。
 
@@ -264,7 +282,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`menu_ids_map_to_expected_commands`、`write_wide_fixed_nul_terminates_and_truncates_on_char_boundary`（双平台纯逻辑，覆盖 emoji 代理对截断）。
 
-## 15. window_icon.rs — 进程内窗口图标同步
+## 16. window_icon.rs — 进程内窗口图标同步
 
 **职责**：eframe/winit 只给根窗口分配应用图标，独立视口（新建下载对话框、进度窗口）标题栏图标为空。本模块把根窗口图标复制到本进程所有其他可见顶层窗口，跳过已有图标的窗口——每帧调用一次开销极低，可捕获后出现的窗口。
 
@@ -278,7 +296,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`apply_icon_returns_zero_for_null_source`（双平台）；`icon_from_window_returns_none_for_null_hwnd`、`icon_from_window_reads_icon_assigned_to_window`、`apply_icon_copies_icon_to_visible_sibling_window`（仅 Windows，用 `STATIC` 类真实创建探针窗口验证图标复制与幂等性）。
 
-## 16. 测试钩子约定
+## 17. 测试钩子约定
 
 crate 内所有需要注册表交互的模块遵循同一套可测试性设计：
 
@@ -290,29 +308,31 @@ crate 内所有需要注册表交互的模块遵循同一套可测试性设计�
 6. **真实环境冒烟测试**：`real_system_proxy_key_reads_without_error`、`real_dark_mode_key_does_not_panic` 等只断言「不报错/不 panic」，不假设具体配置值。
 7. **平台分支断言**：如 clipboard 测试同时断言 Windows 返回 Ok、非 Windows 返回 `UnsupportedPlatform`。
 
-## 17. 跨平台回退约定（UnsupportedPlatform）
+## 18. 跨平台回退约定（UnsupportedPlatform）
 
 crate 保证在非 Windows 平台可编译，回退策略分两类：
 
 | 类别 | 行为 | 例子 |
 |---|---|---|
-| 返回 `Err(WinError::UnsupportedPlatform)` | 大多数无等价物或无意义的操作 | registry 全部函数、startup、deeplink、keep_awake、shell、single_instance、clipboard、taskbar、tray::new |
+| 返回 `Err(WinError::UnsupportedPlatform)` | 大多数无等价物或无意义的操作 | registry 全部函数、startup、deeplink、keep_awake、power、shell、single_instance、clipboard、taskbar、tray::new |
 | 返回「空/否」值 | 查询类且调用方只需兜底的函数 | `key_exists` → `false`、`is_sparse` → `false`、`is_minimized` → `false`、`system_locale` 走环境变量、tray 的 `set_labels`/`notify` 为 no-op、`window_icon` 返回 0 |
 
 调用方模式：上层只需匹配 `UnsupportedPlatform` 做功能降级，无需 `#[cfg(windows)]` 分支（tray 模块甚至为此专门提供了非 Windows 的 no-op impl）。
 
-## 18. Windows API 汇总表
+## 19. Windows API 汇总表
 
 | 模块 | API / 机制 |
 |---|---|
 | registry | `winreg` crate（advapi32: RegCreateKeyEx / RegSetValueEx / RegQueryValueEx / RegDeleteValue / RegDeleteTree） |
 | startup | 注册表 `HKCU\...\CurrentVersion\Run` |
 | deeplink | 注册表 `HKCU\Software\Classes\<scheme>` |
-| proxy | 注册表 `HKCU\...\Internet Settings` |
+| proxy | 注册表 `HKCU\...\Internet Settings`；WinHTTP `WinHttpGetProxyForUrl`（PAC 评估） |
 | appearance | 注册表 `...\Themes\Personalize`；`GetUserDefaultLocaleName` |
 | sparse_file | `DeviceIoControl(FSCTL_SET_SPARSE)`、`GetVolumeInformationW`、`FILE_ATTRIBUTE_SPARSE_FILE` |
 | clipboard | `IsClipboardFormatAvailable` / `OpenClipboard` / `GetClipboardData` / `GlobalLock` / `GlobalSize` / `GlobalUnlock` / `CloseClipboard`（`CF_UNICODETEXT`） |
+| console | `GetStdHandle`、`GetConsoleMode`（重定向检测）、`AttachConsole(ATTACH_PARENT_PROCESS)` |
 | keep_awake | `SetThreadExecutionState`（专用线程持有） |
+| power | `IsPwrSuspendAllowed`、`IsPwrHibernateAllowed`、`SetSuspendState`、`shutdown.exe /s /t 0`（`CREATE_NO_WINDOW`） |
 | shell | `explorer.exe /select,`（`raw_arg`）、`ShellExecuteW`、`GetDiskFreeSpaceExW`、`GetDriveTypeW` |
 | single_instance | `CreateMutexW` / `OpenMutexW` / `CreateEventW` / `OpenEventW` / `SetEvent` / `WaitForSingleObject` / `WaitForMultipleObjects` / `CloseHandle` |
 | taskbar | `IsIconic`、`ShowWindow`、`SetForegroundWindow`、`AllowSetForegroundWindow`、`GetWindowLongPtrW`/`SetWindowLongPtrW`（`WS_EX_TOOLWINDOW`）、`SetWindowPos`、手写 `ITaskbarList` COM（`CoInitializeEx`/`CoCreateInstance`/`AddTab`/`DeleteTab`） |

@@ -6,11 +6,11 @@ Engineering guide for AI coding agents working in `D:\projects\download_manager\
 
 Keep dependencies flowing strictly downward and respect each crate's responsibility:
 
-- `crates/abdm-core`: pure domain models, atomic JSON storage, queues, categories, settings, proxy data, filename/range/duplicate/throttler helpers. No HTTP client, no `axum`, no Win32 APIs, no UI.
-- `crates/abdm-win`: Windows OS APIs (`registry`, `sparse_file`, `startup`, `deeplink`, `proxy`, `appearance`, `clipboard`, `keep_awake`, `shell`, `single_instance`). Non-Windows builds must keep compiling cleanly via `#[cfg(windows)]` fallbacks.
+- `crates/abdm-core`: pure domain models, atomic JSON storage, queues, categories, settings, per-host rules, checksums, portable path variables, proxy data, filename/range/duplicate/throttler helpers. No HTTP client, no `axum`, no Win32 APIs, no UI.
+- `crates/abdm-win`: Windows OS APIs (`registry`, `sparse_file`, `startup`, `deeplink`, `proxy`, `appearance`, `clipboard`, `console`, `keep_awake`, `power`, `shell`, `single_instance`, `taskbar`, `tray`, `window_icon`). Non-Windows builds must keep compiling cleanly via `#[cfg(windows)]` fallbacks.
 - `crates/abdm-bridge`: ABDownloadManager-compatible browser bridge (loopback HTTP REST server on `127.0.0.1:15151`, Native Messaging stdio framing/router/host, manifest & HKCU installer). Preserve exact JSON field names (`camelCase`), status codes, content types, and auth rules matching Kotlin source.
-- `crates/abdm-engine`: async downloader (`reqwest` + `tokio`), destinations, M3U8 parser, HTTP/HLS jobs, `DownloadManager`, and `DownloadMonitor`.
-- `crates/abdm-app`: `abdm-rs.exe` binary (`clap` CLI, `eframe`/`egui` GUI, `IntegrationBackend` adapter, `theme`, `i18n`).
+- `crates/abdm-engine`: async downloader (`reqwest` + `tokio`), destinations, M3U8 parser, HTTP/HLS jobs, `DownloadManager`, background `QueueScheduler`, and event-driven `DownloadMonitor`.
+- `crates/abdm-app`: `abdm-rs.exe` binary (`clap` CLI, `eframe`/`egui` GUI, `IntegrationBackend` adapter, `updater`, `power`, `headless`, `native_host`, `theme`, `i18n`).
 
 The upstream Kotlin repository at `D:\projects\download_manager\ab-download-manager` is **read-only reference**. Do not modify it.
 
@@ -33,7 +33,7 @@ The upstream Kotlin repository at `D:\projects\download_manager\ab-download-mana
 9. **Updater trust boundary**: `crates/abdm-app/src/updater/feed.rs` must verify the Ed25519 signature of `update.json` (message `abdm-rs release {version}\n{sums}`) with the embedded public key before trusting any installer URL/SHA-256. Only an unavailable manifest (network/404) may fall back to the GitHub API, and that fallback must still verify downloaded `SHA256SUMS` + `SHA256SUMS.sig`; signature/security failures never fall back. Downloads require both URL and checksum, verify SHA-256 before renaming, and keep asset names sanitized. The updater reuses the download manager's shared `HttpDownloaderClient` and downloads via `abdm-engine`'s `HttpDownloadJob` (persisted parts in `updates/.engine`, forced `append_extension_to_incomplete_downloads = false`, staging as `<asset>.part` then SHA-256 verify + rename + job metadata cleanup).
 10. **Updater persistence & cleanup**: state lives in `%LOCALAPPDATA%\ABDM-rs\update-state.json` (atomic temp+rename, corrupt/missing file falls back to defaults). Background `Startup`/`Scheduled` auto-downloads obey the configurable throttle (`AppSettings::update_download_throttle_hours`, default 24h) and periodic checks obey `update_check_interval_hours` (default 6h); `Manual`/`Retry` bypass the throttle. Download failures schedule one 30m retry; dismissed banners last 72h. Cleanup may only delete `.part` files and `abdm-rs-<version>-setup.exe` at or below the current version, plus the `updates/.engine` job cache, and must keep the just-staged installer.
 11. **Release signing**: `scripts/generate_update_manifest.py` signs `SHA256SUMS` with the `UPDATE_SIGNING_KEY` GitHub secret (Ed25519 PKCS#8 PEM). Never commit the private key or weaken signature verification; keep `update.json` schema/field names aligned between the script and `updater/feed.rs`.
-12. **Auto restart safety**: optional auto-restart (default off) only fires when the updater state is `Ready`, `snapshot.active_count == 0`, and no settings/add/queue/category/delete dialog is open; it runs at most once per session.
+12. **Auto restart safety**: optional auto-restart (default off) only fires when the updater state is `Ready`, `snapshot.active_count == 0`, no power countdown is active, and no settings/add/edit/checksum/per-host-rules/queue/category/delete/confirm dialog is open; it runs at most once per session.
 
 ## Pre-Commit Hooks
 
