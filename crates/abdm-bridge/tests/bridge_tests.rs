@@ -591,7 +591,7 @@ async fn send_raw_http(port: u16, raw_request: &str) -> String {
         .await
         .unwrap();
     stream.write_all(raw_request.as_bytes()).await.unwrap();
-    stream.shutdown().await.unwrap();
+    stream.flush().await.unwrap();
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf).await.unwrap();
     String::from_utf8_lossy(&buf).into_owned()
@@ -631,7 +631,7 @@ async fn rejects_non_loopback_missing_duplicate_and_wrong_port_host_headers() {
     }
 
     // 2. Missing Host header (HTTP/1.0) -> 403 Forbidden.
-    let resp = send_raw_http(port, "GET /queues HTTP/1.0\r\n\r\n").await;
+    let resp = send_raw_http(port, "GET /queues HTTP/1.0\r\nConnection: close\r\n\r\n").await;
     assert!(
         resp.starts_with("HTTP/1.0 403") || resp.starts_with("HTTP/1.1 403"),
         "expected 403 for missing Host, got: {resp}"
