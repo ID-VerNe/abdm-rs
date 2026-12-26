@@ -5,9 +5,10 @@ use crate::backend::{IntegrationBackend, RequestDeduplicator};
 use crate::error::{BridgeError, Result};
 use crate::models::{AddDownloadsFromIntegration, NewDownloadTask};
 use crate::{API_KEY_HEADER, DEFAULT_HOST, DEFAULT_PORT, REQUEST_ID_TTL};
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::request::Parts as RequestParts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -68,7 +69,7 @@ struct AppState {
     api_token: Option<String>,
 }
 
-fn is_allowed_origin(origin: &HeaderValue, _req: &RequestParts) -> bool {
+fn is_allowed_origin_value(origin: &HeaderValue) -> bool {
     let Ok(raw) = origin.to_str() else {
         return false;
     };
@@ -98,6 +99,109 @@ fn is_allowed_origin(origin: &HeaderValue, _req: &RequestParts) -> bool {
     }
 
     false
+}
+
+fn is_allowed_origin(origin: &HeaderValue, _req: &RequestParts) -> bool {
+    is_allowed_origin_value(origin)
+}
+
+fn parse_loopback_host_header(raw: &str) -> Option<(&str, Option<u16>)> {
+    if raw.is_empty() || raw.bytes().any(|b| b.is_ascii_whitespace() || b == b',') {
+        return None;
+    }
+
+    let (host, port_str) = if raw.starts_with('[') {
+        let close = raw.find(']')?;
+        let host = &raw[..=close];
+        if !host.eq_ignore_ascii_case("[::1]") {
+            return None;
+        }
+        let rest = &raw[close + 1..];
+        if rest.is_empty() {
+            (host, None)
+        } else {
+            let p = rest.strip_prefix(':')?;
+            (host, Some(p))
+        }
+    } else if let Some((host, p)) = raw.split_once(':') {
+        (host, Some(p))
+    } else {
+        (raw, None)
+    };
+
+    if !(host.eq_ignore_ascii_case("127.0.0.1")
+        || host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case("[::1]"))
+    {
+        return None;
+    }
+
+    let port = match port_str {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let parsed = p.parse::<u16>().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            Some(parsed)
+        }
+    };
+
+    Some((host, port))
+}
+
+fn is_valid_loopback_host(headers: &HeaderMap, expected_port: Option<u16>) -> bool {
+    let mut host_values = headers.get_all(header::HOST).iter();
+    let Some(first) = host_values.next() else {
+        return false;
+    };
+    if host_values.next().is_some() {
+        return false;
+    }
+    let Ok(raw) = first.to_str() else {
+        return false;
+    };
+    let Some((_host, port)) = parse_loopback_host_header(raw) else {
+        return false;
+    };
+    if let Some(bound_port) = expected_port {
+        let effective_port = port.unwrap_or(80);
+        if effective_port != bound_port {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_valid_optional_origin(headers: &HeaderMap, method: &Method) -> bool {
+    if *method == Method::OPTIONS {
+        return true;
+    }
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(first) = origins.next() else {
+        return true;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    is_allowed_origin_value(first)
+}
+
+async fn host_and_origin_guard(
+    State(expected_port): State<Option<u16>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !is_valid_loopback_host(req.headers(), expected_port) {
+        return plain_text(StatusCode::FORBIDDEN, "Forbidden: invalid Host header");
+    }
+    if !has_valid_optional_origin(req.headers(), req.method()) {
+        return plain_text(StatusCode::FORBIDDEN, "Forbidden: disallowed Origin header");
+    }
+    next.run(req).await
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -153,6 +257,7 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 
 /// Build the `axum::Router` implementing all AB Download Manager HTTP endpoints.
 pub fn build_router(backend: Arc<dyn IntegrationBackend>, settings: IntegrationSettings) -> Router {
+    let expected_port = (settings.port != 0).then_some(settings.port);
     let state = AppState {
         backend,
         dedup: Arc::new(RequestDeduplicator::new(REQUEST_ID_TTL)),
@@ -177,6 +282,10 @@ pub fn build_router(backend: Arc<dyn IntegrationBackend>, settings: IntegrationS
             post(handle_start_headless_download),
         )
         .layer(cors)
+        .layer(middleware::from_fn_with_state(
+            expected_port,
+            host_and_origin_guard,
+        ))
         .with_state(state)
 }
 
@@ -238,7 +347,9 @@ impl IntegrationServer {
         let listener = TcpListener::bind(&addr_str).await?;
         let local_addr = listener.local_addr()?;
         let cancel = CancellationToken::new();
-        let router = build_router(self.backend, self.settings);
+        let mut settings = self.settings;
+        settings.port = local_addr.port();
+        let router = build_router(self.backend, settings);
         let shutdown_signal = cancel.clone();
 
         tracing::info!(%local_addr, "browser integration HTTP server listening");
@@ -264,7 +375,9 @@ impl IntegrationServer {
         let addr_str = format!("{}:{}", self.settings.host, self.settings.port);
         let listener = TcpListener::bind(&addr_str).await?;
         let local_addr = listener.local_addr()?;
-        let router = build_router(self.backend, self.settings);
+        let mut settings = self.settings;
+        settings.port = local_addr.port();
+        let router = build_router(self.backend, settings);
         tracing::info!(%local_addr, "browser integration HTTP server listening");
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
@@ -385,5 +498,102 @@ async fn handle_start_headless_download(
             tracing::error!(error = %err, "add_download_headless failed");
             plain_text(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers_with_hosts(hosts: &[&str]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for h in hosts {
+            map.append(header::HOST, HeaderValue::from_str(h).unwrap());
+        }
+        map
+    }
+
+    #[test]
+    fn host_validation_accepts_loopback_and_rejects_invalid_hosts() {
+        assert!(is_valid_loopback_host(
+            &headers_with_hosts(&["127.0.0.1:15151"]),
+            Some(15151)
+        ));
+        assert!(is_valid_loopback_host(
+            &headers_with_hosts(&["LOCALHOST:15151"]),
+            Some(15151)
+        ));
+        assert!(is_valid_loopback_host(
+            &headers_with_hosts(&["[::1]:15151"]),
+            Some(15151)
+        ));
+        assert!(is_valid_loopback_host(
+            &headers_with_hosts(&["127.0.0.1"]),
+            Some(80)
+        ));
+        assert!(is_valid_loopback_host(
+            &headers_with_hosts(&["localhost"]),
+            None
+        ));
+
+        // Missing, duplicate, wrong port, non-loopback, malformed
+        assert!(!is_valid_loopback_host(
+            &headers_with_hosts(&[]),
+            Some(15151)
+        ));
+        assert!(!is_valid_loopback_host(
+            &headers_with_hosts(&["127.0.0.1:15151", "127.0.0.1:15151"]),
+            Some(15151)
+        ));
+        assert!(!is_valid_loopback_host(
+            &headers_with_hosts(&["127.0.0.1:9999"]),
+            Some(15151)
+        ));
+        assert!(!is_valid_loopback_host(
+            &headers_with_hosts(&["127.0.0.1"]),
+            Some(15151)
+        ));
+        for bad in [
+            "rebind.example:15151",
+            "127.0.0.1.evil.com:15151",
+            "localhost.evil.com:15151",
+            "127.0.0.1:",
+            "127.0.0.1:0",
+            "127.0.0.1:abc",
+            "127.0.0.1:15151,127.0.0.1:15151",
+            "[::2]:15151",
+            "user@127.0.0.1:15151",
+        ] {
+            assert!(
+                !is_valid_loopback_host(&headers_with_hosts(&[bad]), Some(15151)),
+                "expected Host {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn origin_validation_rejects_disallowed_and_duplicate_origins() {
+        let empty = HeaderMap::new();
+        assert!(has_valid_optional_origin(&empty, &Method::POST));
+
+        let mut bad = HeaderMap::new();
+        bad.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example.com"),
+        );
+        assert!(!has_valid_optional_origin(&bad, &Method::GET));
+        assert!(!has_valid_optional_origin(&bad, &Method::POST));
+        assert!(has_valid_optional_origin(&bad, &Method::OPTIONS));
+
+        let mut dup = HeaderMap::new();
+        dup.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:15151"),
+        );
+        dup.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:15151"),
+        );
+        assert!(!has_valid_optional_origin(&dup, &Method::POST));
     }
 }

@@ -83,6 +83,40 @@ impl RequestCredentials {
             if_range,
         }
     }
+
+    /// Clones these credentials for `target_url`, stripping sensitive auth headers
+    /// (`Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2`) and HTTP Basic
+    /// `username`/`password` whenever `target_url` has a different origin from `self.link`
+    /// or either URL fails to parse.
+    pub fn for_target_url(&self, target_url: &str) -> Self {
+        let mut creds = self.clone();
+        creds.link = target_url.to_string();
+        if !same_origin(&self.link, target_url) {
+            creds.username = None;
+            creds.password = None;
+            if let Some(headers) = creds.headers.as_mut() {
+                headers.retain(|k, _| {
+                    !matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "authorization" | "proxy-authorization" | "cookie" | "cookie2"
+                    )
+                });
+                if headers.is_empty() {
+                    creds.headers = None;
+                }
+            }
+        }
+        creds
+    }
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    let (Ok(url_a), Ok(url_b)) = (url::Url::parse(a), url::Url::parse(b)) else {
+        return false;
+    };
+    let origin_a = url_a.origin();
+    let origin_b = url_b.origin();
+    origin_a.is_tuple() && origin_a == origin_b
 }
 
 /// Configuration for building [`HttpDownloaderClient`].
@@ -850,5 +884,62 @@ mod tests {
         let with_range = client.build_headers(&creds, Some((100, Some(199))));
         assert_eq!(with_range.get(RANGE).unwrap(), "bytes=100-199");
         assert_eq!(with_range.get(IF_RANGE).unwrap(), "\"etag-123\"");
+    }
+
+    #[test]
+    fn for_target_url_keeps_same_origin_and_strips_cross_origin_credentials() {
+        let mut creds = RequestCredentials::new("https://origin-a.example:8443/live/master.m3u8");
+        creds.username = Some("alice".into());
+        creds.password = Some("secret".into());
+        creds.user_agent = Some("TestAgent/1.0".into());
+        creds.headers = Some(HashMap::from([
+            ("cOoKiE".into(), "sid=123".into()),
+            ("Cookie2".into(), "$Version=1".into()),
+            ("AUTHORIZATION".into(), "Bearer tok".into()),
+            ("Proxy-Authorization".into(), "Basic proxy".into()),
+            (
+                "Referer".into(),
+                "https://origin-a.example:8443/watch".into(),
+            ),
+            ("X-Custom".into(), "keep-me".into()),
+        ]));
+
+        // Same origin preserves everything.
+        let same = creds.for_target_url("https://origin-a.example:8443/live/seg0.ts");
+        assert_eq!(same.link, "https://origin-a.example:8443/live/seg0.ts");
+        assert_eq!(same.username.as_deref(), Some("alice"));
+        assert_eq!(same.password.as_deref(), Some("secret"));
+        let same_hdrs = same.headers.as_ref().unwrap();
+        assert_eq!(same_hdrs.get("cOoKiE").map(String::as_str), Some("sid=123"));
+        assert_eq!(
+            same_hdrs.get("AUTHORIZATION").map(String::as_str),
+            Some("Bearer tok")
+        );
+
+        // Cross-origin (different host, port, scheme, or unparseable) strips auth & cookies.
+        for cross_url in [
+            "https://origin-b.example:8443/seg0.ts",
+            "https://origin-a.example:9443/seg0.ts",
+            "http://origin-a.example:8443/seg0.ts",
+            "not-a-valid-url",
+        ] {
+            let scoped = creds.for_target_url(cross_url);
+            assert_eq!(scoped.link, cross_url);
+            assert_eq!(scoped.username, None, "username leaked to {cross_url}");
+            assert_eq!(scoped.password, None, "password leaked to {cross_url}");
+            assert_eq!(scoped.user_agent.as_deref(), Some("TestAgent/1.0"));
+            let hdrs = scoped.headers.as_ref().unwrap();
+            assert!(!hdrs.keys().any(|k| {
+                matches!(
+                    k.to_ascii_lowercase().as_str(),
+                    "authorization" | "proxy-authorization" | "cookie" | "cookie2"
+                )
+            }));
+            assert_eq!(
+                hdrs.get("Referer").map(String::as_str),
+                Some("https://origin-a.example:8443/watch")
+            );
+            assert_eq!(hdrs.get("X-Custom").map(String::as_str), Some("keep-me"));
+        }
     }
 }

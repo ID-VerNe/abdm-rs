@@ -196,7 +196,7 @@ pub fn evaluate_update_manifest(
             )
         }
     };
-    let html_url = non_empty(manifest.html_url).unwrap_or_else(|| {
+    let html_url = validate_release_html_url(&manifest.html_url).unwrap_or_else(|| {
         format!(
             "{}/tag/v{version}",
             UpdateEndpoints::default().releases_page
@@ -227,7 +227,10 @@ pub(crate) fn evaluate_release(release: GithubRelease, current: &str) -> Option<
     }
     let version = tag.trim_start_matches(['v', 'V']).to_string();
     let asset = select_installer_asset(&release.assets);
-    let html_url = non_empty(release.html_url.unwrap_or_default())
+    let html_url = release
+        .html_url
+        .as_deref()
+        .and_then(validate_release_html_url)
         .unwrap_or_else(|| format!("{}/tag/{tag}", UpdateEndpoints::default().releases_page));
     Some(UpdateInfo {
         version,
@@ -240,9 +243,30 @@ pub(crate) fn evaluate_release(release: GithubRelease, current: &str) -> Option<
     })
 }
 
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+fn validate_release_html_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return None;
+    }
+    if !parsed
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+    {
+        return None;
+    }
+    let expected_prefix = format!("/{GITHUB_REPO}/");
+    if !parsed.path().starts_with(&expected_prefix) {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Prefers the Inno Setup installer (`*setup*.exe`), then any `.exe` asset.

@@ -76,13 +76,29 @@ pub fn open_folder(path: &Path) -> WinResult<()> {
     shell_execute("explore", &path.to_string_lossy())
 }
 
-/// Open a URL using the default handler (`ShellExecuteW`).
-pub fn open_url(url: &str) -> WinResult<()> {
+/// Validate that `url` is a well-formed `http://` or `https://` URL with a non-empty host
+/// and no ASCII/Unicode control characters.
+fn validate_open_url(url: &str) -> WinResult<&str> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err(WinError::InvalidArgument(format!("Invalid URL: {url}")));
     }
-    shell_execute("open", trimmed)
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| WinError::InvalidArgument(format!("Invalid URL: {url}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(WinError::InvalidArgument(format!(
+            "Unsupported URL scheme (only http and https are allowed): {url}"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Open a URL using the default handler (`ShellExecuteW`).
+///
+/// Only `http://` and `https://` URLs with a non-empty host are permitted.
+pub fn open_url(url: &str) -> WinResult<()> {
+    let validated = validate_open_url(url)?;
+    shell_execute("open", validated)
 }
 
 #[cfg(windows)]
@@ -208,6 +224,37 @@ pub fn is_removable_storage(path: &Path) -> WinResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_url_rejects_non_http_and_allows_http_https() {
+        for bad in [
+            "",
+            "   ",
+            "file:///C:/inert/marker.txt",
+            r"\\127.0.0.1\share\marker.txt",
+            r"C:\Windows\System32\notepad.exe",
+            "ms-msdt:inert-marker",
+            "javascript:void(0)",
+            "ftp://example.com/file.bin",
+            "http://",
+            "https://example.com/\r\nX-Injected: 1",
+            "https://example.com/\0",
+        ] {
+            assert!(
+                matches!(open_url(bad), Err(WinError::InvalidArgument(_))),
+                "expected InvalidArgument for {bad:?}"
+            );
+        }
+
+        for good in [
+            "http://example.com",
+            "https://example.com/path?a=1#frag",
+            "  https://github.com/ID-VerNe/abdm-rs/releases  ",
+            "http://127.0.0.1:8080/test",
+        ] {
+            assert_eq!(validate_open_url(good).unwrap(), good.trim());
+        }
+    }
 
     #[test]
     fn explorer_select_arg_formatting_and_prefix_stripping() {

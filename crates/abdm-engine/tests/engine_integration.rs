@@ -1925,3 +1925,272 @@ async fn monitor_idle_pause_cached_index_and_lifecycle_updates() {
     monitor.stop();
     mgr.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn hls_strips_credentials_on_cross_origin_variants_init_map_and_segments() {
+    type CapturedRequests = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+    fn capture_headers(path: &str, headers: &HeaderMap, log: &CapturedRequests) {
+        let mut map = HashMap::new();
+        for (k, v) in headers {
+            if let Ok(s) = v.to_str() {
+                map.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+            }
+        }
+        log.lock().unwrap().push((path.to_string(), map));
+    }
+
+    let origin_a_reqs: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+    let origin_b_reqs: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+
+    // Spawn Origin B (third-party host) serving cross-origin variant, init map, and segment.
+    let b_reqs = Arc::clone(&origin_b_reqs);
+    let b_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b_addr = b_listener.local_addr().unwrap();
+    let origin_b = format!("http://{b_addr}");
+
+    let b_origin_clone = origin_b.clone();
+    let b_app = Router::new()
+        .route(
+            "/variant.m3u8",
+            get({
+                let log = Arc::clone(&b_reqs);
+                let origin_b = b_origin_clone.clone();
+                move |headers: HeaderMap| {
+                    let log = Arc::clone(&log);
+                    let origin_b = origin_b.clone();
+                    async move {
+                        capture_headers("/variant.m3u8", &headers, &log);
+                        let body = format!(
+                            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n\
+                             #EXT-X-MAP:URI=\"{origin_b}/init.mp4\"\n\
+                             #EXTINF:4.0,\n{origin_b}/seg0.ts\n#EXT-X-ENDLIST\n"
+                        );
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/init.mp4",
+            get({
+                let log = Arc::clone(&b_reqs);
+                move |headers: HeaderMap| {
+                    let log = Arc::clone(&log);
+                    async move {
+                        capture_headers("/init.mp4", &headers, &log);
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .body(Body::from(b"INIT".to_vec()))
+                            .unwrap()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/seg0.ts",
+            get({
+                let log = Arc::clone(&b_reqs);
+                move |headers: HeaderMap| {
+                    let log = Arc::clone(&log);
+                    async move {
+                        capture_headers("/seg0.ts", &headers, &log);
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .body(Body::from(b"SEG0".to_vec()))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(b_listener, b_app).await.unwrap();
+    });
+
+    // Spawn Origin A serving master playlist pointing to Origin B variant, plus a same-origin media playlist.
+    let a_reqs = Arc::clone(&origin_a_reqs);
+    let a_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a_addr = a_listener.local_addr().unwrap();
+    let origin_a = format!("http://{a_addr}");
+
+    let a_app = Router::new()
+        .route(
+            "/master.m3u8",
+            get({
+                let log = Arc::clone(&a_reqs);
+                let origin_b = origin_b.clone();
+                move |headers: HeaderMap| {
+                    let log = Arc::clone(&log);
+                    let origin_b = origin_b.clone();
+                    async move {
+                        capture_headers("/master.m3u8", &headers, &log);
+                        let body = format!(
+                            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\n{origin_b}/variant.m3u8\n"
+                        );
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/same-origin.m3u8",
+            get({
+                let log = Arc::clone(&a_reqs);
+                move |headers: HeaderMap| {
+                    let log = Arc::clone(&log);
+                    async move {
+                        capture_headers("/same-origin.m3u8", &headers, &log);
+                        let body = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg-same.ts\n#EXT-X-ENDLIST\n";
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/seg-same.ts",
+            get({
+                let log = Arc::clone(&a_reqs);
+                move |headers: HeaderMap| {
+                    let log = Arc::clone(&log);
+                    async move {
+                        capture_headers("/seg-same.ts", &headers, &log);
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .body(Body::from(b"SAME".to_vec()))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(a_listener, a_app).await.unwrap();
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mgr = DownloadManager::from_config(DownloadManagerConfig {
+        storage_paths: StoragePaths::new(tmp.path().join("data")),
+        settings: DownloadSettings::default(),
+        http_config: HttpClientConfig::default(),
+        retry_base_delay: Duration::from_millis(20),
+    })
+    .unwrap();
+    mgr.boot().await.unwrap();
+
+    // 1. Cross-origin HLS download (Origin A master -> Origin B variant, init.mp4, seg0.ts).
+    let mut cross_creds = HlsDownloadCredentials::new(format!("{origin_a}/master.m3u8"));
+    cross_creds.headers = Some(HashMap::from([
+        ("Cookie".into(), "session=INERT_COOKIE_MARKER".into()),
+        ("Authorization".into(), "Bearer INERT_BEARER_MARKER".into()),
+        ("X-Custom".into(), "keep-non-auth".into()),
+    ]));
+    cross_creds.username = Some("inert_user".into());
+    cross_creds.password = Some("INERT_BASIC_MARKER".into());
+
+    let cross_item = HlsDownloadItem::from_credentials(
+        cross_creds,
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "cross.ts",
+    );
+    let cross_id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Hls(cross_item)))
+        .await
+        .unwrap();
+    mgr.start(cross_id).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(cross_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert_eq!(
+        std::fs::read(out_dir.join("cross.ts")).unwrap(),
+        b"INITSEG0"
+    );
+
+    // Origin B must have served /variant.m3u8, /init.mp4, and /seg0.ts with ZERO auth/cookie headers.
+    {
+        let b_log = origin_b_reqs.lock().unwrap();
+        let paths: Vec<&str> = b_log.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(
+            paths.contains(&"/variant.m3u8"),
+            "missing /variant.m3u8: {paths:?}"
+        );
+        assert!(paths.contains(&"/init.mp4"), "missing /init.mp4: {paths:?}");
+        assert!(paths.contains(&"/seg0.ts"), "missing /seg0.ts: {paths:?}");
+        for (path, hdrs) in b_log.iter() {
+            for forbidden in ["cookie", "cookie2", "authorization", "proxy-authorization"] {
+                assert!(
+                    !hdrs.contains_key(forbidden),
+                    "origin B {path} leaked {forbidden}: {hdrs:?}"
+                );
+            }
+            assert_eq!(
+                hdrs.get("x-custom").map(String::as_str),
+                Some("keep-non-auth")
+            );
+        }
+    }
+
+    // 2. Same-origin HLS download retains Cookie and Basic Auth headers.
+    let mut same_creds = HlsDownloadCredentials::new(format!("{origin_a}/same-origin.m3u8"));
+    same_creds.headers = Some(HashMap::from([(
+        "Cookie".into(),
+        "session=INERT_COOKIE_MARKER".into(),
+    )]));
+    same_creds.username = Some("inert_user".into());
+    same_creds.password = Some("INERT_BASIC_MARKER".into());
+
+    let same_item = HlsDownloadItem::from_credentials(
+        same_creds,
+        0,
+        out_dir.to_string_lossy().into_owned(),
+        "same.ts",
+    );
+    let same_id = mgr
+        .add_download(NewDownloadItemProps::new(DownloadItem::Hls(same_item)))
+        .await
+        .unwrap();
+    mgr.start(same_id).await.unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(10), mgr.wait_for_download(same_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, DownloadManagerEvent::JobCompleted { .. }));
+    assert_eq!(std::fs::read(out_dir.join("same.ts")).unwrap(), b"SAME");
+
+    {
+        let a_log = origin_a_reqs.lock().unwrap();
+        let seg_same = a_log
+            .iter()
+            .find(|(p, _)| p == "/seg-same.ts")
+            .expect("expected same-origin segment request");
+        assert_eq!(
+            seg_same.1.get("cookie").map(String::as_str),
+            Some("session=INERT_COOKIE_MARKER")
+        );
+        assert!(
+            seg_same
+                .1
+                .get("authorization")
+                .is_some_and(|v| v.starts_with("Basic ")),
+            "expected Basic auth on same-origin segment, got: {:?}",
+            seg_same.1
+        );
+    }
+
+    mgr.shutdown().await.unwrap();
+}
