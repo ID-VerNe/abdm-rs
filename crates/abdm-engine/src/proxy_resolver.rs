@@ -1,6 +1,6 @@
 //! Shared proxy resolution, validation, and PAC evaluation cache.
 //!
-//! `abdm-core` owns the persisted [`ProxyData`] model; this module turns the
+//! `abdm-core` owns the persisted [`abdm_core::ProxyData`] model; this module turns the
 //! active [`ProxyStrategy`] into a concrete proxy route for a target URL.
 
 use std::collections::HashMap;

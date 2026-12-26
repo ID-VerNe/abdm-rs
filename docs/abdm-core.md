@@ -1,12 +1,12 @@
 # abdm-core 文档
 
-> 基于源码静态阅读（`crates/abdm-core/src` 全部 28 个 `.rs` 文件，不含 tests/），未运行任何测试或程序。文中所有行为描述均来自代码本身；与根 `README.md` 的差异在文末第 8 节说明。
+> 基于源码静态阅读（`crates/abdm-core/src` 全部 31 个 `.rs` 文件，不含 tests/），2026-12-26 按最新源码复核更新。文中所有行为描述均来自代码本身；与根 `README.md` 的差异在文末第 8 节说明。
 
 ## 1. Crate 职责总览
 
-`abdm-core` 是 abdm-rs workspace（5 crate，edition 2021）中的纯领域层 crate：**下载任务模型、原子 JSON 持久化、队列管理、分类、应用设置、代理配置与通用工具**。它不做任何网络请求、不碰 UI，也不直接操作下载文件本身（落盘由 abdm-engine 负责）。
+`abdm-core` 是 abdm-rs workspace（5 crate，edition 2021）中的纯领域层 crate：**下载任务模型、原子 JSON 持久化、队列管理、分类、应用设置、每主机下载规则、文件校验和、可移植路径变量、代理配置与通用工具**。它不做任何网络请求、不碰 UI，也不直接操作下载文件本身（落盘由 abdm-engine 负责）。
 
-外部依赖（`Cargo.toml`）：`tokio`、`serde`/`serde_json`、`thiserror`、`uuid`、`url`、`chrono`、`tracing`、`dirs`、`parking_lot`、`async-trait`、`base64`、`regex`。设计上大量类型标注「mirrors Kotlin …」，即对齐只读参考实现 `ab-download-manager`（Kotlin）的对应类型。
+外部依赖（`Cargo.toml`）：`tokio`、`serde`/`serde_json`、`thiserror`、`uuid`、`url`、`chrono`、`tracing`、`dirs`、`parking_lot`、`async-trait`、`base64`、`hex`、`md-5`、`regex`、`sha1`、`sha2`。设计上大量类型标注「mirrors Kotlin …」，即对齐只读参考实现 `ab-download-manager`（Kotlin）的对应类型。
 
 ## 2. 模块清单与依赖关系
 
@@ -50,9 +50,12 @@ flowchart TD
 | `download_item` | `download_item/{mod,item,status,credentials,settings}.rs` | 下载任务及其状态、凭据、运行时设置 |
 | `part` | `part.rs` | 分片/媒体分段模型与动态分片支持 |
 | `storage` | `storage/`（7 文件） | 原子 JSON 持久化层 |
-| `queue` | `queue/{mod,schedule}.rs` | 队列模型、队列管理器、定时调度 |
-| `category` | `category.rs` | 下载分类与自动归类 |
-| `settings` | `settings.rs` | 全局应用设置、按主机设置、默认路径 |
+| `queue` | `queue/{mod,schedule}.rs` | 队列模型（含 `PowerAction`）、队列管理器（含 `QueueChange` 广播）、定时调度 |
+| `category` | `category.rs` | 下载分类、自动归类与路径重定位（`rebase_*`） |
+| `checksum` | `checksum.rs` | 文件校验和解析、规范化、比对与流式计算（SHA-256 / SHA-512 / SHA-1 / MD5） |
+| `path_vars` | `path_vars.rs` | 可移植路径变量展开与收缩（`$DOWNLOAD` / `$HOME` / `~` / `%USERPROFILE%`） |
+| `per_host_settings` | `per_host_settings.rs` | 按主机下载规则匹配（精确优先于通配符）、校验与非破坏性应用到 `DownloadItem` |
+| `settings` | `settings.rs` | 全局应用设置、`PerHostSettingsItem` 数据结构、默认路径 |
 | `proxy` | `proxy.rs` | 代理配置模型 |
 | `utils` | `utils/`（6 文件） | 文件名提取、重复处理、限速器、通配符等 |
 
@@ -214,8 +217,10 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 ### 5.1 QueueModel 与常量（`queue/mod.rs`）
 
 - `DEFAULT_QUEUE_ID = 0`，`DEFAULT_QUEUE_NAME = "Main"`，`RESERVED_UNTIL_QUEUE_ID = 10`。
-- `QueueModel`：`id`、`name`、`max_concurrent`（默认 2，serde `maxConcurrent`）、`queue_items: Vec<DownloadId>`（有序的任务 id 列表）、`scheduled_times: ScheduleTimes`、`stop_queue_on_empty`。`is_main()` = id == 0。
-- `QueueEvent`（运行时事件，不序列化）：`QueueEndTimeReached`、`OnQueueBecomesEmpty`、`OnQueueStartTimeReached` —— 供上层（engine/app）按事件驱动定时启停。
+- `PowerAction`（`#[serde(rename_all = "camelCase")]`）：`None`（默认）/ `Shutdown` / `Sleep` / `Hibernate`；提供 `is_active()` 与 `severity()`（`Shutdown > Hibernate > Sleep > None`，用于并发触发时的去重升级）。
+- `QueueModel`：`id`、`name`、`max_concurrent`（默认 2，serde `maxConcurrent`）、`queue_items: Vec<DownloadId>`（有序的任务 id 列表）、`scheduled_times: ScheduleTimes`、`stop_queue_on_empty`、`power_action: PowerAction`（serde `onCompletionPowerAction`）。`is_main()` = id == 0。
+- `QueueEvent`（运行时事件，不序列化）：`QueueEndTimeReached`、`OnQueueBecomesEmpty`、`OnQueueStartTimeReached` —— 供上层（engine/app）按事件驱动定时启停与下载完成电源动作。
+- `QueueChange`（广播变更通知，容量 64）：`Reloaded`、`Added { queue_id }`、`Updated { queue_id }`、`Deleted { queue_id }`，由 `QueueManager::subscribe_changes()` 订阅，驱动后台队列调度器实时重建定时边界。
 
 ### 5.2 QueueManager
 
@@ -272,6 +277,27 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 - `ProxyStrategy`（tag = "strategy"）：`Direct` / `UseSystem` / `Manual(ProxyConfig)` / `ByScript { script_path }` —— 供实际网络层消费的最终形态。
 - `ProxyData`：持久化形态（`proxyMode` + `proxyWithRules` + `pac`），`to_strategy()` 按当前 mode 投影为 `ProxyStrategy`。`ProxyData::default()` 保持 `Direct`（对齐上游 Kotlin）；`ProxyData::install_default()` 使用 `ProxyMode::UseSystem`，作为全新安装/缺失 `proxy.json` 时的应用默认值。
 
+### 6.4 checksum.rs（文件校验和）
+
+- `ChecksumAlgorithm`：`Sha256`（默认）/ `Sha512` / `Sha1` / `Md5`；提供 `ALL`、`prefix()`、`display_name()`、`hex_len()`（64/128/40/32）、`from_prefix()`、`detect_from_hex_len()`。
+- `FileChecksum`：`parse(raw)` 支持带前缀（如 `sha256:<hex>`、`SHA-512: <hex>`）或按长度自动识别算法的纯十六进制串，规范化输出 `to_storage_string()`（`"<prefix>:<lowercase_hex>"`）。
+- `normalize_checksum_input(raw)`：空串返回 `Ok(None)`（清除已保存校验和），非空校验并规范化，供 `DownloadItem::file_checksum` 持久化使用。
+- `compare_checksum_expected(expected_input, computed_hex, computed_algorithm)`：大小写/空白不敏感比对预期值与计算摘要（空预期返回 `None`，算法或摘要不匹配返回 `Some(false)`）。
+- `compute_file_checksum(path, algorithm, cancel, on_progress)`：以固定 `CHECKSUM_BUFFER_SIZE`（64 KiB）异步流式读取文件并上报 `ChecksumProgress { bytes_read, total_bytes, percent }`，支持 `AtomicBool` 随时取消；缺失文件返回 `ChecksumError::FileMissing`。
+
+### 6.5 path_vars.rs（可移植路径变量）
+
+- 规范占位符常量：`DOWNLOADS_PATH_TOKEN = "$DOWNLOAD"`、`HOME_PATH_TOKEN = "$HOME"`。
+- `expand_path_vars(raw)`：展开前导 `$HOME`/`${HOME}`/`~`/`$USERPROFILE`/`%USERPROFILE%` 及 `$DOWNLOAD`/`${DOWNLOAD}`/`$DOWNLOADS`/`${DOWNLOADS}` 到绝对路径。
+- `contract_downloads_path` / `contract_home_path` / `normalize_portable_path`：把位于系统默认下载目录或用户主目录下的路径收缩为 `$DOWNLOAD\...` / `$HOME\...` 以便配置跨机器移植，外部路径保持不变。
+
+### 6.6 per_host_settings.rs（按主机下载规则）
+
+- `normalize_host_pattern` / `extract_url_host` / `host_wildcard_match`：大小写不敏感的整主机名匹配（`*` 匹配主机名内任意字符序列）。
+- `match_host_rule(rules, url)`：**精确主机规则优先于含 `*` 的通配符规则**，大小写不敏感匹配。
+- `validate_host_rule` / `validate_host_rules`：返回 `PerHostRuleValidationError`（`EmptyHost`、`DuplicateHost`、`ZeroThreadCount`、`InvalidSpeedLimit`）。
+- `apply_host_rule_to_download_item(item, rule)`：仅填充任务未显式设置的字段，**不覆盖**已有凭据、自定义 `Authorization`/`User-Agent` 头或显式线程数/限速值。
+
 ## 7. utils 工具函数（`utils/`）
 
 ### 7.1 file_name_extractor.rs
@@ -312,9 +338,7 @@ trait `DuplicateDownloadFilter`（`is_duplicate(&DownloadItem) -> bool`）+ `Dup
 
 ## 8. 与根 README 的核对结果
 
-README 的 abdm-core 一行（模块清单与「no networking or UI」定位）与源码一致，未发现实质性不符。两点补充观察（仅静态阅读/grep 得出）：
+README 的 `abdm-core` 行（模块清单与「no networking or UI」定位）与源码一致，未发现实质性不符。补充说明：
 
-1. **README 未提及队列 id 保留区**：`RESERVED_UNTIL_QUEUE_ID = 10`，`QueueManager::add_queue` 分配的新队列 id 从 ≥ 11 开始（`max(max_id, 10) + 1`），Main 队列为 id 0 且不可删除。README 无此细节，属文档缺口而非矛盾。
-2. **`percent-encoding` 依赖疑似未使用**：该 crate 在三处声明（根 `Cargo.toml`、`crates/abdm-core/Cargo.toml`、`crates/abdm-engine/Cargo.toml`），但 grep 两个 crate 的全部源码未见 `percent_encoding::` 路径引用（`file_name_extractor.rs` 的百分号解码为手写实现）。疑似冗余声明（仅基于 grep 静态推断，未跑 `cargo build` 验证是否有宏或间接使用）。
-
-其余模块行为（原子写入重试、每 id 锁、`last_id.txt` 自修复、跨午夜调度窗口等）README 未涉及细节，均以上文源码描述为准。
+- **队列 id 保留区**：`RESERVED_UNTIL_QUEUE_ID = 10`，`QueueManager::add_queue` 分配的新队列 id 从 ≥ 11 开始（`max(max_id, 10) + 1`），Main 队列为 id 0 且不可删除。
+- 其余模块细节（原子写入重试、每 id 锁、`last_id.txt` 自修复、跨午夜调度窗口、流式校验和、每主机规则优先级、可移植路径变量等）均以上文源码描述为准。
