@@ -27,6 +27,19 @@ impl TransactionalFileSaver {
     /// Performs blocking disk I/O and retry sleeps; invoke from a blocking thread
     /// (e.g. `tokio::task::spawn_blocking`) when called from async code.
     pub fn write_text(&self, file: &Path, text: &str) -> Result<()> {
+        self.write_text_inner(file, text, true)
+    }
+
+    /// Synchronously writes `text` to `file` via a temp file and atomic rename
+    /// without calling `sync_all()` on the file handle.
+    ///
+    /// Callers writing a batch of files into the same directory should follow up
+    /// with [`Self::sync_dir`] once after the batch completes.
+    pub fn write_text_unsynced(&self, file: &Path, text: &str) -> Result<()> {
+        self.write_text_inner(file, text, false)
+    }
+
+    fn write_text_inner(&self, file: &Path, text: &str, sync_file: bool) -> Result<()> {
         if let Some(parent) = file.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -43,7 +56,9 @@ impl TransactionalFileSaver {
             let mut tmp = File::create(&tmp_path)?;
             tmp.write_all(text.as_bytes())?;
             tmp.flush()?;
-            tmp.sync_all()?;
+            if sync_file {
+                tmp.sync_all()?;
+            }
             drop(tmp);
             rename_atomic_with_retry(&tmp_path, file)
         })();
@@ -58,6 +73,21 @@ impl TransactionalFileSaver {
                 }
             }
             return Err(CoreError::Io(err));
+        }
+        Ok(())
+    }
+
+    /// Flush directory metadata to disk on Unix; no-op on platforms where
+    /// directory handles do not support `sync_all` (e.g. Windows).
+    pub fn sync_dir(&self, dir: &Path) -> Result<()> {
+        #[cfg(unix)]
+        {
+            let handle = File::open(dir)?;
+            handle.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dir;
         }
         Ok(())
     }
@@ -77,6 +107,15 @@ impl TransactionalFileSaver {
             serde_json::to_string(value)?
         };
         self.write_text(file, &json)
+    }
+
+    pub fn write_object_unsynced<T: Serialize>(&self, file: &Path, value: &T) -> Result<()> {
+        let json = if self.pretty {
+            serde_json::to_string_pretty(value)?
+        } else {
+            serde_json::to_string(value)?
+        };
+        self.write_text_unsynced(file, &json)
     }
 
     pub fn read_object<T: DeserializeOwned>(&self, file: &Path) -> Result<Option<T>> {

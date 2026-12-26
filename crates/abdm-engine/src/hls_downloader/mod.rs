@@ -146,7 +146,7 @@ impl HlsDownloadJob {
                 }
             }
         } else {
-            revalidate_existing_segments(&destination, &segments);
+            revalidate_existing_segments(&destination, &segments).await;
         }
 
         if segments.read().iter().all(|s| s.is_completed()) {
@@ -506,6 +506,13 @@ impl DownloadJob for HlsDownloadJob {
                 .into_iter()
                 .map(|s| Arc::new(SegmentRuntime::new(s)))
                 .collect();
+        }
+        Ok(())
+    }
+
+    async fn boot_new(&self) -> EngineResult<()> {
+        if self.booted.swap(true, Ordering::AcqRel) {
+            return Ok(());
         }
         Ok(())
     }

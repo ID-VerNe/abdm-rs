@@ -7,7 +7,7 @@ use crate::error::{CoreError, Result};
 use crate::storage::QueueStorage;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -242,6 +242,65 @@ impl QueueManager {
         Ok(())
     }
 
+    /// Adds `download_ids` to `queue_id` in order under a single write lock, persisting once.
+    pub async fn add_batch_to_queue(
+        &self,
+        queue_id: i64,
+        download_ids: &[DownloadId],
+    ) -> Result<()> {
+        if download_ids.is_empty() {
+            if self.get_queue(queue_id).is_none() {
+                return Err(CoreError::NotFound(format!("queue {queue_id}")));
+            }
+            return Ok(());
+        }
+
+        let (modified_others, updated_target) = {
+            let mut queues = self.queues.write();
+            if !queues.iter().any(|q| q.id == queue_id) {
+                return Err(CoreError::NotFound(format!("queue {queue_id}")));
+            }
+
+            let id_set: HashSet<DownloadId> = download_ids.iter().copied().collect();
+            let mut modified_others = Vec::new();
+            let mut updated_target = None;
+
+            for q in queues.iter_mut() {
+                if q.id == queue_id {
+                    let mut existing: HashSet<DownloadId> = q.queue_items.iter().copied().collect();
+                    let before = q.queue_items.len();
+                    for &id in download_ids {
+                        if existing.insert(id) {
+                            q.queue_items.push(id);
+                        }
+                    }
+                    if q.queue_items.len() != before {
+                        updated_target = Some(q.clone());
+                    }
+                } else {
+                    let before = q.queue_items.len();
+                    q.queue_items.retain(|id| !id_set.contains(id));
+                    if q.queue_items.len() != before {
+                        modified_others.push(q.clone());
+                    }
+                }
+            }
+            (modified_others, updated_target)
+        };
+
+        for other in modified_others {
+            self.storage.update_queue(&other).await?;
+            let _ = self
+                .change_tx
+                .send(QueueChange::Updated { queue_id: other.id });
+        }
+        if let Some(target) = updated_target {
+            self.storage.update_queue(&target).await?;
+            let _ = self.change_tx.send(QueueChange::Updated { queue_id });
+        }
+        Ok(())
+    }
+
     pub async fn remove_from_queue(&self, queue_id: i64, download_id: DownloadId) -> Result<()> {
         self.update_queue(queue_id, |q| {
             q.queue_items.retain(|id| *id != download_id);
@@ -436,5 +495,69 @@ mod tests {
             reloaded.get_queue(q.id).unwrap().power_action,
             PowerAction::Shutdown
         );
+    }
+
+    #[tokio::test]
+    async fn add_batch_to_queue_persists_once_and_emits_single_update() {
+        use async_trait::async_trait;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SpyQueueStorage {
+            inner: FileQueueStorage,
+            update_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl QueueStorage for SpyQueueStorage {
+            async fn get_all_queues(&self) -> Result<Vec<QueueModel>> {
+                self.inner.get_all_queues().await
+            }
+            async fn get_all_queue_ids(&self) -> Result<Vec<i64>> {
+                self.inner.get_all_queue_ids().await
+            }
+            async fn get_queue(&self, id: i64) -> Result<QueueModel> {
+                self.inner.get_queue(id).await
+            }
+            async fn set_all_queues(&self, queues: &[QueueModel]) -> Result<()> {
+                self.inner.set_all_queues(queues).await
+            }
+            async fn delete_all_queues(&self) -> Result<()> {
+                self.inner.delete_all_queues().await
+            }
+            async fn add_queue(&self, queue: &QueueModel) -> Result<()> {
+                self.inner.add_queue(queue).await
+            }
+            async fn update_queue(&self, queue: &QueueModel) -> Result<()> {
+                self.update_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.update_queue(queue).await
+            }
+            async fn delete_queue(&self, id: i64) -> Result<()> {
+                self.inner.delete_queue(id).await
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let spy = Arc::new(SpyQueueStorage {
+            inner: FileQueueStorage::new(dir.path().to_path_buf(), TransactionalFileSaver::new()),
+            update_calls: AtomicUsize::new(0),
+        });
+        let mgr = QueueManager::new(spy.clone());
+        mgr.boot().await.unwrap();
+
+        let mut rx = mgr.subscribe_changes();
+        mgr.add_batch_to_queue(DEFAULT_QUEUE_ID, &[10, 20, 30, 20, 40])
+            .await
+            .unwrap();
+
+        assert_eq!(spy.update_calls.load(Ordering::SeqCst), 1);
+        let q = mgr.get_queue(DEFAULT_QUEUE_ID).unwrap();
+        assert_eq!(q.queue_items, vec![10, 20, 30, 40]);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            QueueChange::Updated {
+                queue_id: DEFAULT_QUEUE_ID
+            }
+        );
+        assert!(rx.try_recv().is_err());
     }
 }

@@ -35,6 +35,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+const AUTO_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
 /// Multi-connection HTTP download job.
 pub struct HttpDownloadJob {
     id: DownloadId,
@@ -140,22 +142,25 @@ impl HttpDownloadJob {
         parts: &RwLock<Vec<Arc<RangedPartState>>>,
         dest: &Arc<RwLock<SimpleDownloadDestination>>,
         id: DownloadId,
+        flush_file: bool,
     ) -> EngineResult<()> {
-        let dest_clone = Arc::clone(dest);
-        let flush_res = tokio::task::spawn_blocking(move || dest_clone.read().flush()).await;
-        match flush_res {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    download_id = id,
-                    "Failed to flush download file before saving state: {e}"
-                );
-            }
-            Err(e) => {
-                tracing::warn!(
-                    download_id = id,
-                    "Flush task panicked before saving state: {e}"
-                );
+        if flush_file {
+            let dest_clone = Arc::clone(dest);
+            let flush_res = tokio::task::spawn_blocking(move || dest_clone.read().flush()).await;
+            match flush_res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        download_id = id,
+                        "Failed to flush download file before saving state: {e}"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        download_id = id,
+                        "Flush task panicked before saving state: {e}"
+                    );
+                }
             }
         }
         let item_snap = DownloadItem::Http(item.read().clone());
@@ -163,6 +168,35 @@ impl HttpDownloadJob {
             list: clone_parts_snapshot(parts),
         };
         persist_item_and_parts(ctx, save_lock, id, item_snap, parts_snap).await
+    }
+
+    async fn persist_periodic_if_changed(
+        ctx: &JobContext,
+        save_lock: &AsyncMutex<()>,
+        item: &RwLock<HttpDownloadItem>,
+        parts: &RwLock<Vec<Arc<RangedPartState>>>,
+        id: DownloadId,
+        last_saved: &mut Option<(HttpDownloadItem, Vec<abdm_core::RangedPart>)>,
+    ) -> EngineResult<bool> {
+        let item_snap = item.read().clone();
+        let parts_snap = clone_parts_snapshot(parts);
+        if let Some((prev_item, prev_parts)) = last_saved.as_ref() {
+            if prev_item == &item_snap && prev_parts == &parts_snap {
+                return Ok(false);
+            }
+        }
+        persist_item_and_parts(
+            ctx,
+            save_lock,
+            id,
+            DownloadItem::Http(item_snap.clone()),
+            Parts::Ranged {
+                list: parts_snap.clone(),
+            },
+        )
+        .await?;
+        *last_saved = Some((item_snap, parts_snap));
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -381,9 +415,16 @@ impl HttpDownloadJob {
             }
 
             if content_len == 0 {
-                let _ =
-                    Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id)
-                        .await;
+                let _ = Self::persist_state_inner(
+                    &ctx,
+                    &save_lock,
+                    &item,
+                    &parts,
+                    &destination,
+                    id,
+                    true,
+                )
+                .await;
                 Self::finish_completed(
                     &item,
                     &status,
@@ -407,29 +448,39 @@ impl HttpDownloadJob {
             }
             *status.write() = DownloadJobStatus::Downloading;
             let _ =
-                Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id).await;
+                Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &destination, id, true)
+                    .await;
+            let initial_saved_snapshot = Some((item.read().clone(), clone_parts_snapshot(&parts)));
             let _ = ctx
                 .event_tx
                 .send(JobEvent::Started(DownloadItem::Http(item.read().clone())));
 
             let auto_save_cancel = cancel.child_token();
             let auto_save_handle = {
-                let (ctx, save_lock, item, parts, dest, token) = (
+                let (ctx, save_lock, item, parts, token) = (
                     ctx.clone(),
                     Arc::clone(&save_lock),
                     Arc::clone(&item),
                     Arc::clone(&parts),
-                    Arc::clone(&destination),
                     auto_save_cancel.clone(),
                 );
                 tokio::spawn(async move {
-                    let mut interval = tokio::time::interval(Duration::from_secs(1));
+                    let mut last_saved = initial_saved_snapshot;
+                    let mut interval = tokio::time::interval(AUTO_SAVE_INTERVAL);
                     interval.tick().await;
                     loop {
                         tokio::select! {
                             () = token.cancelled() => break,
                             _ = interval.tick() => {
-                                let _ = Self::persist_state_inner(&ctx, &save_lock, &item, &parts, &dest, id).await;
+                                let _ = Self::persist_periodic_if_changed(
+                                    &ctx,
+                                    &save_lock,
+                                    &item,
+                                    &parts,
+                                    id,
+                                    &mut last_saved,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -552,6 +603,7 @@ impl HttpDownloadJob {
                         &parts,
                         &destination,
                         id,
+                        true,
                     )
                     .await;
                 }
@@ -583,7 +635,7 @@ impl HttpDownloadJob {
                 }
                 DownloadItem::Http(it.clone())
             },
-            Self::persist_state_inner(ctx, save_lock, item, parts, dest, id),
+            Self::persist_state_inner(ctx, save_lock, item, parts, dest, id, true),
         )
         .await;
     }
@@ -612,7 +664,7 @@ impl HttpDownloadJob {
                 it.status = DownloadStatus::Error;
                 DownloadItem::Http(it.clone())
             },
-            Self::persist_state_inner(ctx, save_lock, item, parts, dest, id),
+            Self::persist_state_inner(ctx, save_lock, item, parts, dest, id, true),
         )
         .await;
     }
@@ -659,7 +711,8 @@ impl HttpDownloadJob {
 
         *status.write() = DownloadJobStatus::Finished;
         is_active.store(false, Ordering::Release);
-        if let Err(e) = Self::persist_state_inner(ctx, save_lock, item, parts, dest, id).await {
+        if let Err(e) = Self::persist_state_inner(ctx, save_lock, item, parts, dest, id, true).await
+        {
             tracing::error!(
                 download_id = id,
                 error = %e,
@@ -738,6 +791,14 @@ impl DownloadJob for HttpDownloadJob {
                 *self.supports_concurrent.write() = Some(true);
             }
         }
+        Ok(())
+    }
+
+    async fn boot_new(&self) -> EngineResult<()> {
+        if self.booted.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        self.rebuild_destination();
         Ok(())
     }
 
@@ -921,7 +982,146 @@ impl DownloadJob for HttpDownloadJob {
             &self.parts,
             &self.destination,
             self.id,
+            true,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abdm_core::{
+        DownloadListStorage, DownloadSettings, HttpDownloadCredentials, PartListStorage, RangedPart,
+    };
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::mpsc;
+
+    struct CountingDownloadStorage {
+        updates: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl DownloadListStorage for CountingDownloadStorage {
+        async fn get_all(&self) -> abdm_core::Result<Vec<DownloadItem>> {
+            Ok(Vec::new())
+        }
+        async fn get_by_id(&self, _id: DownloadId) -> abdm_core::Result<Option<DownloadItem>> {
+            Ok(None)
+        }
+        async fn add(&self, _item: &DownloadItem) -> abdm_core::Result<()> {
+            Ok(())
+        }
+        async fn update(&self, _item: &DownloadItem) -> abdm_core::Result<()> {
+            self.updates.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn remove_by_id(&self, _id: DownloadId) -> abdm_core::Result<()> {
+            Ok(())
+        }
+        async fn get_last_id(&self) -> abdm_core::Result<DownloadId> {
+            Ok(0)
+        }
+        async fn next_id(&self) -> abdm_core::Result<DownloadId> {
+            Ok(1)
+        }
+    }
+
+    struct CountingPartStorage {
+        writes: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PartListStorage for CountingPartStorage {
+        async fn get_parts(&self, _id: DownloadId) -> abdm_core::Result<Option<Parts>> {
+            Ok(None)
+        }
+        async fn set_parts(&self, _id: DownloadId, _parts: &Parts) -> abdm_core::Result<()> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn remove_parts(&self, _id: DownloadId) -> abdm_core::Result<()> {
+            Ok(())
+        }
+        async fn clear(&self) -> abdm_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn persist_periodic_if_changed_skips_unchanged_ticks_and_writes_on_progress() {
+        let dl_store = Arc::new(CountingDownloadStorage {
+            updates: AtomicUsize::new(0),
+        });
+        let part_store = Arc::new(CountingPartStorage {
+            writes: AtomicUsize::new(0),
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = JobContext {
+            download_storage: dl_store.clone(),
+            part_storage: part_store.clone(),
+            global_speed_limiter: SpeedLimiter::new(0),
+            download_data_folder: PathBuf::from("."),
+            settings: Arc::new(RwLock::new(DownloadSettings::default())),
+            retry_base_delay: Duration::from_millis(10),
+            event_tx: tx,
+        };
+        let save_lock = AsyncMutex::new(());
+        let item = RwLock::new(HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new("https://example.com/file.bin"),
+            7,
+            ".",
+            "file.bin",
+        ));
+        let part = Arc::new(RangedPartState::new(RangedPart::new(0, Some(999)), 1024));
+        let parts = RwLock::new(vec![Arc::clone(&part)]);
+
+        let mut last_saved = Some((item.read().clone(), clone_parts_snapshot(&parts)));
+
+        // Unchanged tick must skip both item and part writes.
+        let saved = HttpDownloadJob::persist_periodic_if_changed(
+            &ctx,
+            &save_lock,
+            &item,
+            &parts,
+            7,
+            &mut last_saved,
+        )
+        .await
+        .unwrap();
+        assert!(!saved);
+        assert_eq!(dl_store.updates.load(Ordering::SeqCst), 0);
+        assert_eq!(part_store.writes.load(Ordering::SeqCst), 0);
+
+        // Advancing part progress triggers exactly one metadata write.
+        part.split.advance_current(256);
+        let saved = HttpDownloadJob::persist_periodic_if_changed(
+            &ctx,
+            &save_lock,
+            &item,
+            &parts,
+            7,
+            &mut last_saved,
+        )
+        .await
+        .unwrap();
+        assert!(saved);
+        assert_eq!(dl_store.updates.load(Ordering::SeqCst), 1);
+        assert_eq!(part_store.writes.load(Ordering::SeqCst), 1);
+
+        // Subsequent unchanged tick is skipped again.
+        let saved = HttpDownloadJob::persist_periodic_if_changed(
+            &ctx,
+            &save_lock,
+            &item,
+            &parts,
+            7,
+            &mut last_saved,
+        )
+        .await
+        .unwrap();
+        assert!(!saved);
+        assert_eq!(dl_store.updates.load(Ordering::SeqCst), 1);
+        assert_eq!(part_store.writes.load(Ordering::SeqCst), 1);
     }
 }

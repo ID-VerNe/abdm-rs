@@ -11,6 +11,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 #[cfg(windows)]
 use std::os::windows::fs::FileExt;
 
@@ -155,9 +157,9 @@ pub fn check_disk_space(dir: &Path, required_bytes: u64) -> EngineResult<()> {
 
 /// Thread-safe positioned writer backed by a shared `File` handle.
 ///
-/// On Windows, uses lock-free `FileExt::seek_write` (OS-level offset writes) so
-/// multiple part workers can write disjoint byte ranges concurrently without
-/// clobbering each other's file cursor.
+/// Uses lock-free OS-level positioned writes (`FileExt::seek_write` on Windows,
+/// `FileExt::write_all_at` on Unix) so multiple part workers can write disjoint
+/// byte ranges concurrently without clobbering each other's file cursor.
 pub struct SimpleDownloadDestination {
     output_file: Mutex<PathBuf>,
     write_file: Mutex<PathBuf>,
@@ -166,7 +168,7 @@ pub struct SimpleDownloadDestination {
     use_sparse_file: bool,
     expected_size: Mutex<i64>,
     file_handle: Mutex<Option<Arc<File>>>,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     write_lock: Mutex<()>,
 }
 
@@ -190,7 +192,7 @@ impl SimpleDownloadDestination {
             use_sparse_file,
             expected_size: Mutex::new(-1),
             file_handle: Mutex::new(None),
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, unix)))]
             write_lock: Mutex::new(()),
         }
     }
@@ -395,7 +397,13 @@ impl SimpleDownloadDestination {
             Ok(())
         }
 
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            file.write_all_at(data, offset)?;
+            Ok(())
+        }
+
+        #[cfg(not(any(windows, unix)))]
         {
             use std::io::{Seek, SeekFrom};
             let _g = self.write_lock.lock();
@@ -520,6 +528,10 @@ impl SegmentedDownloadDestination {
         &self.temp_dir
     }
 
+    pub fn append_mode(&self) -> bool {
+        self.append_mode
+    }
+
     pub fn output_file(&self) -> PathBuf {
         self.output_file.lock().clone()
     }
@@ -530,6 +542,12 @@ impl SegmentedDownloadDestination {
 
     pub fn ensure_temp_dir(&self) -> EngineResult<()> {
         fs::create_dir_all(&self.temp_dir)?;
+        Ok(())
+    }
+
+    /// Asynchronously ensure `temp_dir` exists using `tokio::fs`.
+    pub async fn ensure_temp_dir_async(temp_dir: &Path) -> EngineResult<()> {
+        tokio::fs::create_dir_all(temp_dir).await?;
         Ok(())
     }
 
@@ -547,6 +565,24 @@ impl SegmentedDownloadDestination {
         Ok(opts.open(path)?)
     }
 
+    /// Asynchronously open a segment file for writing using `tokio::fs`.
+    pub async fn open_segment_writer_async(
+        temp_dir: &Path,
+        segment_id: i64,
+        append_mode: bool,
+    ) -> EngineResult<tokio::fs::File> {
+        Self::ensure_temp_dir_async(temp_dir).await?;
+        let path = temp_dir.join(segment_id.to_string());
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        if append_mode {
+            opts.append(true);
+        } else {
+            opts.truncate(true);
+        }
+        Ok(opts.open(path).await?)
+    }
+
     pub fn is_segment_valid(&self, segment_id: i64) -> bool {
         self.segment_path(segment_id).exists()
     }
@@ -561,6 +597,19 @@ impl SegmentedDownloadDestination {
         let p = self.segment_path(segment_id);
         if p.exists() {
             let _ = fs::remove_file(p);
+        }
+    }
+
+    /// Asynchronously remove a segment file using `tokio::fs`, ignoring `NotFound`.
+    pub async fn remove_segment_async(temp_dir: &Path, segment_id: i64) {
+        let path = temp_dir.join(segment_id.to_string());
+        if let Err(e) = tokio::fs::remove_file(&path).await {
+            if e.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(
+                    path = %path.display(),
+                    "Failed to remove HLS segment file: {e}"
+                );
+            }
         }
     }
 

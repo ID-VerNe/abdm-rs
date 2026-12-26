@@ -143,7 +143,7 @@ impl AbdmApp {
             AddAction::AddToQueue => Some(state.queue_id.unwrap_or(DEFAULT_QUEUE_ID)),
             _ => state.queue_id,
         };
-        let entries: Vec<(String, NewDownloadItemProps, Option<i64>)> = state
+        let (props_list, cat_ids): (Vec<NewDownloadItemProps>, Vec<Option<i64>>) = state
             .batch_items
             .iter()
             .filter(|row| row.selected)
@@ -171,11 +171,11 @@ impl AbdmApp {
                         ..Default::default()
                     },
                 };
-                (folder, props, row.category_id)
+                (props, row.category_id)
             })
-            .collect();
+            .unzip();
 
-        if entries.is_empty() {
+        if props_list.is_empty() {
             return;
         }
 
@@ -184,20 +184,15 @@ impl AbdmApp {
         let repaint_ctx = ctx.clone();
 
         self.rt.spawn(async move {
-            let mut added_items = Vec::with_capacity(entries.len());
+            let mut added_items = Vec::with_capacity(props_list.len());
             let mut failed = 0usize;
             let mut start_failed = 0usize;
             let mut waiting = 0usize;
             let mut first_error: Option<String> = None;
 
-            for (folder, props, cat_id) in entries {
-                if let Err(e) = std::fs::create_dir_all(&folder) {
-                    tracing::warn!(
-                        folder = %folder,
-                        "Failed to create download destination folder: {e}"
-                    );
-                }
-                match mgr.add_download(props).await {
+            let results = mgr.add_downloads_batch(props_list).await;
+            for (res, cat_id) in results.into_iter().zip(cat_ids) {
+                match res {
                     Ok(id) => {
                         if matches!(action, AddAction::StartNow) {
                             match mgr.start(id).await {
