@@ -1,6 +1,6 @@
 # `abdm-bridge` crate 文档
 
-> 本文档基于对 `crates/abdm-bridge/src` 全部源码的静态阅读（`lib.rs`、`backend.rs`、`client.rs`、`error.rs`、`http_server.rs`、`models.rs`、`native_messaging/{mod,messages,stdio,router,host,manifest}.rs`），未做运行时实测。Kotlin 侧文件名引用来自源码注释与 `crates/abdm-bridge/README.md`，未对照 Kotlin 仓库源码逐行核实。
+> 本文档基于对 `crates/abdm-bridge/src` 全部 14 个源码文件的静态阅读（`lib.rs`、`backend.rs`、`client.rs`、`error.rs`、`http_server.rs`、`models.rs`、`native_messaging/{mod,messages,stdio,router,host,manifest,extension_install,registry}.rs`），2026-12-26 按最新源码复核更新。Kotlin 侧文件名引用来自源码注释与 `crates/abdm-bridge/README.md`，未对照 Kotlin 仓库源码逐行核实。
 
 ## 1. Crate 职责
 
@@ -20,7 +20,7 @@
 | `http_server` | `src/http_server.rs` | `axum` REST 服务器，对齐 Kotlin `integration/server/.../Endpoints.kt` |
 | `client` | `src/client.rs` | `BridgeClient`（HTTP 客户端）与 `HttpBackendAdapter` |
 | `error` | `src/error.rs` | `BridgeError` 错误枚举 |
-| `native_messaging` | `src/native_messaging/*` | stdio 帧协议、消息信封、路由、主机循环、manifest 安装 |
+| `native_messaging` | `src/native_messaging/*` | stdio 帧协议、消息信封、路由、主机循环、manifest 安装、Chrome/Edge 外部扩展 HKCU 注册（`extension_install.rs`）与注册表封装（`registry.rs`） |
 
 顶层常量（`lib.rs`）：
 
@@ -285,6 +285,13 @@ JSON 字段一律 camelCase（`#[serde(rename_all = "camelCase")]`）。
 - `uninstall_manifests(&config)`：删除各浏览器注册表子键；Chromium 系 manifest 文件仅在没有其他浏览器注册表键仍指向它时删除（遍历 `Browser::ALL` 核对默认值）；Firefox manifest 文件直接删除。
 - `query_manifest_status(&config)`：返回每个浏览器的 `ManifestStatus { browser, manifest_path, manifest_exists, registry_key, registry_value }`；`is_installed()` 当且仅当文件存在且注册表默认值与该文件路径一致。注册表读写不存在时按 `None`/幂等处理，不报错。
 - 非 Windows 平台三个注册表函数均返回 `BridgeError::UnsupportedPlatform`。
+
+### 6.5 Chrome/Edge 外部扩展 HKCU 注册（`extension_install.rs`、`registry.rs`）
+
+- 官方扩展 ID：`bbobopahenonfdgjgaleledndnnfhooj`，Chrome 应用商店更新地址：`https://clients2.google.com/service/update2/crx`。
+- 针对 Chrome 与 Edge，在 `HKCU\SOFTWARE\{Google\Chrome,Microsoft\Edge}\Extensions\bbobopahenonfdgjgaleledndnnfhooj` 下写入 `REG_SZ update_url`，不使用企业策略也不把浏览器标记为受管理；浏览器实时监听该注册表键并提示用户启用官方商店扩展。
+- 卸载时仅删除 `update_url` 匹配 Chrome Web Store 的外部注册项，避免误删其他来源配置；同时提供状态查询 API 供设置页展示当前注册状态。
+- 同样支持 `registry_root` 覆盖（`Software\ABDM-rs-Test-<uuid>`）以隔离自动化测试；非 Windows 平台返回 `BridgeError::UnsupportedPlatform`。
 
 ## 7. 错误类型（`error.rs`）
 

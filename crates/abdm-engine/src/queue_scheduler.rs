@@ -25,7 +25,7 @@ const DEFAULT_MAX_SLEEP_CHUNK: Duration = Duration::from_secs(30);
 const DEFAULT_CLOCK_JUMP_THRESHOLD_MS: i64 = 5_000;
 const DEFAULT_STALE_BOUNDARY_GRACE_MS: i64 = 60_000;
 
-/// Wall-clock and local-schedule abstraction used by [`QueueScheduler`].
+/// Wall-clock and local-schedule abstraction used by the background queue scheduler.
 pub trait SchedulerClock: Send + Sync {
     /// Current wall-clock epoch time in milliseconds.
     fn now_ms(&self) -> i64;
@@ -56,7 +56,7 @@ impl SchedulerClock for SystemClock {
     }
 }
 
-/// Tuning parameters for [`QueueScheduler`].
+/// Tuning parameters for the background queue scheduler owned by [`DownloadManager`].
 #[derive(Clone)]
 pub struct SchedulerConfig {
     pub clock: Arc<dyn SchedulerClock>,
