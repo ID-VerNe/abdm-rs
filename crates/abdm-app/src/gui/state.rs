@@ -710,11 +710,7 @@ impl AbdmApp {
                     }
                     needs_refresh = true;
                 }
-                UiIncomingEvent::DownloadError {
-                    id: _,
-                    name,
-                    reason,
-                } => {
+                UiIncomingEvent::DownloadError { name, reason } => {
                     let now = std::time::Instant::now();
                     let no_sound =
                         super::notifications::should_suppress_balloon_sound(&self.settings);

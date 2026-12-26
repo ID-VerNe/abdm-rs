@@ -208,6 +208,7 @@ pub struct RowSummary {
     pub error_message: Option<String>,
 }
 
+#[cfg(test)]
 pub fn filter_and_sort_rows<'a>(
     rows: &'a [RowSummary],
     filter: &SidebarFilter,

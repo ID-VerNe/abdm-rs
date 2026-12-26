@@ -116,7 +116,6 @@ fn map_manager_event(ev: DownloadManagerEvent) -> Option<crate::backend::UiIncom
         }
         DownloadManagerEvent::JobError { item, reason, .. } => {
             Some(crate::backend::UiIncomingEvent::DownloadError {
-                id: item.id(),
                 name: item.name().to_string(),
                 reason,
             })
@@ -1165,8 +1164,7 @@ mod tests {
             context: ctx.clone(),
             reason: "connection reset".into(),
         }) {
-            Some(crate::backend::UiIncomingEvent::DownloadError { id, name, reason }) => {
-                assert_eq!(id, 42);
+            Some(crate::backend::UiIncomingEvent::DownloadError { name, reason }) => {
                 assert_eq!(name, "file.zip");
                 assert_eq!(reason, "connection reset");
             }

@@ -123,7 +123,6 @@ pub enum UiIncomingEvent {
         folder: String,
     },
     DownloadError {
-        id: DownloadId,
         name: String,
         reason: String,
     },
