@@ -105,6 +105,9 @@ impl AbdmApp {
                             &label,
                             p,
                         );
+                        if resp.clicked() {
+                            self.explicit_sort = false;
+                        }
                         resp.context_menu(|ui| {
                             if running {
                                 if ui

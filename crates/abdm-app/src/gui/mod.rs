@@ -4,6 +4,7 @@ mod checksum_dialog;
 mod delete_confirm;
 mod download_table;
 mod edit_download_dialog;
+mod notifications;
 mod per_host_rules_dialog;
 mod power_countdown_dialog;
 mod progress_dialog;
@@ -38,7 +39,7 @@ use abdm_engine::{
 use abdm_win::appearance::{is_system_dark_mode, system_locale};
 use abdm_win::keep_awake::KeepAwakeGuard;
 use abdm_win::single_instance::{SingleInstanceGuard, WakeEvent, WakeListener};
-use abdm_win::tray::{TrayCommand, TrayIcon};
+use abdm_win::tray::{TrayCommand, TrayIcon, TrayMenuState};
 use eframe::egui;
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Runtime;
@@ -57,6 +58,7 @@ use category_dialog::CategoryDialogState;
 use checksum_dialog::{ChecksumDialogState, ChecksumWindowMeta};
 use delete_confirm::{ConfirmActionState, DeleteConfirmState};
 use edit_download_dialog::{EditDialogState, EditDialogWindowMeta};
+use notifications::NotificationDispatcher;
 use per_host_rules_dialog::PerHostRulesDialogState;
 use power_countdown_dialog::PowerCountdownWindowMeta;
 use progress_dialog::ProgressWindowMeta;
@@ -101,6 +103,29 @@ fn instance_mutex_name(data_dir: Option<&Path>) -> String {
 
 fn instance_wake_name(data_dir: Option<&Path>) -> String {
     format!("{WAKE_EVENT_NAME}{}", instance_scope_suffix(data_dir))
+}
+
+fn map_manager_event(ev: DownloadManagerEvent) -> Option<crate::backend::UiIncomingEvent> {
+    match ev {
+        DownloadManagerEvent::JobCompleted { item, .. } => {
+            Some(crate::backend::UiIncomingEvent::DownloadCompleted {
+                id: item.id(),
+                name: item.name().to_string(),
+                folder: item.folder().to_string(),
+            })
+        }
+        DownloadManagerEvent::JobError { item, reason, .. } => {
+            Some(crate::backend::UiIncomingEvent::DownloadError {
+                id: item.id(),
+                name: item.name().to_string(),
+                reason,
+            })
+        }
+        DownloadManagerEvent::JobRemoved { item, .. } => {
+            Some(crate::backend::UiIncomingEvent::DownloadRemoved { id: item.id() })
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +191,7 @@ pub struct AbdmApp {
     focus_search_requested: bool,
     sort_col: SortColumn,
     sort_order: SortOrder,
+    explicit_sort: bool,
     selection: SelectionState,
     scroll_to_selected: bool,
     snapshot: MonitorSnapshot,
@@ -200,6 +226,8 @@ pub struct AbdmApp {
     tray_icon: Option<TrayIcon>,
     tray_init_attempted: bool,
     tray_commands: Arc<Mutex<Vec<TrayCommand>>>,
+    last_tray_menu_state: TrayMenuState,
+    notifications: NotificationDispatcher,
     tray_hidden: bool,
     pending_hide_to_tray: bool,
     tray_balloon_pending: bool,
@@ -373,18 +401,12 @@ impl AbdmApp {
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => queue_open = false,
                     },
                     ev = manager_rx.recv(), if manager_open => match ev {
-                        Ok(DownloadManagerEvent::JobCompleted { item, .. }) => {
-                            queue_ui_events.push(crate::backend::UiIncomingEvent::DownloadCompleted {
-                                id: item.id(),
-                                name: item.name().to_string(),
-                            });
+                        Ok(ev) => {
+                            if let Some(ui_ev) = map_manager_event(ev) {
+                                queue_ui_events.push(ui_ev);
+                            }
                         }
-                        Ok(DownloadManagerEvent::JobRemoved { item, .. }) => {
-                            queue_ui_events.push(crate::backend::UiIncomingEvent::DownloadRemoved {
-                                id: item.id(),
-                            });
-                        }
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => manager_open = false,
                     },
                 }
@@ -454,6 +476,7 @@ impl AbdmApp {
             focus_search_requested: false,
             sort_col: SortColumn::DateAdded,
             sort_order: SortOrder::Desc,
+            explicit_sort: false,
             selection: SelectionState::default(),
             scroll_to_selected: false,
             snapshot: MonitorSnapshot::default(),
@@ -488,6 +511,8 @@ impl AbdmApp {
             tray_icon: None,
             tray_init_attempted: false,
             tray_commands,
+            last_tray_menu_state: TrayMenuState::default(),
+            notifications: NotificationDispatcher::new(),
             tray_hidden: false,
             pending_hide_to_tray: false,
             tray_balloon_pending: false,
@@ -659,6 +684,46 @@ impl AbdmApp {
         });
     }
 
+    pub(super) fn spawn_pause_all(&self) {
+        let mgr = Arc::clone(&self.manager);
+        let ui_events = self.ui_events.clone();
+        self.rt.spawn(async move {
+            match mgr.pause_all().await {
+                Ok(()) => ui_events.push(crate::backend::UiIncomingEvent::RefreshSnapshot),
+                Err(e) => ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                    message: format!("{e}"),
+                    refresh_snapshot: true,
+                }),
+            }
+        });
+    }
+
+    pub(super) fn spawn_resume_all(&self) {
+        let mgr = Arc::clone(&self.manager);
+        let ui_events = self.ui_events.clone();
+        self.rt.spawn(async move {
+            match mgr.resume_all().await {
+                Ok(()) => ui_events.push(crate::backend::UiIncomingEvent::RefreshSnapshot),
+                Err(e) => ui_events.push(crate::backend::UiIncomingEvent::ErrorToast {
+                    message: format!("{e}"),
+                    refresh_snapshot: true,
+                }),
+            }
+        });
+    }
+
+    pub(super) fn toggle_speed_limit(&mut self) {
+        let limited = self.settings.use_speed_limit != abdm_core::SpeedLimitMode::Disabled;
+        self.settings.use_speed_limit = if limited {
+            abdm_core::SpeedLimitMode::Disabled
+        } else {
+            abdm_core::SpeedLimitMode::Enabled
+        };
+        self.manager
+            .limit_global_speed(self.settings.effective_global_speed_limit());
+        self.persist_settings();
+    }
+
     pub(super) fn spawn_start_queue(&self, queue_id: i64) {
         let mgr = Arc::clone(&self.manager);
         let ui_events = self.ui_events.clone();
@@ -787,12 +852,17 @@ impl eframe::App for AbdmApp {
             self.snapshot = mon.snapshot();
         }
         self.handle_incoming_events(ctx);
+        self.flush_pending_notifications();
         self.handle_delete_results(ctx);
         self.handle_batch_add_results(ctx);
         self.update_keep_awake();
         self.tick_update_scheduler(ctx);
 
         let (rows, filtered_indices) = self.get_or_rebuild_rows();
+        let can_pause_all = rows.iter().any(|row| row.status.can_be_paused());
+        let can_resume_all = rows.iter().any(|row| row.status.can_be_resumed());
+        self.sync_tray_menu_state(can_pause_all, can_resume_all);
+
         let filtered: Vec<&crate::view_model::RowSummary> =
             filtered_indices.iter().map(|&idx| &rows[idx]).collect();
         let visible_ids: Vec<DownloadId> = filtered.iter().map(|row| row.id).collect();
@@ -804,7 +874,7 @@ impl eframe::App for AbdmApp {
             .copied()
             .filter(|row| self.selection.contains(row.id))
             .collect();
-        self.render_toolbar(ctx, &selected_rows);
+        self.render_toolbar(ctx, &selected_rows, can_pause_all, can_resume_all);
         self.render_status_bar(ctx, rows.len());
         self.render_sidebar(ctx, &rows);
         self.render_table(ctx, &rows, &filtered);
@@ -834,7 +904,7 @@ impl eframe::App for AbdmApp {
             .checksum_dialog
             .as_ref()
             .is_some_and(|d| d.needs_fast_repaint());
-        let repaint_interval = if self.snapshot.active_count > 0
+        let mut repaint_interval = if self.snapshot.active_count > 0
             || add_needs_fast_repaint
             || edit_needs_fast_repaint
             || checksum_needs_fast_repaint
@@ -845,6 +915,12 @@ impl eframe::App for AbdmApp {
         } else {
             Duration::from_millis(750)
         };
+        if let Some(delay) = self
+            .notifications
+            .next_flush_delay(std::time::Instant::now())
+        {
+            repaint_interval = repaint_interval.min(delay);
+        }
         ctx.request_repaint_after(repaint_interval);
     }
 
@@ -1057,5 +1133,49 @@ mod tests {
             instance_wake_name(Some(a.path())),
             instance_wake_name(Some(b.path()))
         );
+    }
+
+    #[test]
+    fn map_manager_event_forwards_completed_error_and_removed() {
+        use abdm_core::{
+            DownloadItem, DownloadItemContext, HttpDownloadCredentials, HttpDownloadItem,
+        };
+        let item = DownloadItem::Http(HttpDownloadItem::from_credentials(
+            HttpDownloadCredentials::new("https://example.com/file.zip"),
+            42,
+            "C:\\Downloads",
+            "file.zip",
+        ));
+        let ctx = DownloadItemContext::default();
+
+        match map_manager_event(DownloadManagerEvent::JobCompleted {
+            item: item.clone(),
+            context: ctx.clone(),
+        }) {
+            Some(crate::backend::UiIncomingEvent::DownloadCompleted { id, name, folder }) => {
+                assert_eq!(id, 42);
+                assert_eq!(name, "file.zip");
+                assert_eq!(folder, "C:\\Downloads");
+            }
+            other => panic!("expected DownloadCompleted, got {other:?}"),
+        }
+
+        match map_manager_event(DownloadManagerEvent::JobError {
+            item: item.clone(),
+            context: ctx.clone(),
+            reason: "connection reset".into(),
+        }) {
+            Some(crate::backend::UiIncomingEvent::DownloadError { id, name, reason }) => {
+                assert_eq!(id, 42);
+                assert_eq!(name, "file.zip");
+                assert_eq!(reason, "connection reset");
+            }
+            other => panic!("expected DownloadError, got {other:?}"),
+        }
+
+        assert!(matches!(
+            map_manager_event(DownloadManagerEvent::JobRemoved { item, context: ctx }),
+            Some(crate::backend::UiIncomingEvent::DownloadRemoved { id: 42 })
+        ));
     }
 }

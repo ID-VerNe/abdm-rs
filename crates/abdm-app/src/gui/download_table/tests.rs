@@ -52,6 +52,7 @@ fn table_builder_emits_row_text_shapes_for_completed_items() {
             category_id: None,
             category_name: s.common.none.to_string(),
             queue_id: None,
+            queue_position: None,
             error_message: None,
         },
         RowSummary {
@@ -68,6 +69,7 @@ fn table_builder_emits_row_text_shapes_for_completed_items() {
             category_id: None,
             category_name: s.common.none.to_string(),
             queue_id: None,
+            queue_position: None,
             error_message: None,
         },
     ];

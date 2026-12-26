@@ -98,14 +98,7 @@ impl AbdmApp {
                         if status_chip_button(ui, &label, limited, s.status_bar.limit_tooltip, p)
                             .clicked()
                         {
-                            self.settings.use_speed_limit = if limited {
-                                SpeedLimitMode::Disabled
-                            } else {
-                                SpeedLimitMode::Enabled
-                            };
-                            self.manager
-                                .limit_global_speed(self.settings.effective_global_speed_limit());
-                            self.persist_settings();
+                            self.toggle_speed_limit();
                         }
 
                         // Browser bridge pill: sits left of the speed-limit chip with

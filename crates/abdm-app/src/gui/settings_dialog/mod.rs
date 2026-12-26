@@ -297,6 +297,7 @@ impl AbdmApp {
                                         ui,
                                         &mut draft,
                                         validation.folder_error,
+                                        &validation.sound_errors,
                                         &update_status,
                                         update_busy,
                                         s,

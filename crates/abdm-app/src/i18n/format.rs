@@ -960,4 +960,39 @@ impl Strings {
             Locale::ZhCn => format!("无法保存校验和：{err}"),
         }
     }
+
+    pub fn fmt_queue_items_tab(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("{} ({count})", self.queue.tab_items),
+            Locale::ZhCn => format!("{}（{count}）", self.queue.tab_items),
+        }
+    }
+
+    pub fn fmt_queue_stale_item(&self, id: i64) -> String {
+        match self.locale {
+            Locale::En => format!("Download #{id}"),
+            Locale::ZhCn => format!("下载 #{id}"),
+        }
+    }
+
+    pub fn fmt_notify_completed_batch(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("{count} downloads completed."),
+            Locale::ZhCn => format!("{count} 个下载任务已完成。"),
+        }
+    }
+
+    pub fn fmt_notify_error_body(&self, name: &str, reason: &str) -> String {
+        match self.locale {
+            Locale::En => format!("{name}: {reason}"),
+            Locale::ZhCn => format!("{name}：{reason}"),
+        }
+    }
+
+    pub fn fmt_notify_error_batch(&self, count: usize) -> String {
+        match self.locale {
+            Locale::En => format!("{count} downloads failed."),
+            Locale::ZhCn => format!("{count} 个下载任务失败。"),
+        }
+    }
 }

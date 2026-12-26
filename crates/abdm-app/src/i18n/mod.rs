@@ -49,6 +49,8 @@ mod tests {
         assert_non_empty("toolbar.add_url", s.toolbar.add_url);
         assert_non_empty("toolbar.resume", s.toolbar.resume);
         assert_non_empty("toolbar.pause", s.toolbar.pause);
+        assert_non_empty("toolbar.resume_all", s.toolbar.resume_all);
+        assert_non_empty("toolbar.pause_all", s.toolbar.pause_all);
         assert_non_empty("toolbar.delete", s.toolbar.delete);
         assert_non_empty("toolbar.move_to_queue", s.toolbar.move_to_queue);
         assert_non_empty("toolbar.remove_from_queue", s.toolbar.remove_from_queue);
@@ -124,6 +126,8 @@ mod tests {
         assert_non_empty("table.menu_copy_link", s.table.menu_copy_link);
         assert_non_empty("table.menu_edit_link", s.table.menu_edit_link);
         assert_non_empty("table.menu_details", s.table.menu_details);
+        assert_non_empty("table.menu_move_up", s.table.menu_move_up);
+        assert_non_empty("table.menu_move_down", s.table.menu_move_down);
         assert_non_empty("table.menu_reset", s.table.menu_reset);
         assert_non_empty("table.menu_delete", s.table.menu_delete);
 
@@ -442,6 +446,10 @@ mod tests {
         assert_non_empty("settings.section_startup", s.settings.section_startup);
         assert_non_empty("settings.section_display", s.settings.section_display);
         assert_non_empty(
+            "settings.section_notifications",
+            s.settings.section_notifications,
+        );
+        assert_non_empty(
             "settings.section_concurrency",
             s.settings.section_concurrency,
         );
@@ -469,6 +477,26 @@ mod tests {
             "settings.show_progress_dialog",
             s.settings.show_progress_dialog,
         );
+        assert_non_empty(
+            "settings.show_completion_dialog",
+            s.settings.show_completion_dialog,
+        );
+        assert_non_empty(
+            "settings.show_completion_dialog_hint",
+            s.settings.show_completion_dialog_hint,
+        );
+        assert_non_empty("settings.notification_sound", s.settings.notification_sound);
+        assert_non_empty(
+            "settings.notification_sound_hint",
+            s.settings.notification_sound_hint,
+        );
+        assert_non_empty("settings.sound_success", s.settings.sound_success);
+        assert_non_empty("settings.sound_error", s.settings.sound_error);
+        assert_non_empty("settings.sound_general", s.settings.sound_general);
+        assert_non_empty("settings.sound_placeholder", s.settings.sound_placeholder);
+        assert_non_empty("settings.sound_test", s.settings.sound_test);
+        assert_non_empty("settings.sound_invalid", s.settings.sound_invalid);
+        assert_non_empty("settings.sound_filter_wav", s.settings.sound_filter_wav);
         assert_non_empty("settings.use_average_speed", s.settings.use_average_speed);
         assert_non_empty("settings.max_concurrent", s.settings.max_concurrent);
         assert_non_empty("settings.default_threads", s.settings.default_threads);
@@ -658,6 +686,12 @@ mod tests {
             "queue.err_cannot_delete_main",
             s.queue.err_cannot_delete_main,
         );
+        assert_non_empty("queue.tab_settings", s.queue.tab_settings);
+        assert_non_empty("queue.tab_items", s.queue.tab_items);
+        assert_non_empty("queue.items_empty", s.queue.items_empty);
+        assert_non_empty("queue.move_up", s.queue.move_up);
+        assert_non_empty("queue.move_down", s.queue.move_down);
+        assert_non_empty("queue.remove_item", s.queue.remove_item);
 
         assert_non_empty("category.title_new", s.category.title_new);
         assert_non_empty("category.title_edit", s.category.title_edit);
@@ -735,9 +769,16 @@ mod tests {
         // Tray
         assert_non_empty("tray.tooltip", s.tray.tooltip);
         assert_non_empty("tray.show_window", s.tray.show_window);
+        assert_non_empty("tray.add_from_clipboard", s.tray.add_from_clipboard);
+        assert_non_empty("tray.pause_all", s.tray.pause_all);
+        assert_non_empty("tray.resume_all", s.tray.resume_all);
+        assert_non_empty("tray.speed_limit", s.tray.speed_limit);
+        assert_non_empty("tray.settings", s.tray.settings);
         assert_non_empty("tray.exit", s.tray.exit);
         assert_non_empty("tray.balloon_title", s.tray.balloon_title);
         assert_non_empty("tray.balloon_body", s.tray.balloon_body);
+        assert_non_empty("tray.notify_completed_title", s.tray.notify_completed_title);
+        assert_non_empty("tray.notify_error_title", s.tray.notify_error_title);
 
         // Power
         assert_non_empty("power.after_completion", s.power.after_completion);
