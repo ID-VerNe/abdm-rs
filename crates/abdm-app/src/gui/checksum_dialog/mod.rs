@@ -4,15 +4,21 @@ mod tests;
 mod view;
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use abdm_core::{compute_file_checksum, ChecksumError, DownloadId, DownloadStatus};
+use abdm_core::{
+    compute_file_checksum, ChecksumAlgorithm, ChecksumError, DownloadId, DownloadStatus,
+};
 use tokio::sync::mpsc;
 
 use super::add_download_dialog::centered_dialog_position;
 use super::{AbdmApp, ToastKind};
 use state::ChecksumWorkerEvent;
-pub(super) use state::{ChecksumDialogState, ChecksumItemState, ChecksumItemStatus};
+pub(super) use state::{
+    ChecksumAlgorithmMode, ChecksumDialogState, ChecksumItemState, ChecksumItemStatus,
+};
 
 const CHECKSUM_DIALOG_DEFAULT_SIZE: egui::Vec2 = egui::Vec2::new(680.0, 480.0);
 const CHECKSUM_DIALOG_MIN_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 340.0);
@@ -103,11 +109,35 @@ impl AbdmApp {
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (cancel_flag, targets) = state.prepare_for_run(rx);
-        let algorithm = state.algorithm;
+        self.spawn_checksum_worker(ctx, cancel_flag, targets, tx);
+    }
+
+    pub(super) fn start_single_item_checksum_verification(
+        &self,
+        ctx: &egui::Context,
+        state: &mut ChecksumDialogState,
+        id: DownloadId,
+        algorithm: ChecksumAlgorithm,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let Some((cancel_flag, target)) = state.prepare_for_single_item_run(id, algorithm, rx)
+        else {
+            return;
+        };
+        self.spawn_checksum_worker(ctx, cancel_flag, vec![target], tx);
+    }
+
+    fn spawn_checksum_worker(
+        &self,
+        ctx: &egui::Context,
+        cancel_flag: Arc<AtomicBool>,
+        targets: Vec<(DownloadId, PathBuf, ChecksumAlgorithm)>,
+        tx: mpsc::UnboundedSender<ChecksumWorkerEvent>,
+    ) {
         let repaint_ctx = ctx.clone();
 
         self.rt.spawn(async move {
-            for (id, path) in targets {
+            for (id, path, algorithm) in targets {
                 if cancel_flag.load(Ordering::Relaxed) {
                     let _ = tx.send(ChecksumWorkerEvent::Canceled { id });
                     break;

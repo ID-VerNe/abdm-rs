@@ -840,6 +840,40 @@ impl Strings {
         }
     }
 
+    pub fn fmt_batch_row_removed(&self, name: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Removed \"{name}\" from the batch list."),
+            Locale::ZhCn => format!("已从批量列表中移除“{name}”。"),
+        }
+    }
+
+    pub fn fmt_batch_collision_tooltip(&self, path: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Duplicate destination path: {path}"),
+            Locale::ZhCn => format!("保存路径冲突：{path}"),
+        }
+    }
+
+    pub fn fmt_batch_collision_banner(
+        &self,
+        colliding_rows: usize,
+        strategy: abdm_core::OnDuplicateStrategy,
+    ) -> String {
+        let hint = match strategy {
+            abdm_core::OnDuplicateStrategy::AddNumber => {
+                self.add_dialog.dup_strategy_hint_add_number
+            }
+            abdm_core::OnDuplicateStrategy::Override => self.add_dialog.dup_strategy_hint_override,
+            abdm_core::OnDuplicateStrategy::Abort => self.add_dialog.dup_strategy_hint_abort,
+        };
+        match self.locale {
+            Locale::En => format!(
+                "{colliding_rows} selected item(s) resolve to the same destination path. {hint}"
+            ),
+            Locale::ZhCn => format!("有 {colliding_rows} 个已选项目指向相同的保存路径。{hint}"),
+        }
+    }
+
     pub fn power_action_label(&self, action: abdm_core::PowerAction) -> &'static str {
         match action {
             abdm_core::PowerAction::None => self.power.action_none,
@@ -958,6 +992,26 @@ impl Strings {
         match self.locale {
             Locale::En => format!("Could not save checksum: {err}"),
             Locale::ZhCn => format!("无法保存校验和：{err}"),
+        }
+    }
+
+    pub fn fmt_checksum_algorithm_mismatch_detail(&self, expected: &str, computed: &str) -> String {
+        match self.locale {
+            Locale::En => {
+                format!(
+                    "Expected checksum uses {expected}, but the file was hashed with {computed}."
+                )
+            }
+            Locale::ZhCn => {
+                format!("预期校验和为 {expected}，但当前文件按 {computed} 计算。")
+            }
+        }
+    }
+
+    pub fn fmt_checksum_recheck_with(&self, algorithm: &str) -> String {
+        match self.locale {
+            Locale::En => format!("Re-check with {algorithm}"),
+            Locale::ZhCn => format!("改用 {algorithm} 重新校验"),
         }
     }
 

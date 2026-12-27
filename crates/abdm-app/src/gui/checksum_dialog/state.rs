@@ -3,10 +3,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use abdm_core::{
-    compare_checksum_expected, normalize_checksum_input, ChecksumAlgorithm, ChecksumParseError,
-    ChecksumProgress, DownloadId, DownloadItem, FileChecksum,
+    compare_checksum_expected, normalize_checksum_input, ChecksumAlgorithm, ChecksumComparison,
+    ChecksumParseError, ChecksumProgress, DownloadId, DownloadItem, FileChecksum,
 };
 use tokio::sync::mpsc;
+
+/// Window-level algorithm selection for the Checksum Verification dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::gui) enum ChecksumAlgorithmMode {
+    /// Resolve each item's algorithm from its expected checksum (falling back to SHA-256).
+    #[default]
+    Auto,
+    /// Force a single algorithm across all items.
+    Fixed(ChecksumAlgorithm),
+}
+
+impl ChecksumAlgorithmMode {
+    pub fn resolve_for_item(self, item: &ChecksumItemState) -> ChecksumAlgorithm {
+        match self {
+            Self::Fixed(algo) => algo,
+            Self::Auto => FileChecksum::parse(&item.expected_input)
+                .map(|c| c.algorithm)
+                .unwrap_or(ChecksumAlgorithm::Sha256),
+        }
+    }
+}
 
 /// Per-file verification status displayed in the Checksum Verification window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,10 +40,28 @@ pub(in crate::gui) enum ChecksumItemStatus {
     },
     Matches,
     DoesNotMatch,
-    /// Hash was computed successfully, and no expected checksum was provided.
+    /// Expected checksum specifies a different algorithm than the computed digest.
+    AlgorithmMismatch {
+        expected: ChecksumAlgorithm,
+        computed: ChecksumAlgorithm,
+    },
+    /// Hash was computed successfully, and no valid expected checksum was provided.
     Computed,
     MissingFile,
     Error(String),
+}
+
+fn status_from_comparison(cmp: ChecksumComparison) -> ChecksumItemStatus {
+    match cmp {
+        ChecksumComparison::Matches => ChecksumItemStatus::Matches,
+        ChecksumComparison::DoesNotMatch => ChecksumItemStatus::DoesNotMatch,
+        ChecksumComparison::AlgorithmMismatch { expected, computed } => {
+            ChecksumItemStatus::AlgorithmMismatch { expected, computed }
+        }
+        ChecksumComparison::NoExpected | ChecksumComparison::InvalidExpected => {
+            ChecksumItemStatus::Computed
+        }
+    }
 }
 
 /// Events streamed from the background checksum worker back to the GUI.
@@ -108,21 +147,19 @@ impl ChecksumItemState {
             self.status,
             ChecksumItemStatus::Matches
                 | ChecksumItemStatus::DoesNotMatch
+                | ChecksumItemStatus::AlgorithmMismatch { .. }
                 | ChecksumItemStatus::Computed
         ) {
             return;
         }
-        self.status = match compare_checksum_expected(&self.expected_input, hex, algo) {
-            Some(true) => ChecksumItemStatus::Matches,
-            Some(false) => ChecksumItemStatus::DoesNotMatch,
-            None => ChecksumItemStatus::Computed,
-        };
+        self.status =
+            status_from_comparison(compare_checksum_expected(&self.expected_input, hex, algo));
     }
 }
 
 /// Top-level state for the standalone Checksum Verification window.
 pub(in crate::gui) struct ChecksumDialogState {
-    pub algorithm: ChecksumAlgorithm,
+    pub algorithm_mode: ChecksumAlgorithmMode,
     pub items: Vec<ChecksumItemState>,
     pub is_running: bool,
     pub cancel_flag: Arc<AtomicBool>,
@@ -133,9 +170,8 @@ impl ChecksumDialogState {
     pub fn from_items(items: Vec<DownloadItem>) -> Self {
         let item_states: Vec<ChecksumItemState> =
             items.iter().map(ChecksumItemState::from_item).collect();
-        let algorithm = infer_initial_algorithm(&item_states);
         Self {
-            algorithm,
+            algorithm_mode: ChecksumAlgorithmMode::Auto,
             items: item_states,
             is_running: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -153,11 +189,11 @@ impl ChecksumDialogState {
             .any(|i| i.computed_hex.is_some() || !matches!(i.status, ChecksumItemStatus::Idle))
     }
 
-    pub fn set_algorithm(&mut self, algorithm: ChecksumAlgorithm) {
-        if self.algorithm == algorithm || self.is_running {
+    pub fn set_algorithm_mode(&mut self, mode: ChecksumAlgorithmMode) {
+        if self.algorithm_mode == mode || self.is_running {
             return;
         }
-        self.algorithm = algorithm;
+        self.algorithm_mode = mode;
         for item in &mut self.items {
             item.computed_hex = None;
             item.computed_algorithm = None;
@@ -172,21 +208,48 @@ impl ChecksumDialogState {
     pub(super) fn prepare_for_run(
         &mut self,
         rx: mpsc::UnboundedReceiver<ChecksumWorkerEvent>,
-    ) -> (Arc<AtomicBool>, Vec<(DownloadId, PathBuf)>) {
+    ) -> (
+        Arc<AtomicBool>,
+        Vec<(DownloadId, PathBuf, ChecksumAlgorithm)>,
+    ) {
         self.cancel_running();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Arc::clone(&cancel_flag);
         self.event_rx = Some(rx);
         self.is_running = true;
 
+        let mode = self.algorithm_mode;
         let mut targets = Vec::with_capacity(self.items.len());
         for item in &mut self.items {
+            let algo = mode.resolve_for_item(item);
             item.computed_hex = None;
             item.computed_algorithm = None;
             item.status = ChecksumItemStatus::Idle;
-            targets.push((item.id, item.file_path.clone()));
+            targets.push((item.id, item.file_path.clone(), algo));
         }
         (cancel_flag, targets)
+    }
+
+    pub(super) fn prepare_for_single_item_run(
+        &mut self,
+        id: DownloadId,
+        algorithm: ChecksumAlgorithm,
+        rx: mpsc::UnboundedReceiver<ChecksumWorkerEvent>,
+    ) -> Option<(Arc<AtomicBool>, (DownloadId, PathBuf, ChecksumAlgorithm))> {
+        if self.is_running {
+            return None;
+        }
+        let item = self.items.iter_mut().find(|i| i.id == id)?;
+        item.computed_hex = None;
+        item.computed_algorithm = None;
+        item.status = ChecksumItemStatus::Idle;
+        let target = (item.id, item.file_path.clone(), algorithm);
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.cancel_flag = Arc::clone(&cancel_flag);
+        self.event_rx = Some(rx);
+        self.is_running = true;
+        Some((cancel_flag, target))
     }
 
     pub fn poll_events(&mut self) -> bool {
@@ -221,15 +284,11 @@ impl ChecksumDialogState {
             }
             ChecksumWorkerEvent::Completed { id, checksum } => {
                 if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-                    let status = match compare_checksum_expected(
+                    let status = status_from_comparison(compare_checksum_expected(
                         &item.expected_input,
                         &checksum.value,
                         checksum.algorithm,
-                    ) {
-                        Some(true) => ChecksumItemStatus::Matches,
-                        Some(false) => ChecksumItemStatus::DoesNotMatch,
-                        None => ChecksumItemStatus::Computed,
-                    };
+                    ));
                     item.computed_hex = Some(checksum.value);
                     item.computed_algorithm = Some(checksum.algorithm);
                     item.status = status;
@@ -266,24 +325,4 @@ impl ChecksumDialogState {
             }
         }
     }
-}
-
-/// If all items with a valid saved checksum agree on one algorithm, select it automatically;
-/// otherwise default to SHA-256.
-fn infer_initial_algorithm(items: &[ChecksumItemState]) -> ChecksumAlgorithm {
-    let mut detected: Option<ChecksumAlgorithm> = None;
-    for item in items {
-        let Some(saved) = item.saved_checksum.as_deref() else {
-            continue;
-        };
-        let Ok(parsed) = FileChecksum::parse(saved) else {
-            continue;
-        };
-        match detected {
-            None => detected = Some(parsed.algorithm),
-            Some(prev) if prev == parsed.algorithm => {}
-            Some(_) => return ChecksumAlgorithm::Sha256,
-        }
-    }
-    detected.unwrap_or(ChecksumAlgorithm::Sha256)
 }

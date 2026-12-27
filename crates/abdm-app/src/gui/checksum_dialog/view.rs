@@ -1,4 +1,4 @@
-use abdm_core::ChecksumAlgorithm;
+use abdm_core::{ChecksumAlgorithm, DownloadId};
 use egui::RichText;
 
 use super::super::widgets::{
@@ -8,7 +8,7 @@ use super::super::widgets::{
 };
 use super::super::{AbdmApp, ToastKind};
 use super::{
-    checksum_dialog_viewport_id, ChecksumItemState, ChecksumItemStatus,
+    checksum_dialog_viewport_id, ChecksumAlgorithmMode, ChecksumItemState, ChecksumItemStatus,
     CHECKSUM_DIALOG_DEFAULT_SIZE, CHECKSUM_DIALOG_MIN_SIZE,
 };
 use crate::i18n::Strings;
@@ -46,6 +46,11 @@ fn status_badge_style(
             p.error,
             p.error_bg,
         ),
+        ChecksumItemStatus::AlgorithmMismatch { .. } => (
+            s.checksum.status_algorithm_mismatch.to_string(),
+            p.warning,
+            p.warning_bg,
+        ),
         ChecksumItemStatus::Computed => (s.checksum.status_computed.to_string(), p.info, p.info_bg),
         ChecksumItemStatus::MissingFile => (
             s.checksum.status_missing_file.to_string(),
@@ -56,15 +61,28 @@ fn status_badge_style(
     }
 }
 
-enum CardAction {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CardAction {
     SaveExpected(usize),
     CopyComputed(String),
+    RecheckItem {
+        id: DownloadId,
+        algorithm: ChecksumAlgorithm,
+    },
 }
 
-fn render_item_card(
+fn algorithm_mode_label(mode: ChecksumAlgorithmMode, s: &Strings) -> &'static str {
+    match mode {
+        ChecksumAlgorithmMode::Auto => s.checksum.algorithm_auto,
+        ChecksumAlgorithmMode::Fixed(algo) => algo.display_name(),
+    }
+}
+
+pub(super) fn render_item_card(
     ui: &mut egui::Ui,
     idx: usize,
     item: &mut ChecksumItemState,
+    is_running: bool,
     s: &Strings,
     p: ThemePalette,
     actions: &mut Vec<CardAction>,
@@ -168,28 +186,25 @@ fn render_item_card(
             form_error_label(ui, err, p);
         }
 
-        // Computed hash row + Copy button.
+        // Computed hash row + inline algorithm name + Copy button.
         if let Some(hex) = &item.computed_hex {
             ui.add_space(4.0);
-            let algo_label = item
+            let computed_heading = item
                 .computed_algorithm
                 .map(|a| format!("{} ({})", s.checksum.computed_label, a.display_name()))
                 .unwrap_or_else(|| s.checksum.computed_label.to_string());
             ui.horizontal(|ui| {
                 ui.add_sized(
-                    [74.0, 22.0],
-                    egui::Label::new(
-                        RichText::new(s.checksum.computed_label)
-                            .small()
-                            .color(p.muted),
-                    ),
+                    [136.0, 22.0],
+                    egui::Label::new(RichText::new(&computed_heading).small().color(p.muted)),
                 )
-                .on_hover_text(&algo_label);
+                .on_hover_text(&computed_heading);
+                let computed_w = (ui.available_width() - 78.0).max(120.0);
                 let mut readonly_hex = hex.clone();
                 ui.add(
                     egui::TextEdit::singleline(&mut readonly_hex)
                         .code_editor()
-                        .desired_width(input_w)
+                        .desired_width(computed_w)
                         .interactive(true),
                 )
                 .on_hover_text(hex);
@@ -201,7 +216,9 @@ fn render_item_card(
                 }
             });
 
-            if matches!(item.status, ChecksumItemStatus::Computed) {
+            if matches!(item.status, ChecksumItemStatus::Computed)
+                && item.expected_input.trim().is_empty()
+            {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(s.checksum.no_expected_hint)
@@ -212,6 +229,48 @@ fn render_item_card(
         }
 
         match &item.status {
+            ChecksumItemStatus::AlgorithmMismatch { expected, computed } => {
+                let expected = *expected;
+                let computed = *computed;
+                ui.add_space(6.0);
+                let detail = s.fmt_checksum_algorithm_mismatch_detail(
+                    expected.display_name(),
+                    computed.display_name(),
+                );
+                let recheck_lbl = s.fmt_checksum_recheck_with(expected.display_name());
+                let mut recheck_clicked = false;
+                egui::Frame::NONE
+                    .fill(p.warning_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, p.warning.linear_multiply(0.45)))
+                    .corner_radius(egui::CornerRadius::same(
+                        crate::theme::CONTROL_CORNER_RADIUS,
+                    ))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&detail).color(p.warning)).wrap(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if secondary_button_enabled(ui, &recheck_lbl, !is_running, p)
+                                        .clicked()
+                                    {
+                                        recheck_clicked = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+                if recheck_clicked {
+                    actions.push(CardAction::RecheckItem {
+                        id: item.id,
+                        algorithm: expected,
+                    });
+                }
+            }
             ChecksumItemStatus::MissingFile => {
                 ui.add_space(6.0);
                 inline_banner(
@@ -264,7 +323,7 @@ impl AbdmApp {
         let mut closed_by_os = false;
         let mut start_clicked = false;
         let mut cancel_check_clicked = false;
-        let mut selected_algo = state.algorithm;
+        let mut selected_mode = state.algorithm_mode;
         let mut card_actions: Vec<CardAction> = Vec::new();
         let mut focus_frames = self.focus_checksum_dialog_frames;
         let mut sent_focus = false;
@@ -322,13 +381,18 @@ impl AbdmApp {
                             egui::ComboBox::from_id_salt("checksum_algo_combo")
                                 .selected_text(optical_button_text(
                                     ui,
-                                    selected_algo.display_name(),
+                                    algorithm_mode_label(selected_mode, s),
                                 ))
                                 .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut selected_mode,
+                                        ChecksumAlgorithmMode::Auto,
+                                        optical_button_text(ui, s.checksum.algorithm_auto),
+                                    );
                                     for algo in ChecksumAlgorithm::ALL {
                                         ui.selectable_value(
-                                            &mut selected_algo,
-                                            algo,
+                                            &mut selected_mode,
+                                            ChecksumAlgorithmMode::Fixed(algo),
                                             optical_button_text(ui, algo.display_name()),
                                         );
                                     }
@@ -337,22 +401,32 @@ impl AbdmApp {
                     });
                     ui.add_space(8.0);
 
+                    let is_running = state.is_running;
                     egui::ScrollArea::vertical()
                         .id_salt("checksum_items_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for (idx, item) in state.items.iter_mut().enumerate() {
-                                render_item_card(ui, idx, item, s, p, &mut card_actions);
+                                render_item_card(
+                                    ui,
+                                    idx,
+                                    item,
+                                    is_running,
+                                    s,
+                                    p,
+                                    &mut card_actions,
+                                );
                                 ui.add_space(8.0);
                             }
                         });
                 });
         });
 
-        if selected_algo != state.algorithm {
-            state.set_algorithm(selected_algo);
+        if selected_mode != state.algorithm_mode {
+            state.set_algorithm_mode(selected_mode);
         }
 
+        let mut single_recheck: Option<(DownloadId, ChecksumAlgorithm)> = None;
         for action in card_actions {
             match action {
                 CardAction::SaveExpected(idx) => {
@@ -364,6 +438,9 @@ impl AbdmApp {
                     ctx.copy_text(hex);
                     self.set_toast(ToastKind::Success, s.toast.checksum_copied);
                 }
+                CardAction::RecheckItem { id, algorithm } => {
+                    single_recheck = Some((id, algorithm));
+                }
             }
         }
 
@@ -372,6 +449,9 @@ impl AbdmApp {
             ctx.request_repaint();
         } else if start_clicked {
             self.start_checksum_verification(ctx, &mut state);
+            ctx.request_repaint();
+        } else if let Some((id, algorithm)) = single_recheck {
+            self.start_single_item_checksum_verification(ctx, &mut state, id, algorithm);
             ctx.request_repaint();
         }
 

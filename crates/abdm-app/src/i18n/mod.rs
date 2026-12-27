@@ -236,6 +236,30 @@ mod tests {
         assert_non_empty("add_dialog.col_url", s.add_dialog.col_url);
         assert_non_empty("add_dialog.col_category", s.add_dialog.col_category);
         assert_non_empty("add_dialog.col_folder", s.add_dialog.col_folder);
+        assert_non_empty(
+            "add_dialog.remove_row_tooltip",
+            s.add_dialog.remove_row_tooltip,
+        );
+        assert_non_empty(
+            "add_dialog.row_invalid_url_tooltip",
+            s.add_dialog.row_invalid_url_tooltip,
+        );
+        assert_non_empty(
+            "add_dialog.row_empty_folder_tooltip",
+            s.add_dialog.row_empty_folder_tooltip,
+        );
+        assert_non_empty(
+            "add_dialog.dup_strategy_hint_add_number",
+            s.add_dialog.dup_strategy_hint_add_number,
+        );
+        assert_non_empty(
+            "add_dialog.dup_strategy_hint_override",
+            s.add_dialog.dup_strategy_hint_override,
+        );
+        assert_non_empty(
+            "add_dialog.dup_strategy_hint_abort",
+            s.add_dialog.dup_strategy_hint_abort,
+        );
         assert_non_empty("add_dialog.empty_batch_hint", s.add_dialog.empty_batch_hint);
         assert_non_empty(
             "add_dialog.err_no_items_selected",
@@ -810,6 +834,7 @@ mod tests {
         assert_non_empty("progress.verify_checksum", s.progress.verify_checksum);
         assert_non_empty("checksum.title", s.checksum.title);
         assert_non_empty("checksum.algorithm", s.checksum.algorithm);
+        assert_non_empty("checksum.algorithm_auto", s.checksum.algorithm_auto);
         assert_non_empty("checksum.check_all", s.checksum.check_all);
         assert_non_empty("checksum.recheck", s.checksum.recheck);
         assert_non_empty("checksum.cancel_check", s.checksum.cancel_check);
@@ -830,6 +855,10 @@ mod tests {
         assert_non_empty(
             "checksum.status_does_not_match",
             s.checksum.status_does_not_match,
+        );
+        assert_non_empty(
+            "checksum.status_algorithm_mismatch",
+            s.checksum.status_algorithm_mismatch,
         );
         assert_non_empty("checksum.status_computed", s.checksum.status_computed);
         assert_non_empty(
@@ -1176,6 +1205,22 @@ mod tests {
                 &s.fmt_delete_category_impact(0),
             );
             assert!(s.fmt_batch_cleared(5).contains('5'));
+            assert!(s.fmt_batch_row_removed("a.zip").contains("a.zip"));
+            assert!(s.fmt_batch_collision_tooltip("a.zip").contains("a.zip"));
+            for strategy in [
+                abdm_core::OnDuplicateStrategy::AddNumber,
+                abdm_core::OnDuplicateStrategy::Override,
+                abdm_core::OnDuplicateStrategy::Abort,
+            ] {
+                assert!(s.fmt_batch_collision_banner(2, strategy).contains('2'));
+            }
+            assert!(s
+                .fmt_checksum_algorithm_mismatch_detail("MD5", "SHA-256")
+                .contains("MD5"));
+            assert!(s
+                .fmt_checksum_algorithm_mismatch_detail("MD5", "SHA-256")
+                .contains("SHA-256"));
+            assert!(s.fmt_checksum_recheck_with("MD5").contains("MD5"));
             for action in abdm_core::PowerAction::ALL {
                 assert_non_empty("power_action_label", s.power_action_label(action));
                 assert_non_empty("fmt_power_status_chip", &s.fmt_power_status_chip(action));

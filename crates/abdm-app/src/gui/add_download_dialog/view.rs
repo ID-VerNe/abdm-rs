@@ -49,6 +49,11 @@ impl AbdmApp {
 
         let queued = self.manager.queue_manager().get_all();
         let errors = state.validate(s);
+        let batch_validation = if state.mode == AddDialogMode::Multi {
+            state.validate_batch()
+        } else {
+            Default::default()
+        };
         let root_ctx = ctx.clone();
         let viewport_id = add_dialog_viewport_id();
         let title = s.add_dialog.title;
@@ -280,7 +285,15 @@ impl AbdmApp {
                         }
                     }
                     AddDialogMode::Multi => {
-                        let ev = render_multi_view(ui, &mut state, &cats_snapshot, &queued, s, p);
+                        let ev = render_multi_view(
+                            ui,
+                            &mut state,
+                            &cats_snapshot,
+                            &queued,
+                            &batch_validation,
+                            s,
+                            p,
+                        );
                         paste_clipboard_clicked = ev.paste_clipboard_clicked;
                         import_file_clicked = ev.import_file_clicked;
                     }
@@ -296,6 +309,7 @@ impl AbdmApp {
         }
         if paste_clipboard_clicked {
             state.cleared_batch_backup = None;
+            state.removed_row_backup = None;
             match abdm_win::clipboard::read_text().ok().flatten() {
                 Some(text) => {
                     let urls = extract_urls_from_text(&text);
@@ -327,6 +341,7 @@ impl AbdmApp {
                 .pick_file();
             if let Some(path) = picked {
                 state.cleared_batch_backup = None;
+                state.removed_row_backup = None;
                 match std::fs::read_to_string(&path) {
                     Ok(contents) => {
                         state.import_url_list_text(&contents, &default_folder, &cats_snapshot, s);
@@ -345,6 +360,7 @@ impl AbdmApp {
         let closed = submit_action.is_some() || cancel_clicked || closed_by_os;
         if closed {
             state.cleared_batch_backup = None;
+            state.removed_row_backup = None;
         }
         self.focus_add_dialog_frames = if closed { 0 } else { focus_frames };
         if sent_focus {
