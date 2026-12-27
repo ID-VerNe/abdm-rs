@@ -96,7 +96,7 @@ pub(super) fn render_item_card(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::Frame::NONE
                     .fill(badge_bg)
-                    .stroke(egui::Stroke::new(1.0_f32, badge_fg.linear_multiply(0.35)))
+                    .stroke(egui::Stroke::new(1.0_f32, badge_fg))
                     .corner_radius(egui::CornerRadius::same(
                         crate::theme::CONTROL_CORNER_RADIUS,
                     ))

@@ -88,6 +88,7 @@ impl AbdmApp {
         ctx: &egui::Context,
         rows: &[RowSummary],
         filtered: &[&RowSummary],
+        interactive: bool,
     ) {
         let p = self.palette;
         let s = self.strings;
@@ -100,6 +101,9 @@ impl AbdmApp {
                     .inner_margin(egui::Margin::symmetric(12, 10)),
             )
             .show(ctx, |ui| {
+                if !interactive {
+                    ui.disable();
+                }
                 // Trunk Test orientation header: active view + filtered/total count
                 ui.horizontal(|ui| {
                     ui.label(
@@ -303,11 +307,7 @@ impl AbdmApp {
                 // blank space below them), so rubber-band selection can start
                 // from empty space just like it can from a row.
                 let canvas_rect = outer_out.inner_rect.intersect(results_rect);
-                let dialog_open = self.delete_confirm.is_some()
-                    || self.category_dialog.is_some()
-                    || self.queue_dialog.is_some()
-                    || self.settings_dialog.is_some()
-                    || self.per_host_rules_dialog.is_some()
+                let dialog_open = self.has_open_in_window_modal()
                     || self.add_dialog.is_some()
                     || self.edit_dialog.is_some();
                 let mut marquee_was_dragging = false;

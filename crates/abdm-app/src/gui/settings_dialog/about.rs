@@ -62,7 +62,7 @@ pub(super) fn render_about_tab(
                         crate::updater::current_version()
                     ))
                     .strong()
-                    .color(p.primary),
+                    .color(p.primary_variant),
                 );
             });
         });

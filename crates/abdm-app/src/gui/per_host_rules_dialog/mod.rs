@@ -7,6 +7,7 @@ use abdm_core::{PerHostSettingsItem, PerHostSettingsStorage};
 
 use super::{AbdmApp, ToastKind};
 pub(super) use state::{bytes_per_sec_to_kbps, format_rule_summary, PerHostRulesDialogState};
+pub(super) use view::PER_HOST_RULES_MODAL_ID;
 use view::{render_per_host_rules_modal, PerHostDialogOutcome};
 
 impl AbdmApp {
@@ -26,7 +27,7 @@ impl AbdmApp {
         let p = self.palette;
         let s = self.strings;
 
-        match render_per_host_rules_modal(ctx, &mut state, s, p) {
+        match render_per_host_rules_modal(ctx, &mut self.modal_focus, &mut state, s, p) {
             PerHostDialogOutcome::KeepOpen => {
                 self.per_host_rules_dialog = Some(state);
             }

@@ -1,10 +1,13 @@
 use abdm_core::DownloadId;
-use egui::{RichText, Vec2};
+use egui::RichText;
 
-use super::widgets::{danger_button, dialog_screen_limit, modal_scrim, secondary_button};
+use super::widgets::{danger_button, secondary_button, show_modal_window, ModalWindowConfig};
 use super::AbdmApp;
 use crate::i18n::Strings;
 use crate::view_model::RowSummary;
+
+pub(super) const DELETE_CONFIRM_MODAL_ID: &str = "abdm_delete_confirm_modal";
+pub(super) const CONFIRM_ACTION_MODAL_ID: &str = "abdm_confirm_action_modal";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ConfirmActionState {
@@ -130,17 +133,22 @@ impl AbdmApp {
         let mut cancel_clicked = false;
         let mut confirmed = false;
 
-        let limit = dialog_screen_limit(ctx);
-        modal_scrim(ctx, p);
-        egui::Window::new(s.delete_confirm.title)
-            .open(&mut keep_open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(380.0_f32.min(limit.x))
-            .max_width(limit.x)
-            .max_height(limit.y)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        show_modal_window(
+            ctx,
+            &mut self.modal_focus,
+            ModalWindowConfig {
+                id: egui::Id::new(DELETE_CONFIRM_MODAL_ID),
+                title: s.delete_confirm.title,
+                default_width: 380.0,
+                default_height: None,
+                resizable: false,
+                order: egui::Order::Middle,
+                render_scrim: true,
+                interactive: true,
+            },
+            &mut keep_open,
+            p,
+            |ui, focus| {
                 let prompt = match del.targets.as_slice() {
                     [only] => s.fmt_delete_prompt(&only.name),
                     targets => s.fmt_delete_prompt_count(targets.len()),
@@ -169,12 +177,15 @@ impl AbdmApp {
                         if danger_button(ui, s.delete_confirm.delete, p).clicked() {
                             confirmed = true;
                         }
-                        if secondary_button(ui, s.delete_confirm.cancel, p).clicked() {
+                        let cancel_resp = secondary_button(ui, s.delete_confirm.cancel, p);
+                        focus.set_initial_focus_response(&cancel_resp);
+                        if cancel_resp.clicked() {
                             cancel_clicked = true;
                         }
                     });
                 });
-            });
+            },
+        );
 
         if confirmed {
             self.delete_downloads(ctx, &del.targets, del.also_delete_file);
@@ -194,19 +205,22 @@ impl AbdmApp {
         let mut cancel_clicked = false;
         let mut confirmed = false;
 
-        let limit = dialog_screen_limit(ctx);
-        modal_scrim(ctx, p);
-        egui::Window::new(pres.title)
-            .id(egui::Id::new("abdm_confirm_action_modal"))
-            .order(egui::Order::Foreground)
-            .open(&mut keep_open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(390.0_f32.min(limit.x))
-            .max_width(limit.x)
-            .max_height(limit.y)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        show_modal_window(
+            ctx,
+            &mut self.modal_focus,
+            ModalWindowConfig {
+                id: egui::Id::new(CONFIRM_ACTION_MODAL_ID),
+                title: pres.title,
+                default_width: 390.0,
+                default_height: None,
+                resizable: false,
+                order: egui::Order::Foreground,
+                render_scrim: true,
+                interactive: true,
+            },
+            &mut keep_open,
+            p,
+            |ui, focus| {
                 ui.add(egui::Label::new(pres.prompt).wrap());
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(pres.impact).small().color(p.muted)).wrap());
@@ -216,12 +230,15 @@ impl AbdmApp {
                         if danger_button(ui, pres.confirm_label, p).clicked() {
                             confirmed = true;
                         }
-                        if secondary_button(ui, s.delete_confirm.cancel, p).clicked() {
+                        let cancel_resp = secondary_button(ui, s.delete_confirm.cancel, p);
+                        focus.set_initial_focus_response(&cancel_resp);
+                        if cancel_resp.clicked() {
                             cancel_clicked = true;
                         }
                     });
                 });
-            });
+            },
+        );
 
         if confirmed {
             match action {

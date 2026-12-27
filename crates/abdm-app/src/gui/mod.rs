@@ -134,6 +134,22 @@ pub(super) enum ToastKind {
     Error,
 }
 
+pub(super) fn has_open_in_window_modal(
+    has_settings_dialog: bool,
+    has_per_host_rules_dialog: bool,
+    has_queue_dialog: bool,
+    has_category_dialog: bool,
+    has_delete_confirm: bool,
+    has_confirm_action: bool,
+) -> bool {
+    has_settings_dialog
+        || has_per_host_rules_dialog
+        || has_queue_dialog
+        || has_category_dialog
+        || has_delete_confirm
+        || has_confirm_action
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct StartToastMessages {
     pub started: String,
@@ -216,6 +232,8 @@ pub struct AbdmApp {
     category_dialog: Option<CategoryDialogState>,
     delete_confirm: Option<DeleteConfirmState>,
     confirm_action: Option<ConfirmActionState>,
+    modal_focus: widgets::ModalFocusHost,
+    focused_sidebar_popup: Option<egui::Id>,
     power: PowerActionCoordinator,
     power_countdown_window: PowerCountdownWindowMeta,
     focus_power_countdown_frames: u8,
@@ -501,6 +519,8 @@ impl AbdmApp {
             category_dialog: None,
             delete_confirm: None,
             confirm_action: None,
+            modal_focus: widgets::ModalFocusHost::default(),
+            focused_sidebar_popup: None,
             power: PowerActionCoordinator::default(),
             power_countdown_window: PowerCountdownWindowMeta::default(),
             focus_power_countdown_frames: 0,
@@ -802,6 +822,42 @@ impl AbdmApp {
         }
     }
 
+    pub(super) fn has_open_in_window_modal(&self) -> bool {
+        has_open_in_window_modal(
+            self.settings_dialog.is_some(),
+            self.per_host_rules_dialog.is_some(),
+            self.queue_dialog.is_some(),
+            self.category_dialog.is_some(),
+            self.delete_confirm.is_some(),
+            self.confirm_action.is_some(),
+        )
+    }
+
+    pub(super) fn open_in_window_modal_ids(&self) -> Vec<egui::Id> {
+        let mut ids = Vec::with_capacity(6);
+        if self.settings_dialog.is_some() {
+            ids.push(egui::Id::new(settings_dialog::SETTINGS_MODAL_ID));
+        }
+        if self.per_host_rules_dialog.is_some() {
+            ids.push(egui::Id::new(
+                per_host_rules_dialog::PER_HOST_RULES_MODAL_ID,
+            ));
+        }
+        if self.queue_dialog.is_some() {
+            ids.push(egui::Id::new(queue_dialog::QUEUE_MODAL_ID));
+        }
+        if self.category_dialog.is_some() {
+            ids.push(egui::Id::new(category_dialog::CATEGORY_MODAL_ID));
+        }
+        if self.delete_confirm.is_some() {
+            ids.push(egui::Id::new(delete_confirm::DELETE_CONFIRM_MODAL_ID));
+        }
+        if self.confirm_action.is_some() {
+            ids.push(egui::Id::new(delete_confirm::CONFIRM_ACTION_MODAL_ID));
+        }
+        ids
+    }
+
     fn perform_shutdown(&mut self) {
         if self.shutdown_done {
             return;
@@ -868,15 +924,23 @@ impl eframe::App for AbdmApp {
         self.selection.retain_visible(&visible_ids);
 
         self.handle_shortcuts(ctx, &filtered);
+        self.modal_focus.record_background_focus(ctx);
+        let interactive = !self.has_open_in_window_modal();
         let selected_rows: Vec<&crate::view_model::RowSummary> = filtered
             .iter()
             .copied()
             .filter(|row| self.selection.contains(row.id))
             .collect();
-        self.render_toolbar(ctx, &selected_rows, can_pause_all, can_resume_all);
-        self.render_status_bar(ctx, rows.len());
-        self.render_sidebar(ctx, &rows);
-        self.render_table(ctx, &rows, &filtered);
+        self.render_toolbar(
+            ctx,
+            &selected_rows,
+            can_pause_all,
+            can_resume_all,
+            interactive,
+        );
+        self.render_status_bar(ctx, rows.len(), interactive);
+        self.render_sidebar(ctx, &rows, interactive);
+        self.render_table(ctx, &rows, &filtered, interactive);
 
         self.render_add_download_dialog(ctx);
         self.render_edit_download_dialog(ctx);
@@ -888,6 +952,8 @@ impl eframe::App for AbdmApp {
         self.render_category_dialog(ctx);
         self.render_delete_confirm(ctx);
         self.render_confirm_action(ctx);
+        let open_modal_ids = self.open_in_window_modal_ids();
+        self.modal_focus.sync_open_modals(ctx, &open_modal_ids);
         self.render_power_countdown_window(ctx);
         self.maybe_auto_restart_update(ctx);
 
