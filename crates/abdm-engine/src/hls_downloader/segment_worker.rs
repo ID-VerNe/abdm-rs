@@ -9,13 +9,14 @@ use crate::job_common::{
 };
 use abdm_core::{DownloadId, MediaSegment, PartDownloadStatus, SpeedLimiter};
 use parking_lot::{Mutex, RwLock};
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio_util::sync::CancellationToken;
 
 const SEGMENT_MAX_TRIES: u32 = 6;
+const SEGMENT_WRITE_BUFFER_SIZE: usize = 64 * 1024;
 
 /// Runtime state of a single HLS media segment.
 pub(super) struct SegmentRuntime {
@@ -125,10 +126,21 @@ pub(super) async fn download_single_segment(
 
         seg_rt.segment.lock().length = info.content_length;
 
-        let mut file = match destination.read().open_segment_writer(seg_id) {
+        let (temp_dir, append_mode) = {
+            let dest = destination.read();
+            (dest.temp_dir().to_path_buf(), dest.append_mode())
+        };
+        let file = match SegmentedDownloadDestination::open_segment_writer_async(
+            &temp_dir,
+            seg_id,
+            append_mode,
+        )
+        .await
+        {
             Ok(f) => f,
             Err(e) => break Err(e),
         };
+        let mut writer = BufWriter::with_capacity(SEGMENT_WRITE_BUFFER_SIZE, file);
 
         let mut written: i64 = 0;
         let stream_res = loop {
@@ -141,6 +153,9 @@ pub(super) async fn download_single_segment(
             };
 
             let Some(chunk) = chunk_opt else {
+                if let Err(e) = writer.flush().await {
+                    break Err(EngineError::Io(e));
+                }
                 break Ok(());
             };
             if chunk.is_empty() {
@@ -152,7 +167,7 @@ pub(super) async fn download_single_segment(
                 () = consume_speed_limiters(&global_limiter, &job_limiter, chunk.len()) => {}
             }
 
-            if let Err(e) = file.write_all(&chunk) {
+            if let Err(e) = writer.write_all(&chunk).await {
                 break Err(EngineError::Io(e));
             }
             written += chunk.len() as i64;
@@ -160,22 +175,10 @@ pub(super) async fn download_single_segment(
             seg_rt.set_status(PartDownloadStatus::ReceivingData);
         };
 
+        drop(writer);
+
         match stream_res {
             Ok(()) => {
-                if let Err(e) = file.flush() {
-                    tracing::warn!(
-                        download_id = download_id,
-                        segment = seg_id,
-                        "Failed to flush HLS segment file: {e}"
-                    );
-                }
-                if let Err(e) = file.sync_data() {
-                    tracing::warn!(
-                        download_id = download_id,
-                        segment = seg_id,
-                        "Failed to sync HLS segment file: {e}"
-                    );
-                }
                 {
                     let mut seg = seg_rt.segment.lock();
                     seg.current = written;
@@ -186,11 +189,11 @@ pub(super) async fn download_single_segment(
                 break Ok(());
             }
             Err(EngineError::Cancelled) => {
-                destination.read().remove_segment(seg_id);
+                SegmentedDownloadDestination::remove_segment_async(&temp_dir, seg_id).await;
                 break Err(EngineError::Cancelled);
             }
             Err(e) => {
-                destination.read().remove_segment(seg_id);
+                SegmentedDownloadDestination::remove_segment_async(&temp_dir, seg_id).await;
                 if let Some(out_err) = handle_worker_retry(
                     download_id,
                     WorkerTarget::Segment(seg_id),
@@ -524,5 +527,53 @@ mod tests {
             }
         ));
         assert!(!seg.active.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn download_single_segment_streams_large_buffered_payload_exact_bytes() {
+        let payload_len = SEGMENT_WRITE_BUFFER_SIZE * 2 + 5432;
+        let payload: Vec<u8> = (0..payload_len).map(|i| (i % 241) as u8).collect();
+        let payload_server = payload.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_server.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                for chunk in payload_server.chunks(8192) {
+                    let _ = stream.write_all(chunk).await;
+                }
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = make_dest(&tmp);
+        let seg = make_seg(9);
+        let client = HttpDownloaderClient::new(HttpClientConfig::default()).unwrap();
+
+        let res = download_single_segment(
+            1,
+            Arc::clone(&seg),
+            RequestCredentials::new(format!("http://{addr}/seg9.ts")),
+            client,
+            Arc::clone(&dest),
+            SpeedLimiter::new(0),
+            SpeedLimiter::new(0),
+            CancellationToken::new(),
+            Duration::from_millis(1),
+        )
+        .await;
+
+        assert!(res.is_ok(), "got {res:?}");
+        assert!(seg.is_completed());
+        assert_eq!(seg.snapshot().current, payload_len as i64);
+        assert_eq!(std::fs::read(dest.read().segment_path(9)).unwrap(), payload);
     }
 }

@@ -416,13 +416,93 @@ impl IntegrationBackend for AppIntegrationBackend {
         }
 
         if request.options.silent_add {
+            let mut props_list = Vec::with_capacity(request.items.len());
+            let mut cat_ids = Vec::with_capacity(request.items.len());
+
             for item in &request.items {
                 let prefill = AddDownloadPrefill::from_bridge_cred(item);
-                let id = self
-                    .create_download_from_prefill(&prefill, request.options.silent_start, false)
-                    .await?;
+                let (name, folder, cat_id) = self.resolve_name_and_folder(
+                    &prefill.url,
+                    prefill.suggested_name.as_deref(),
+                    prefill.folder.as_deref(),
+                    prefill.category_id,
+                );
+                let download_item = match prefill.to_credentials() {
+                    DownloadCredentials::Http(c) => {
+                        DownloadItem::Http(HttpDownloadItem::from_credentials(c, 0, &folder, &name))
+                    }
+                    DownloadCredentials::Hls(c) => {
+                        DownloadItem::Hls(HlsDownloadItem::from_credentials(c, 0, &folder, &name))
+                    }
+                };
+                let context = DownloadItemContext {
+                    added_by: Some("browser_bridge".to_string()),
+                    queue_id: prefill.queue_id,
+                    ..Default::default()
+                };
+                props_list.push(NewDownloadItemProps {
+                    download_item,
+                    on_duplicate_strategy: OnDuplicateStrategy::AddNumber,
+                    extra_config: None,
+                    context,
+                });
+                cat_ids.push(cat_id);
+            }
+
+            let results = self.manager.add_downloads_batch(props_list).await;
+            let mut accepted: Vec<(DownloadId, Option<i64>)> = Vec::with_capacity(results.len());
+            let mut first_err: Option<BridgeError> = None;
+
+            for (res, cat_id) in results.into_iter().zip(cat_ids) {
+                match res {
+                    Ok(id) => accepted.push((id, cat_id)),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(BridgeError::Backend(e.to_string()));
+                        }
+                    }
+                }
+            }
+
+            let cats_snapshot = {
+                let mut item_cats = self.item_categories.write();
+                let mut cats = self.categories.write();
+                let mut changed = false;
+                for &(id, cat_id) in &accepted {
+                    if let Some(cid) = cat_id {
+                        item_cats.insert(id, cid);
+                        if let Some(cat) = cats.iter_mut().find(|c| c.id == cid) {
+                            cat.add_item(id);
+                            changed = true;
+                        }
+                    }
+                }
+                changed.then(|| cats.clone())
+            };
+
+            if let (Some(storage), Some(snapshot)) = (&self.category_storage, cats_snapshot) {
+                if let Err(e) = storage.set_categories(&snapshot).await {
+                    tracing::warn!(
+                        count = accepted.len(),
+                        "Failed to persist batch category assignments: {e}"
+                    );
+                }
+            }
+
+            for (id, _) in accepted {
+                if request.options.silent_start {
+                    if let Err(e) = self.manager.start(id).await {
+                        if first_err.is_none() {
+                            first_err = Some(BridgeError::Backend(e.to_string()));
+                        }
+                    }
+                }
                 self.ui_events
                     .push(UiIncomingEvent::SilentBrowserDownloadAdded { id });
+            }
+
+            if let Some(err) = first_err {
+                return Err(err);
             }
         } else {
             let prefills: Vec<AddDownloadPrefill> = request
@@ -834,6 +914,98 @@ mod tests {
         backend.manager.stop_queue(main_id).await.unwrap();
         assert!(!backend.manager.is_queue_running(main_id));
         backend.manager.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backend_silent_batch_add_coalesces_category_persistence_and_emits_events() {
+        use std::sync::atomic::AtomicUsize;
+
+        use abdm_core::{FileCategoryStorage, TransactionalFileSaver};
+
+        struct SpyCategoryStorage {
+            inner: FileCategoryStorage,
+            set_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl CategoryStorage for SpyCategoryStorage {
+            async fn get_categories(&self) -> abdm_core::Result<Vec<Category>> {
+                self.inner.get_categories().await
+            }
+            async fn set_categories(&self, categories: &[Category]) -> abdm_core::Result<()> {
+                self.set_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.set_categories(categories).await
+            }
+            async fn is_categories_set(&self) -> bool {
+                self.inner.is_categories_set().await
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let dl_dir = tmp.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+
+        let paths = StoragePaths::new(&data_dir);
+        paths.ensure_dirs().unwrap();
+        let spy_cats = Arc::new(SpyCategoryStorage {
+            inner: FileCategoryStorage::new(paths.categories_file(), TransactionalFileSaver::new()),
+            set_calls: AtomicUsize::new(0),
+        });
+        let initial_cats = default_categories(&dl_dir);
+        spy_cats.inner.set_categories(&initial_cats).await.unwrap();
+
+        let manager = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: paths,
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(20),
+        })
+        .unwrap();
+        manager.boot().await.unwrap();
+
+        let ui_events = UiEventQueue::new();
+        let item_cats = Arc::new(RwLock::new(HashMap::new()));
+        let backend = AppIntegrationBackend::new(
+            Arc::clone(&manager),
+            Arc::new(RwLock::new(initial_cats)),
+            Arc::new(RwLock::new(dl_dir.to_string_lossy().into_owned())),
+            ui_events.clone(),
+            Arc::new(AtomicU16::new(15151)),
+        )
+        .with_item_categories(Arc::clone(&item_cats))
+        .with_category_storage(spy_cats.clone());
+
+        backend
+            .add_download_ui(AddDownloadsFromIntegration {
+                request_id: Some("batch-req-1".into()),
+                items: vec![
+                    DownloadCredentialsFromIntegration::http("https://example.com/a.zip"),
+                    DownloadCredentialsFromIntegration::http("https://example.com/b.zip"),
+                    DownloadCredentialsFromIntegration::http("https://example.com/c.zip"),
+                ],
+                options: AddDownloadOptionsFromIntegration {
+                    silent_add: true,
+                    silent_start: false,
+                },
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            spy_cats.set_calls.load(Ordering::SeqCst),
+            1,
+            "category_storage.set_categories must be called once for the whole batch"
+        );
+        let drained = ui_events.drain();
+        assert_eq!(drained.len(), 3);
+        assert!(drained
+            .iter()
+            .all(|e| matches!(e, UiIncomingEvent::SilentBrowserDownloadAdded { .. })));
+        assert_eq!(item_cats.read().len(), 3);
+        assert_eq!(manager.list_downloads().await.unwrap().len(), 3);
+
+        manager.shutdown().await.unwrap();
     }
 
     #[test]

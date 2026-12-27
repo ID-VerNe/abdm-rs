@@ -18,6 +18,21 @@ pub trait DownloadListStorage: Send + Sync {
     async fn remove_by_id(&self, id: DownloadId) -> Result<()>;
     async fn get_last_id(&self) -> Result<DownloadId>;
     async fn next_id(&self) -> Result<DownloadId>;
+
+    async fn reserve_id_range(&self, count: usize) -> Result<Vec<DownloadId>> {
+        let mut ids = Vec::with_capacity(count);
+        for _ in 0..count {
+            ids.push(self.next_id().await?);
+        }
+        Ok(ids)
+    }
+
+    async fn add_batch(&self, items: &[DownloadItem]) -> Result<()> {
+        for item in items {
+            self.add(item).await?;
+        }
+        Ok(())
+    }
 }
 
 pub struct FileDownloadListStorage {
@@ -177,5 +192,85 @@ impl DownloadListStorage for FileDownloadListStorage {
             Ok(next)
         })
         .await
+    }
+
+    async fn reserve_id_range(&self, count: usize) -> Result<Vec<DownloadId>> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let _add_guard = self.add_lock.lock().await;
+        let folder = self.folder.clone();
+        let saver = self.saver.clone();
+        let last_id_file = self.last_id_file();
+        spawn_storage_io(move || {
+            let last = Self::read_last_id_in(&folder, &saver)?;
+            let first = last + 1;
+            let new_last = last + count as DownloadId;
+            saver.write_object(&last_id_file, &new_last)?;
+            Ok((first..=new_last).collect())
+        })
+        .await
+    }
+
+    async fn add_batch(&self, items: &[DownloadItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let _add_guard = self.add_lock.lock().await;
+        let items_clone = items.to_vec();
+        let folder = self.folder.clone();
+        let saver = self.saver.clone();
+        spawn_storage_io(move || {
+            fs::create_dir_all(&folder)?;
+            for item in &items_clone {
+                let path = folder.join(format!("{}.json", item.id()));
+                saver.write_object_unsynced(&path, item)?;
+            }
+            saver.sync_dir(&folder)?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::download_item::{HttpDownloadCredentials, HttpDownloadItem};
+
+    #[tokio::test]
+    async fn reserve_id_range_and_add_batch_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            FileDownloadListStorage::new(dir.path().to_path_buf(), TransactionalFileSaver::new());
+
+        let ids = storage.reserve_id_range(5).await.unwrap();
+        assert_eq!(ids, vec![0, 1, 2, 3, 4]);
+        assert_eq!(storage.get_last_id().await.unwrap(), 4);
+
+        let items: Vec<DownloadItem> = ids
+            .iter()
+            .map(|&id| {
+                DownloadItem::Http(HttpDownloadItem::from_credentials(
+                    HttpDownloadCredentials::new(format!("https://example.com/f{id}.bin")),
+                    id,
+                    dir.path().to_string_lossy().into_owned(),
+                    format!("f{id}.bin"),
+                ))
+            })
+            .collect();
+
+        storage.add_batch(&items).await.unwrap();
+
+        let loaded = storage.get_all().await.unwrap();
+        assert_eq!(loaded.len(), 5);
+        for (idx, item) in loaded.iter().enumerate() {
+            assert_eq!(item.id(), idx as DownloadId);
+            assert_eq!(item.name(), format!("f{idx}.bin"));
+        }
+
+        // Next reservation continues seamlessly from last_id.
+        let next_ids = storage.reserve_id_range(2).await.unwrap();
+        assert_eq!(next_ids, vec![5, 6]);
     }
 }

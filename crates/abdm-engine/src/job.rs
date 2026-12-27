@@ -96,6 +96,11 @@ pub trait DownloadJob: Send + Sync {
     /// Initialize destination handles and restore persisted part state from storage.
     async fn boot(&self) -> EngineResult<()>;
 
+    /// Lightweight boot for brand-new downloads that have no persisted parts on disk yet.
+    async fn boot_new(&self) -> EngineResult<()> {
+        self.boot().await
+    }
+
     /// Start or resume downloading.
     async fn resume(&self) -> EngineResult<()>;
 

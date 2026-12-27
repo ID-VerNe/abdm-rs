@@ -10,6 +10,7 @@ use crate::hls_parser::{
 use crate::http_client::{HttpDownloaderClient, RequestCredentials};
 use abdm_core::{MediaSegment, PartDownloadStatus};
 use parking_lot::RwLock;
+use std::collections::HashSet;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -125,14 +126,28 @@ pub(super) fn build_segments_from_playlist(
 }
 
 /// Reset any persisted completed segment whose temp file is missing from disk.
-pub(super) fn revalidate_existing_segments(
+pub(super) async fn revalidate_existing_segments(
     destination: &RwLock<SegmentedDownloadDestination>,
     segments: &RwLock<Vec<Arc<SegmentRuntime>>>,
 ) {
-    let dest = destination.read();
+    let temp_dir = destination.read().temp_dir().to_path_buf();
+    let present_files: HashSet<String> = tokio::task::spawn_blocking(move || {
+        let mut present = HashSet::new();
+        if let Ok(entries) = std::fs::read_dir(&temp_dir) {
+            for entry in entries.flatten() {
+                if let Ok(name) = entry.file_name().into_string() {
+                    present.insert(name);
+                }
+            }
+        }
+        present
+    })
+    .await
+    .unwrap_or_default();
+
     for s in segments.read().iter() {
         let mut guard = s.segment.lock();
-        if guard.is_completed && !dest.is_segment_valid(guard.segment_index) {
+        if guard.is_completed && !present_files.contains(&guard.segment_index.to_string()) {
             guard.reset_current();
             s.set_status(PartDownloadStatus::Idle);
         }
@@ -367,8 +382,8 @@ mod tests {
         assert_eq!(segs[0].snapshot().segment_index, 2);
     }
 
-    #[test]
-    fn revalidate_existing_segments_resets_missing_files_and_keeps_present_ones() {
+    #[tokio::test]
+    async fn revalidate_existing_segments_resets_missing_files_and_keeps_present_ones() {
         let tmp = tempfile::tempdir().unwrap();
         let dest = RwLock::new(SegmentedDownloadDestination::new(
             tmp.path().join("segments"),
@@ -401,7 +416,7 @@ mod tests {
         )));
         let segments = RwLock::new(vec![present.clone(), missing.clone(), pending.clone()]);
 
-        revalidate_existing_segments(&dest, &segments);
+        revalidate_existing_segments(&dest, &segments).await;
 
         assert!(present.is_completed());
         assert_eq!(present.status(), PartDownloadStatus::Completed);
@@ -410,5 +425,28 @@ mod tests {
         assert_eq!(missing.status(), PartDownloadStatus::Idle);
         assert!(!pending.is_completed());
         assert_eq!(pending.status(), PartDownloadStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn revalidate_existing_segments_handles_missing_temp_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = RwLock::new(SegmentedDownloadDestination::new(
+            tmp.path().join("nonexistent_segments"),
+            tmp.path().join("out.ts"),
+            false,
+        ));
+        let completed = Arc::new(SegmentRuntime::new(MediaSegment {
+            is_completed: true,
+            length: Some(4),
+            current: 4,
+            ..MediaSegment::new(10, "https://cdn.example.com/10.ts", 1.0)
+        }));
+        let segments = RwLock::new(vec![completed.clone()]);
+
+        revalidate_existing_segments(&dest, &segments).await;
+
+        assert!(!completed.is_completed());
+        assert_eq!(completed.snapshot().current, 0);
+        assert_eq!(completed.status(), PartDownloadStatus::Idle);
     }
 }

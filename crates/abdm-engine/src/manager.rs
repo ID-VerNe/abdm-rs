@@ -93,6 +93,19 @@ fn upsert_download_index(index: &RwLock<DownloadIndex>, item: DownloadItem) {
     }
 }
 
+fn upsert_download_index_batch(index: &RwLock<DownloadIndex>, items: &[DownloadItem]) {
+    if items.is_empty() {
+        return;
+    }
+    let mut guard = index.write();
+    guard.version = guard.version.wrapping_add(1);
+    if guard.loaded {
+        for item in items {
+            guard.items.insert(item.id(), item.clone());
+        }
+    }
+}
+
 fn remove_download_index(index: &RwLock<DownloadIndex>, id: DownloadId) {
     let mut guard = index.write();
     guard.version = guard.version.wrapping_add(1);
@@ -560,6 +573,34 @@ impl DownloadManager {
         }
     }
 
+    async fn ensure_download_index_loaded(&self) -> EngineResult<()> {
+        if self.download_index.read().loaded {
+            return Ok(());
+        }
+
+        let _init_guard = self.index_init_lock.lock().await;
+        loop {
+            let start_version = {
+                let guard = self.download_index.read();
+                if guard.loaded {
+                    return Ok(());
+                }
+                guard.version
+            };
+
+            let items = self.download_storage.get_all().await?;
+            let mut guard = self.download_index.write();
+            if guard.version == start_version {
+                guard.items.clear();
+                for item in items {
+                    guard.items.insert(item.id(), item);
+                }
+                guard.loaded = true;
+                return Ok(());
+            }
+        }
+    }
+
     /// Boot manager: load queues, per-host rules, and restore non-completed download jobs from disk.
     pub async fn boot(&self) -> EngineResult<()> {
         self.queue_manager.boot().await?;
@@ -707,6 +748,410 @@ impl DownloadManager {
         });
 
         Ok(id)
+    }
+
+    /// Add a batch of download items with a single ID range reservation, directory-synced
+    /// storage write, in-memory duplicate resolution (including intra-batch collisions),
+    /// lightweight `boot_new()`, and batched queue updates.
+    pub async fn add_downloads_batch(
+        &self,
+        items: Vec<NewDownloadItemProps>,
+    ) -> Vec<EngineResult<DownloadId>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+
+        let total = items.len();
+        let mut results: Vec<Option<EngineResult<DownloadId>>> = (0..total).map(|_| None).collect();
+
+        struct ValidatedItem {
+            orig_idx: usize,
+            item: DownloadItem,
+            on_duplicate_strategy: OnDuplicateStrategy,
+            extra_config: Option<DownloadJobExtraConfig>,
+            context: DownloadItemContext,
+        }
+
+        let mut validated = Vec::with_capacity(total);
+        let mut unique_folders: HashSet<PathBuf> = HashSet::new();
+
+        for (orig_idx, props) in items.into_iter().enumerate() {
+            let mut item = props.download_item;
+            if let Err(e) = item.validate() {
+                results[orig_idx] = Some(Err(e.into()));
+                continue;
+            }
+            if let Some(rule) = self.match_per_host_settings(item.link()) {
+                apply_host_rule_to_download_item(&mut item, &rule);
+            }
+
+            let folder_str = item.folder().trim();
+            if folder_str.is_empty() {
+                results[orig_idx] = Some(Err(EngineError::InvalidPath(
+                    "folder path is empty".to_string(),
+                )));
+                continue;
+            }
+
+            if item.name().trim().is_empty() {
+                results[orig_idx] = Some(Err(EngineError::InvalidFileName(
+                    "filename is empty".to_string(),
+                )));
+                continue;
+            }
+            let clean_name = if is_valid_windows_filename(item.name()) {
+                item.name().to_string()
+            } else {
+                sanitize_windows_filename(item.name())
+            };
+            item.set_name(clean_name);
+
+            unique_folders.insert(PathBuf::from(item.folder()));
+            validated.push(ValidatedItem {
+                orig_idx,
+                item,
+                on_duplicate_strategy: props.on_duplicate_strategy,
+                extra_config: props.extra_config,
+                context: props.context,
+            });
+        }
+
+        if validated.is_empty() {
+            return results
+                .into_iter()
+                .map(|r| r.expect("every slot filled"))
+                .collect();
+        }
+
+        // Create unique destination folders and snapshot existing filenames on disk in one blocking task.
+        let folders_vec: Vec<PathBuf> = unique_folders.into_iter().collect();
+        let fs_prep = tokio::task::spawn_blocking(move || {
+            let mut folder_errors: HashMap<PathBuf, String> = HashMap::new();
+            let mut disk_entries: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+            for folder in folders_vec {
+                if let Err(e) = validate_folder_path(&folder) {
+                    folder_errors.insert(folder, e.to_string());
+                    continue;
+                }
+                let mut names = HashSet::new();
+                if let Ok(read_dir) = std::fs::read_dir(&folder) {
+                    for entry in read_dir.flatten() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            names.insert(normalized_disk_name(name));
+                        }
+                    }
+                }
+                disk_entries.insert(folder, names);
+            }
+            (folder_errors, disk_entries)
+        })
+        .await;
+
+        let (folder_errors, mut disk_entries) = match fs_prep {
+            Ok(pair) => pair,
+            Err(e) => {
+                let msg = format!("batch folder preparation task failed: {e}");
+                for v in validated {
+                    results[v.orig_idx] = Some(Err(EngineError::Other(msg.clone())));
+                }
+                return results
+                    .into_iter()
+                    .map(|r| r.expect("every slot filled"))
+                    .collect();
+            }
+        };
+
+        let _guard = self.add_lock.lock().await;
+        if let Err(e) = self.ensure_download_index_loaded().await {
+            let msg = e.to_string();
+            for v in validated {
+                results[v.orig_idx] = Some(Err(EngineError::Other(msg.clone())));
+            }
+            return results
+                .into_iter()
+                .map(|r| r.expect("every slot filled"))
+                .collect();
+        }
+
+        // Build lightweight in-memory lookup maps directly from download_index without cloning DownloadItems.
+        let mut path_to_existing_ids: HashMap<String, Vec<DownloadId>> = HashMap::new();
+        let mut existing_id_info: HashMap<DownloadId, (PathBuf, String)> = HashMap::new();
+        let mut folder_names: HashMap<PathBuf, HashMap<String, usize>> = HashMap::new();
+        {
+            let index = self.download_index.read();
+            for item in index.items.values() {
+                let path_key = normalized_path_key(&item.file_path());
+                path_to_existing_ids
+                    .entry(path_key)
+                    .or_default()
+                    .push(item.id());
+                let folder = PathBuf::from(item.folder());
+                let lower_name = item.name().to_ascii_lowercase();
+                *folder_names
+                    .entry(folder.clone())
+                    .or_default()
+                    .entry(lower_name.clone())
+                    .or_insert(0) += 1;
+                existing_id_info.insert(item.id(), (folder, lower_name));
+            }
+        }
+
+        struct AcceptedItem {
+            orig_idx: usize,
+            item: DownloadItem,
+            extra_config: Option<DownloadJobExtraConfig>,
+            context: DownloadItemContext,
+            superseded: bool,
+        }
+
+        let mut accepted: Vec<AcceptedItem> = Vec::with_capacity(validated.len());
+        let mut batch_path_to_indices: HashMap<String, Vec<usize>> = HashMap::new();
+
+        for mut entry in validated {
+            let folder_path = PathBuf::from(entry.item.folder());
+            if let Some(err_msg) = folder_errors.get(&folder_path) {
+                results[entry.orig_idx] = Some(Err(EngineError::InvalidPath(err_msg.clone())));
+                continue;
+            }
+
+            let target_path = entry.item.file_path();
+            let path_key = normalized_path_key(&target_path);
+            let existing_dups = path_to_existing_ids
+                .get(&path_key)
+                .cloned()
+                .unwrap_or_default();
+            let batch_dups = batch_path_to_indices
+                .get(&path_key)
+                .cloned()
+                .unwrap_or_default();
+            let disk_name_key = normalized_disk_name(entry.item.name());
+            let file_exists_on_disk = disk_entries
+                .get(&folder_path)
+                .is_some_and(|set| set.contains(&disk_name_key));
+
+            if !existing_dups.is_empty() || !batch_dups.is_empty() || file_exists_on_disk {
+                match entry.on_duplicate_strategy {
+                    OnDuplicateStrategy::AddNumber => {
+                        let chosen =
+                            pick_unique_name_indexed(&target_path, &folder_names, &disk_entries);
+                        entry.item.set_name(chosen);
+                    }
+                    OnDuplicateStrategy::Override => {
+                        let mut override_failed = None;
+                        for dup_id in existing_dups {
+                            if let Err(e) = self.remove_inner(dup_id, true).await {
+                                override_failed = Some(e);
+                                break;
+                            }
+                            if let Some((dup_folder, dup_lower_name)) =
+                                existing_id_info.remove(&dup_id)
+                            {
+                                decrement_folder_name(
+                                    &mut folder_names,
+                                    &dup_folder,
+                                    &dup_lower_name,
+                                );
+                            }
+                        }
+                        if let Some(e) = override_failed {
+                            results[entry.orig_idx] = Some(Err(e));
+                            continue;
+                        }
+                        path_to_existing_ids.remove(&path_key);
+
+                        for prev_idx in batch_dups {
+                            let prev = &mut accepted[prev_idx];
+                            if !prev.superseded {
+                                prev.superseded = true;
+                                decrement_folder_name(
+                                    &mut folder_names,
+                                    &PathBuf::from(prev.item.folder()),
+                                    &prev.item.name().to_ascii_lowercase(),
+                                );
+                            }
+                        }
+                        batch_path_to_indices.remove(&path_key);
+
+                        if file_exists_on_disk {
+                            if let Err(e) = tokio::fs::remove_file(&target_path).await {
+                                if e.kind() != std::io::ErrorKind::NotFound {
+                                    tracing::warn!(
+                                        path = %target_path.display(),
+                                        "Failed to remove existing file during override: {e}"
+                                    );
+                                }
+                            }
+                            if let Some(set) = disk_entries.get_mut(&folder_path) {
+                                set.remove(&disk_name_key);
+                            }
+                        }
+                    }
+                    OnDuplicateStrategy::Abort => {
+                        results[entry.orig_idx] = Some(Err(EngineError::DuplicateAbort(
+                            target_path.display().to_string(),
+                        )));
+                        continue;
+                    }
+                }
+            }
+
+            let final_path_key = normalized_path_key(&entry.item.file_path());
+            let final_lower_name = entry.item.name().to_ascii_lowercase();
+            let accepted_idx = accepted.len();
+            batch_path_to_indices
+                .entry(final_path_key)
+                .or_default()
+                .push(accepted_idx);
+            *folder_names
+                .entry(folder_path)
+                .or_default()
+                .entry(final_lower_name)
+                .or_insert(0) += 1;
+
+            accepted.push(AcceptedItem {
+                orig_idx: entry.orig_idx,
+                item: entry.item,
+                extra_config: entry.extra_config,
+                context: entry.context,
+                superseded: false,
+            });
+        }
+
+        if accepted.is_empty() {
+            return results
+                .into_iter()
+                .map(|r| r.expect("every slot filled"))
+                .collect();
+        }
+
+        let reserved_ids = match self.download_storage.reserve_id_range(accepted.len()).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                let msg = e.to_string();
+                for entry in accepted {
+                    results[entry.orig_idx] = Some(Err(EngineError::Other(msg.clone())));
+                }
+                return results
+                    .into_iter()
+                    .map(|r| r.expect("every slot filled"))
+                    .collect();
+            }
+        };
+
+        let mut persisted_indices: Vec<usize> = Vec::with_capacity(accepted.len());
+        let mut persisted_items: Vec<DownloadItem> = Vec::with_capacity(accepted.len());
+
+        for (idx, (entry, id)) in accepted.iter_mut().zip(reserved_ids).enumerate() {
+            entry.item.set_id(id);
+            entry.item.set_start_time(None);
+            entry.item.set_complete_time(None);
+            entry.item.set_status(DownloadStatus::Added);
+            if !entry.superseded {
+                persisted_indices.push(idx);
+                persisted_items.push(entry.item.clone());
+            } else {
+                results[entry.orig_idx] = Some(Ok(id));
+            }
+        }
+
+        if let Err(e) = self.download_storage.add_batch(&persisted_items).await {
+            let msg = e.to_string();
+            for idx in persisted_indices {
+                results[accepted[idx].orig_idx] = Some(Err(EngineError::Other(msg.clone())));
+            }
+            return results
+                .into_iter()
+                .map(|r| r.expect("every slot filled"))
+                .collect();
+        }
+
+        upsert_download_index_batch(&self.download_index, &persisted_items);
+
+        let mut queue_order: Vec<i64> = Vec::new();
+        let mut queue_groups: HashMap<i64, Vec<DownloadId>> = HashMap::new();
+        let mut booted_jobs: Vec<(DownloadId, Arc<dyn DownloadJob>)> =
+            Vec::with_capacity(persisted_indices.len());
+        let mut pending_contexts: Vec<(DownloadId, DownloadItemContext)> = Vec::new();
+        let mut pending_events: Vec<DownloadManagerEvent> =
+            Vec::with_capacity(persisted_indices.len());
+
+        for idx in persisted_indices {
+            let entry = &mut accepted[idx];
+            let id = entry.item.id();
+            let job = self
+                .registry
+                .create_job(entry.item.clone(), self.job_context());
+            if let Err(e) = job.boot_new().await {
+                results[entry.orig_idx] = Some(Err(e));
+                continue;
+            }
+            if let Some(extra) = entry.extra_config.take() {
+                if let Err(e) = job.apply_extra_config(extra).await {
+                    results[entry.orig_idx] = Some(Err(e));
+                    continue;
+                }
+            }
+            booted_jobs.push((id, job));
+
+            if !entry.context.extra.is_empty()
+                || entry.context.added_by.is_some()
+                || entry.context.queue_id.is_some()
+            {
+                pending_contexts.push((id, entry.context.clone()));
+            }
+            if let Some(qid) = entry.context.queue_id {
+                if !queue_groups.contains_key(&qid) {
+                    queue_order.push(qid);
+                }
+                queue_groups.entry(qid).or_default().push(id);
+            }
+
+            tracing::info!(
+                download_id = id,
+                name = %entry.item.name(),
+                folder = %entry.item.folder(),
+                "Download added"
+            );
+            pending_events.push(DownloadManagerEvent::JobAdded {
+                item: entry.item.clone(),
+                context: entry.context.clone(),
+            });
+            results[entry.orig_idx] = Some(Ok(id));
+        }
+
+        if !booted_jobs.is_empty() {
+            let mut jobs_guard = self.jobs.write();
+            for (id, job) in booted_jobs {
+                jobs_guard.insert(id, job);
+            }
+        }
+        if !pending_contexts.is_empty() {
+            let mut ctx_guard = self.contexts.write();
+            for (id, ctx) in pending_contexts {
+                ctx_guard.insert(id, ctx);
+            }
+        }
+
+        for qid in queue_order {
+            if let Some(ids) = queue_groups.get(&qid) {
+                if let Err(e) = self.queue_manager.add_batch_to_queue(qid, ids).await {
+                    tracing::warn!(
+                        queue_id = qid,
+                        count = ids.len(),
+                        "Failed to add download batch to queue: {e}"
+                    );
+                }
+            }
+        }
+
+        for event in pending_events {
+            let _ = self.event_tx.send(event);
+        }
+
+        results
+            .into_iter()
+            .map(|r| r.expect("every slot filled"))
+            .collect()
     }
 
     /// Start (alias for `resume`) a download by ID.
@@ -1289,6 +1734,91 @@ impl Drop for DownloadManager {
         self.queue_scheduler.abort_sync();
         if let Some(h) = self.event_pump_handle.write().take() {
             h.abort();
+        }
+    }
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    if cfg!(windows) {
+        path.to_string_lossy().replace('/', "\\").to_lowercase()
+    } else {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+fn normalized_disk_name(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_string()
+    }
+}
+
+fn decrement_folder_name(
+    folder_names: &mut HashMap<PathBuf, HashMap<String, usize>>,
+    folder: &Path,
+    lower_name: &str,
+) {
+    if let Some(names) = folder_names.get_mut(folder) {
+        if let Some(count) = names.get_mut(lower_name) {
+            if *count <= 1 {
+                names.remove(lower_name);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+fn pick_unique_name_indexed(
+    target_path: &Path,
+    folder_names: &HashMap<PathBuf, HashMap<String, usize>>,
+    disk_entries: &HashMap<PathBuf, HashSet<String>>,
+) -> String {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
+    let stem = target_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = target_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+
+    let folder_map = folder_names.get(parent);
+    let disk_set = disk_entries.get(parent);
+
+    let collides = |candidate_name: &str| {
+        if disk_set.is_some_and(|s| s.contains(&normalized_disk_name(candidate_name))) {
+            return true;
+        }
+        folder_map.is_some_and(|m| m.contains_key(&candidate_name.to_ascii_lowercase()))
+    };
+
+    let base_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    if !collides(base_name) {
+        return base_name.to_string();
+    }
+
+    let mut counter = 1u64;
+    loop {
+        let candidate = match ext {
+            Some(e) => format!("{stem}_{counter}.{e}"),
+            None => format!("{stem}_{counter}"),
+        };
+        if !collides(&candidate) {
+            return candidate;
+        }
+        counter += 1;
+        if counter > 10_000 {
+            return numbered_path(target_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download")
+                .to_string();
         }
     }
 }
@@ -1980,6 +2510,234 @@ mod tests {
 
         mgr.shutdown().await.unwrap();
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn add_downloads_batch_handles_intra_batch_duplicates_and_error_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dl_dir = tmp.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        std::fs::write(dl_dir.join("on_disk.bin"), b"existing").unwrap();
+
+        let mgr = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: StoragePaths::new(tmp.path().join("data")),
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(10),
+        })
+        .unwrap();
+        mgr.boot().await.unwrap();
+
+        let make_props = |url: &str, name: &str, strategy: OnDuplicateStrategy| {
+            let item = DownloadItem::Http(HttpDownloadItem::from_credentials(
+                HttpDownloadCredentials::new(url),
+                0,
+                dl_dir.to_string_lossy().into_owned(),
+                name,
+            ));
+            NewDownloadItemProps {
+                download_item: item,
+                on_duplicate_strategy: strategy,
+                extra_config: None,
+                context: DownloadItemContext::default(),
+            }
+        };
+
+        let results = mgr
+            .add_downloads_batch(vec![
+                // 0: first dup.bin
+                make_props(
+                    "https://example.test/a",
+                    "dup.bin",
+                    OnDuplicateStrategy::AddNumber,
+                ),
+                // 1: intra-batch collision with AddNumber -> dup_1.bin
+                make_props(
+                    "https://example.test/b",
+                    "dup.bin",
+                    OnDuplicateStrategy::AddNumber,
+                ),
+                // 2: intra-batch collision with Abort -> Err(DuplicateAbort)
+                make_props(
+                    "https://example.test/c",
+                    "dup.bin",
+                    OnDuplicateStrategy::Abort,
+                ),
+                // 3: invalid URL -> Err, must not abort other entries
+                make_props("not-a-url", "bad.bin", OnDuplicateStrategy::AddNumber),
+                // 4: intra-batch collision with Override -> supersedes #0 ("dup.bin")
+                make_props(
+                    "https://example.test/override",
+                    "dup.bin",
+                    OnDuplicateStrategy::Override,
+                ),
+                // 5: collision with on-disk file under AddNumber -> on_disk_1.bin
+                make_props(
+                    "https://example.test/disk",
+                    "on_disk.bin",
+                    OnDuplicateStrategy::AddNumber,
+                ),
+            ])
+            .await;
+
+        assert_eq!(results.len(), 6);
+        assert!(results[0].is_ok());
+        let id1 = results[1].as_ref().copied().unwrap();
+        assert!(matches!(results[2], Err(EngineError::DuplicateAbort(_))));
+        assert!(results[3].is_err());
+        let id4 = results[4].as_ref().copied().unwrap();
+        let id5 = results[5].as_ref().copied().unwrap();
+
+        let all = mgr.list_downloads().await.unwrap();
+        // #0 was superseded by #4, #2 aborted, #3 invalid => 3 persisted downloads (#1, #4, #5)
+        assert_eq!(all.len(), 3);
+        let item1 = all.iter().find(|it| it.id() == id1).unwrap();
+        assert_eq!(item1.name(), "dup_1.bin");
+        let item4 = all.iter().find(|it| it.id() == id4).unwrap();
+        assert_eq!(item4.name(), "dup.bin");
+        assert_eq!(item4.link(), "https://example.test/override");
+        let item5 = all.iter().find(|it| it.id() == id5).unwrap();
+        assert_eq!(item5.name(), "on_disk_1.bin");
+
+        mgr.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn add_downloads_batch_skips_part_storage_reads_via_boot_new() {
+        use abdm_core::{HlsDownloadCredentials, HlsDownloadItem, Parts};
+        use async_trait::async_trait;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SpyPartStorage {
+            inner: FilePartListStorage,
+            get_parts_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl PartListStorage for SpyPartStorage {
+            async fn get_parts(&self, id: DownloadId) -> abdm_core::Result<Option<Parts>> {
+                self.get_parts_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.get_parts(id).await
+            }
+            async fn set_parts(&self, id: DownloadId, parts: &Parts) -> abdm_core::Result<()> {
+                self.inner.set_parts(id, parts).await
+            }
+            async fn remove_parts(&self, id: DownloadId) -> abdm_core::Result<()> {
+                self.inner.remove_parts(id).await
+            }
+            async fn clear(&self) -> abdm_core::Result<()> {
+                self.inner.clear().await
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::new(tmp.path().join("data"));
+        paths.ensure_dirs().unwrap();
+        let saver = TransactionalFileSaver::new();
+        let dl_store: Arc<dyn DownloadListStorage> = Arc::new(FileDownloadListStorage::new(
+            paths.downloads_dir(),
+            saver.clone(),
+        ));
+        let spy_parts = Arc::new(SpyPartStorage {
+            inner: FilePartListStorage::new(paths.parts_dir(), saver.clone()),
+            get_parts_calls: AtomicUsize::new(0),
+        });
+        let queue_store: Arc<dyn QueueStorage> =
+            Arc::new(FileQueueStorage::new(paths.queues_dir(), saver));
+        let client = HttpDownloaderClient::new(HttpClientConfig::default()).unwrap();
+        let mgr = DownloadManager::new(
+            dl_store,
+            spy_parts.clone(),
+            queue_store,
+            DownloadSettings::default(),
+            client,
+            paths.base_dir.join("data"),
+            Duration::from_millis(10),
+        );
+        mgr.boot().await.unwrap();
+
+        let dl_dir = tmp.path().join("out");
+        let props = vec![
+            NewDownloadItemProps::new(DownloadItem::Http(HttpDownloadItem::from_credentials(
+                HttpDownloadCredentials::new("https://example.test/one.bin"),
+                0,
+                dl_dir.to_string_lossy().into_owned(),
+                "one.bin",
+            ))),
+            NewDownloadItemProps::new(DownloadItem::Hls(HlsDownloadItem::from_credentials(
+                HlsDownloadCredentials::new("https://example.test/live.m3u8"),
+                0,
+                dl_dir.to_string_lossy().into_owned(),
+                "live.ts",
+            ))),
+        ];
+        let results = mgr.add_downloads_batch(props).await;
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(
+            spy_parts.get_parts_calls.load(Ordering::SeqCst),
+            0,
+            "brand-new batch jobs must use boot_new() and never call get_parts"
+        );
+        mgr.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn add_downloads_batch_100_queued_against_500_existing_is_fast_and_consistent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dl_dir = tmp.path().join("out");
+        let paths = StoragePaths::new(tmp.path().join("data"));
+        paths.ensure_dirs().unwrap();
+
+        let mgr = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: paths,
+            settings: DownloadSettings::default(),
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(10),
+        })
+        .unwrap();
+        mgr.boot().await.unwrap();
+
+        // Seed 500 existing downloads via add_downloads_batch.
+        let seed_props: Vec<NewDownloadItemProps> = (0..500)
+            .map(|i| {
+                NewDownloadItemProps::new(DownloadItem::Http(HttpDownloadItem::from_credentials(
+                    HttpDownloadCredentials::new(format!("https://example.test/seed_{i}.bin")),
+                    0,
+                    dl_dir.to_string_lossy().into_owned(),
+                    format!("seed_{i}.bin"),
+                )))
+            })
+            .collect();
+        let seed_res = mgr.add_downloads_batch(seed_props).await;
+        assert_eq!(seed_res.iter().filter(|r| r.is_ok()).count(), 500);
+
+        let batch_props: Vec<NewDownloadItemProps> = (0..100)
+            .map(|i| NewDownloadItemProps {
+                download_item: DownloadItem::Http(HttpDownloadItem::from_credentials(
+                    HttpDownloadCredentials::new(format!("https://example.test/batch_{i}.bin")),
+                    0,
+                    dl_dir.to_string_lossy().into_owned(),
+                    format!("batch_{i}.bin"),
+                )),
+                on_duplicate_strategy: OnDuplicateStrategy::AddNumber,
+                extra_config: None,
+                context: DownloadItemContext {
+                    added_by: Some("test_batch".to_string()),
+                    queue_id: Some(abdm_core::DEFAULT_QUEUE_ID),
+                    ..Default::default()
+                },
+            })
+            .collect();
+
+        let results = mgr.add_downloads_batch(batch_props).await;
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 100);
+        assert_eq!(mgr.list_downloads().await.unwrap().len(), 600);
+        let q = mgr
+            .queue_manager()
+            .get_queue(abdm_core::DEFAULT_QUEUE_ID)
+            .unwrap();
+        assert_eq!(q.queue_items.len(), 100);
+        mgr.shutdown().await.unwrap();
     }
 
     #[tokio::test]
