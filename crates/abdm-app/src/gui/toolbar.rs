@@ -10,7 +10,13 @@ use crate::backend::UiIncomingEvent;
 use crate::view_model::RowSummary;
 
 impl AbdmApp {
-    pub(super) fn render_toolbar(&mut self, ctx: &egui::Context, selected_rows: &[&RowSummary]) {
+    pub(super) fn render_toolbar(
+        &mut self,
+        ctx: &egui::Context,
+        selected_rows: &[&RowSummary],
+        can_pause_all: bool,
+        can_resume_all: bool,
+    ) {
         let p = self.palette;
         let s = self.strings;
         let selected_ids: Vec<abdm_core::DownloadId> =
@@ -70,6 +76,17 @@ impl AbdmApp {
                         for id in pausable {
                             self.spawn_pause(id);
                         }
+                    }
+
+                    if secondary_button_enabled(ui, s.toolbar.resume_all, can_resume_all, p)
+                        .clicked()
+                    {
+                        self.spawn_resume_all();
+                    }
+
+                    if secondary_button_enabled(ui, s.toolbar.pause_all, can_pause_all, p).clicked()
+                    {
+                        self.spawn_pause_all();
                     }
 
                     let has_sel = !selected_rows.is_empty();

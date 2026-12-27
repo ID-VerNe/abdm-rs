@@ -19,6 +19,18 @@ use crate::error::WinResult;
 pub enum TrayCommand {
     /// Bring the main window back from the tray.
     ShowMainWindow,
+    /// Open the add-download dialog prefilled from the clipboard.
+    AddFromClipboard,
+    /// Pause all active and waiting downloads.
+    PauseAll,
+    /// Resume all paused/idle downloads.
+    ResumeAll,
+    /// Toggle the global speed limiter.
+    ToggleSpeedLimit,
+    /// Restore the window and open Settings.
+    OpenSettings,
+    /// User clicked the most recent tray balloon notification.
+    NotificationClicked,
     /// Fully exit the application.
     Exit,
 }
@@ -28,6 +40,11 @@ pub enum TrayCommand {
 pub struct TrayLabels {
     pub tooltip: String,
     pub show_window: String,
+    pub add_from_clipboard: String,
+    pub pause_all: String,
+    pub resume_all: String,
+    pub speed_limit: String,
+    pub settings: String,
     pub exit: String,
 }
 
@@ -36,25 +53,107 @@ impl Default for TrayLabels {
         Self {
             tooltip: "ABDM-rs".to_string(),
             show_window: "Show main window".to_string(),
+            add_from_clipboard: "Add from Clipboard".to_string(),
+            pause_all: "Pause All".to_string(),
+            resume_all: "Resume All".to_string(),
+            speed_limit: "Speed Limit".to_string(),
+            settings: "Settings".to_string(),
             exit: "Exit".to_string(),
         }
     }
 }
 
+/// Dynamic enabled/checked flags applied when constructing the static tray popup menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrayMenuState {
+    pub can_pause_all: bool,
+    pub can_resume_all: bool,
+    pub speed_limit_enabled: bool,
+}
+
+/// Severity icon shown on a Windows tray balloon notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayNotificationSeverity {
+    #[default]
+    Info,
+    Error,
+}
+
+/// Options controlling a Windows tray balloon notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrayNotificationOptions {
+    pub severity: TrayNotificationSeverity,
+    pub no_sound: bool,
+}
+
+#[cfg(any(windows, test))]
 const MENU_ID_SHOW: u32 = 1;
-const MENU_ID_EXIT: u32 = 2;
+#[cfg(any(windows, test))]
+const MENU_ID_ADD_FROM_CLIPBOARD: u32 = 2;
+#[cfg(any(windows, test))]
+const MENU_ID_PAUSE_ALL: u32 = 3;
+#[cfg(any(windows, test))]
+const MENU_ID_RESUME_ALL: u32 = 4;
+#[cfg(any(windows, test))]
+const MENU_ID_TOGGLE_SPEED_LIMIT: u32 = 5;
+#[cfg(any(windows, test))]
+const MENU_ID_OPEN_SETTINGS: u32 = 6;
+#[cfg(any(windows, test))]
+const MENU_ID_EXIT: u32 = 7;
 
 /// Maps a context-menu command id to its [`TrayCommand`].
+#[cfg(any(windows, test))]
 fn command_for_menu_id(id: u32) -> Option<TrayCommand> {
     match id {
         MENU_ID_SHOW => Some(TrayCommand::ShowMainWindow),
+        MENU_ID_ADD_FROM_CLIPBOARD => Some(TrayCommand::AddFromClipboard),
+        MENU_ID_PAUSE_ALL => Some(TrayCommand::PauseAll),
+        MENU_ID_RESUME_ALL => Some(TrayCommand::ResumeAll),
+        MENU_ID_TOGGLE_SPEED_LIMIT => Some(TrayCommand::ToggleSpeedLimit),
+        MENU_ID_OPEN_SETTINGS => Some(TrayCommand::OpenSettings),
         MENU_ID_EXIT => Some(TrayCommand::Exit),
         _ => None,
     }
 }
 
+/// Computes `NOTIFYICONDATAW::dwInfoFlags` for `options` (Win32 `NIIF_*` constants).
+#[cfg(any(windows, test))]
+const fn notification_info_flags(options: TrayNotificationOptions) -> u32 {
+    const NIIF_INFO_VAL: u32 = 0x0000_0001;
+    const NIIF_ERROR_VAL: u32 = 0x0000_0003;
+    const NIIF_NOSOUND_VAL: u32 = 0x0000_0010;
+
+    let base = match options.severity {
+        TrayNotificationSeverity::Info => NIIF_INFO_VAL,
+        TrayNotificationSeverity::Error => NIIF_ERROR_VAL,
+    };
+    if options.no_sound {
+        base | NIIF_NOSOUND_VAL
+    } else {
+        base
+    }
+}
+
+/// Computes `AppendMenuW` item flags (`MF_STRING`, `MF_GRAYED`, `MF_CHECKED`).
+#[cfg(any(windows, test))]
+const fn menu_item_flags(enabled: bool, checked: bool) -> u32 {
+    const MF_STRING_VAL: u32 = 0x0000_0000;
+    const MF_GRAYED_VAL: u32 = 0x0000_0001;
+    const MF_CHECKED_VAL: u32 = 0x0000_0008;
+
+    let mut flags = MF_STRING_VAL;
+    if !enabled {
+        flags |= MF_GRAYED_VAL;
+    }
+    if checked {
+        flags |= MF_CHECKED_VAL;
+    }
+    flags
+}
+
 /// Copies `text` into a fixed-size Win32 wide buffer, truncating on a char
 /// boundary and always NUL-terminating.
+#[cfg(any(windows, test))]
 fn write_wide_fixed(dst: &mut [u16], text: &str) {
     if dst.is_empty() {
         return;
@@ -89,8 +188,8 @@ mod imp {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
-        NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+        NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -102,8 +201,10 @@ mod imp {
     };
 
     use super::{
-        command_for_menu_id, write_wide_fixed, TrayCommand, TrayIcon, TrayLabels, MENU_ID_EXIT,
-        MENU_ID_SHOW,
+        command_for_menu_id, menu_item_flags, notification_info_flags, write_wide_fixed,
+        TrayCommand, TrayIcon, TrayLabels, TrayMenuState, TrayNotificationOptions,
+        TrayNotificationSeverity, MENU_ID_ADD_FROM_CLIPBOARD, MENU_ID_EXIT, MENU_ID_OPEN_SETTINGS,
+        MENU_ID_PAUSE_ALL, MENU_ID_RESUME_ALL, MENU_ID_SHOW, MENU_ID_TOGGLE_SPEED_LIMIT,
     };
     use crate::error::{to_wide_null, WinError, WinResult};
 
@@ -115,6 +216,7 @@ mod imp {
     struct TrayState {
         icon: HICON,
         labels: TrayLabels,
+        menu_state: TrayMenuState,
         on_command: Box<dyn Fn(TrayCommand)>,
         taskbar_created_msg: u32,
     }
@@ -142,9 +244,46 @@ mod imp {
             return;
         }
         let show_label = to_wide_null(&state.labels.show_window);
+        let add_clip_label = to_wide_null(&state.labels.add_from_clipboard);
+        let pause_all_label = to_wide_null(&state.labels.pause_all);
+        let resume_all_label = to_wide_null(&state.labels.resume_all);
+        let speed_limit_label = to_wide_null(&state.labels.speed_limit);
+        let settings_label = to_wide_null(&state.labels.settings);
         let exit_label = to_wide_null(&state.labels.exit);
+
         AppendMenuW(menu, MF_STRING, MENU_ID_SHOW as usize, show_label.as_ptr());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_ID_ADD_FROM_CLIPBOARD as usize,
+            add_clip_label.as_ptr(),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(
+            menu,
+            menu_item_flags(state.menu_state.can_pause_all, false),
+            MENU_ID_PAUSE_ALL as usize,
+            pause_all_label.as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            menu_item_flags(state.menu_state.can_resume_all, false),
+            MENU_ID_RESUME_ALL as usize,
+            resume_all_label.as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            menu_item_flags(true, state.menu_state.speed_limit_enabled),
+            MENU_ID_TOGGLE_SPEED_LIMIT as usize,
+            speed_limit_label.as_ptr(),
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_ID_OPEN_SETTINGS as usize,
+            settings_label.as_ptr(),
+        );
         AppendMenuW(menu, MF_STRING, MENU_ID_EXIT as usize, exit_label.as_ptr());
 
         let mut pt = POINT { x: 0, y: 0 };
@@ -196,6 +335,9 @@ mod imp {
                     (state.on_command)(TrayCommand::ShowMainWindow);
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_context_menu(hwnd, state),
+                NIN_BALLOONUSERCLICK => {
+                    (state.on_command)(TrayCommand::NotificationClicked);
+                }
                 _ => {}
             }
             return 0;
@@ -262,6 +404,7 @@ mod imp {
                 let state = Box::into_raw(Box::new(TrayState {
                     icon,
                     labels,
+                    menu_state: TrayMenuState::default(),
                     on_command: Box::new(on_command),
                     taskbar_created_msg,
                 }));
@@ -335,8 +478,39 @@ mod imp {
             }
         }
 
-        /// Shows a balloon notification anchored to the tray icon.
+        /// Updates enabled/checked flags used on the next tray context-menu open.
+        pub fn set_menu_state(&mut self, menu_state: TrayMenuState) {
+            unsafe {
+                let state_ptr = GetWindowLongPtrW(
+                    self.hwnd,
+                    windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+                ) as *mut TrayState;
+                if state_ptr.is_null() {
+                    return;
+                }
+                (*state_ptr).menu_state = menu_state;
+            }
+        }
+
+        /// Shows an informational balloon notification anchored to the tray icon.
         pub fn notify(&self, title: &str, body: &str) {
+            self.notify_with_options(
+                title,
+                body,
+                TrayNotificationOptions {
+                    severity: TrayNotificationSeverity::Info,
+                    no_sound: false,
+                },
+            );
+        }
+
+        /// Shows a balloon notification with explicit severity and sound suppression.
+        pub fn notify_with_options(
+            &self,
+            title: &str,
+            body: &str,
+            options: TrayNotificationOptions,
+        ) {
             unsafe {
                 let state_ptr = GetWindowLongPtrW(
                     self.hwnd,
@@ -347,7 +521,7 @@ mod imp {
                 }
                 let mut nid = base_icon_data(self.hwnd);
                 nid.uFlags = NIF_INFO;
-                nid.dwInfoFlags = NIIF_INFO;
+                nid.dwInfoFlags = notification_info_flags(options);
                 nid.Anonymous.uTimeout = 5_000;
                 write_wide_fixed(&mut nid.szInfoTitle, title);
                 write_wide_fixed(&mut nid.szInfo, body);
@@ -399,7 +573,17 @@ impl TrayIcon {
 
     pub fn set_labels(&mut self, _labels: TrayLabels) {}
 
+    pub fn set_menu_state(&mut self, _menu_state: TrayMenuState) {}
+
     pub fn notify(&self, _title: &str, _body: &str) {}
+
+    pub fn notify_with_options(
+        &self,
+        _title: &str,
+        _body: &str,
+        _options: TrayNotificationOptions,
+    ) {
+    }
 }
 
 #[cfg(test)]
@@ -412,9 +596,69 @@ mod tests {
             command_for_menu_id(MENU_ID_SHOW),
             Some(TrayCommand::ShowMainWindow)
         );
+        assert_eq!(
+            command_for_menu_id(MENU_ID_ADD_FROM_CLIPBOARD),
+            Some(TrayCommand::AddFromClipboard)
+        );
+        assert_eq!(
+            command_for_menu_id(MENU_ID_PAUSE_ALL),
+            Some(TrayCommand::PauseAll)
+        );
+        assert_eq!(
+            command_for_menu_id(MENU_ID_RESUME_ALL),
+            Some(TrayCommand::ResumeAll)
+        );
+        assert_eq!(
+            command_for_menu_id(MENU_ID_TOGGLE_SPEED_LIMIT),
+            Some(TrayCommand::ToggleSpeedLimit)
+        );
+        assert_eq!(
+            command_for_menu_id(MENU_ID_OPEN_SETTINGS),
+            Some(TrayCommand::OpenSettings)
+        );
         assert_eq!(command_for_menu_id(MENU_ID_EXIT), Some(TrayCommand::Exit));
         assert_eq!(command_for_menu_id(0), None);
         assert_eq!(command_for_menu_id(999), None);
+    }
+
+    #[test]
+    fn menu_item_flags_combine_grayed_and_checked() {
+        assert_eq!(menu_item_flags(true, false), 0x0000);
+        assert_eq!(menu_item_flags(false, false), 0x0001);
+        assert_eq!(menu_item_flags(true, true), 0x0008);
+        assert_eq!(menu_item_flags(false, true), 0x0009);
+    }
+
+    #[test]
+    fn notification_info_flags_combine_severity_and_nosound() {
+        assert_eq!(
+            notification_info_flags(TrayNotificationOptions {
+                severity: TrayNotificationSeverity::Info,
+                no_sound: false,
+            }),
+            0x01
+        );
+        assert_eq!(
+            notification_info_flags(TrayNotificationOptions {
+                severity: TrayNotificationSeverity::Info,
+                no_sound: true,
+            }),
+            0x11
+        );
+        assert_eq!(
+            notification_info_flags(TrayNotificationOptions {
+                severity: TrayNotificationSeverity::Error,
+                no_sound: false,
+            }),
+            0x03
+        );
+        assert_eq!(
+            notification_info_flags(TrayNotificationOptions {
+                severity: TrayNotificationSeverity::Error,
+                no_sound: true,
+            }),
+            0x13
+        );
     }
 
     #[test]

@@ -39,6 +39,7 @@ pub enum RowAction {
     Reset(DownloadId),
     AskReset(DownloadId, String),
     AskDelete(DownloadId, String, bool),
+    MoveInQueue(i64, Vec<DownloadId>, isize),
 }
 
 /// Elevated card/section container frame with subtle border and comfortable padding.

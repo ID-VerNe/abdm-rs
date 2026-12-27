@@ -204,15 +204,28 @@ pub struct RowSummary {
     pub category_id: Option<i64>,
     pub category_name: String,
     pub queue_id: Option<i64>,
+    pub queue_position: Option<usize>,
     pub error_message: Option<String>,
 }
 
+#[cfg(test)]
 pub fn filter_and_sort_rows<'a>(
     rows: &'a [RowSummary],
     filter: &SidebarFilter,
     search: &str,
     sort_col: SortColumn,
     sort_order: SortOrder,
+) -> Vec<&'a RowSummary> {
+    filter_and_sort_rows_with_order(rows, filter, search, sort_col, sort_order, true)
+}
+
+pub fn filter_and_sort_rows_with_order<'a>(
+    rows: &'a [RowSummary],
+    filter: &SidebarFilter,
+    search: &str,
+    sort_col: SortColumn,
+    sort_order: SortOrder,
+    explicit_sort: bool,
 ) -> Vec<&'a RowSummary> {
     let needle = search.trim().to_ascii_lowercase();
     let mut out: Vec<&'a RowSummary> = rows
@@ -236,6 +249,16 @@ pub fn filter_and_sort_rows<'a>(
             }
         })
         .collect();
+
+    if matches!(filter, SidebarFilter::Queue(_)) && !explicit_sort {
+        out.sort_by(|a, b| {
+            a.queue_position
+                .unwrap_or(usize::MAX)
+                .cmp(&b.queue_position.unwrap_or(usize::MAX))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        return out;
+    }
 
     out.sort_by(|a, b| {
         let ord = match sort_col {
@@ -290,6 +313,7 @@ mod tests {
                 category_id: Some(10),
                 category_name: "Compressed".into(),
                 queue_id: Some(100),
+                queue_position: Some(1),
                 error_message: None,
             },
             RowSummary {
@@ -306,6 +330,7 @@ mod tests {
                 category_id: Some(20),
                 category_name: "Video".into(),
                 queue_id: None,
+                queue_position: None,
                 error_message: None,
             },
             RowSummary {
@@ -322,6 +347,7 @@ mod tests {
                 category_id: Some(30),
                 category_name: "Documents".into(),
                 queue_id: Some(100),
+                queue_position: Some(0),
                 error_message: None,
             },
             RowSummary {
@@ -338,6 +364,7 @@ mod tests {
                 category_id: Some(10),
                 category_name: "Compressed".into(),
                 queue_id: None,
+                queue_position: None,
                 error_message: Some("HTTP 404 Not Found".into()),
             },
         ]
@@ -477,5 +504,37 @@ mod tests {
         assert!(RowStatusKind::Paused.can_be_resumed());
         assert!(!RowStatusKind::Finished.can_be_paused());
         assert!(!RowStatusKind::Finished.can_be_resumed());
+    }
+
+    #[test]
+    fn queue_filter_sorts_by_queue_position_unless_explicit_sort_is_active() {
+        let rows = sample_rows();
+        let natural = filter_and_sort_rows_with_order(
+            &rows,
+            &SidebarFilter::Queue(100),
+            "",
+            SortColumn::Name,
+            SortOrder::Asc,
+            false,
+        );
+        assert_eq!(
+            natural.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![3, 1],
+            "queue_position 0 (id=3) must precede queue_position 1 (id=1)"
+        );
+
+        let overridden = filter_and_sort_rows_with_order(
+            &rows,
+            &SidebarFilter::Queue(100),
+            "",
+            SortColumn::Name,
+            SortOrder::Asc,
+            true,
+        );
+        assert_eq!(
+            overridden.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![1, 3],
+            "explicit column sort must override queue_position order"
+        );
     }
 }

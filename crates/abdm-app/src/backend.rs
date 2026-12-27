@@ -130,10 +130,16 @@ pub enum UiIncomingEvent {
     DownloadCompleted {
         id: DownloadId,
         name: String,
+        folder: String,
+    },
+    DownloadError {
+        name: String,
+        reason: String,
     },
     DownloadRemoved {
         id: DownloadId,
     },
+    RefreshSnapshot,
 }
 
 type RepaintCallback = Box<dyn Fn() + Send + Sync>;

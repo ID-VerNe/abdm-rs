@@ -53,6 +53,8 @@ pub struct ToolbarStrings {
     pub add_url: &'static str,
     pub resume: &'static str,
     pub pause: &'static str,
+    pub resume_all: &'static str,
+    pub pause_all: &'static str,
     pub delete: &'static str,
     pub move_to_queue: &'static str,
     pub remove_from_queue: &'static str,
@@ -118,6 +120,8 @@ pub struct TableStrings {
     pub menu_copy_link: &'static str,
     pub menu_edit_link: &'static str,
     pub menu_details: &'static str,
+    pub menu_move_up: &'static str,
+    pub menu_move_down: &'static str,
     pub menu_reset: &'static str,
     pub menu_delete: &'static str,
 }
@@ -352,6 +356,7 @@ pub struct SettingsStrings {
     pub section_location: &'static str,
     pub section_startup: &'static str,
     pub section_display: &'static str,
+    pub section_notifications: &'static str,
     pub section_concurrency: &'static str,
     pub section_file_handling: &'static str,
     pub section_deletion: &'static str,
@@ -370,6 +375,17 @@ pub struct SettingsStrings {
     pub default_folder_invalid: &'static str,
     pub show_progress_dialog: &'static str,
     pub show_progress_dialog_hint: &'static str,
+    pub show_completion_dialog: &'static str,
+    pub show_completion_dialog_hint: &'static str,
+    pub notification_sound: &'static str,
+    pub notification_sound_hint: &'static str,
+    pub sound_success: &'static str,
+    pub sound_error: &'static str,
+    pub sound_general: &'static str,
+    pub sound_placeholder: &'static str,
+    pub sound_test: &'static str,
+    pub sound_invalid: &'static str,
+    pub sound_filter_wav: &'static str,
     pub use_average_speed: &'static str,
     pub use_average_speed_hint: &'static str,
     pub max_concurrent: &'static str,
@@ -476,6 +492,12 @@ pub struct QueueStrings {
     pub err_time_invalid: &'static str,
     pub err_days_empty: &'static str,
     pub err_cannot_delete_main: &'static str,
+    pub tab_settings: &'static str,
+    pub tab_items: &'static str,
+    pub items_empty: &'static str,
+    pub move_up: &'static str,
+    pub move_down: &'static str,
+    pub remove_item: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -608,9 +630,16 @@ pub struct ToastStrings {
 pub struct TrayStrings {
     pub tooltip: &'static str,
     pub show_window: &'static str,
+    pub add_from_clipboard: &'static str,
+    pub pause_all: &'static str,
+    pub resume_all: &'static str,
+    pub speed_limit: &'static str,
+    pub settings: &'static str,
     pub exit: &'static str,
     pub balloon_title: &'static str,
     pub balloon_body: &'static str,
+    pub notify_completed_title: &'static str,
+    pub notify_error_title: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]

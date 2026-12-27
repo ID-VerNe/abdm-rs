@@ -7,11 +7,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use abdm_core::SpeedLimitMode;
 use abdm_win::taskbar;
-use abdm_win::tray::{TrayCommand, TrayIcon, TrayLabels};
+use abdm_win::tray::{TrayCommand, TrayIcon, TrayLabels, TrayMenuState};
 use eframe::egui;
 use parking_lot::Mutex;
 
+use super::notifications::{PendingTrayNotification, TrayNotificationTarget};
 use super::AbdmApp;
 use crate::i18n::Strings;
 
@@ -20,6 +22,11 @@ pub(super) fn tray_labels(strings: &Strings) -> TrayLabels {
     TrayLabels {
         tooltip: strings.tray.tooltip.to_string(),
         show_window: strings.tray.show_window.to_string(),
+        add_from_clipboard: strings.tray.add_from_clipboard.to_string(),
+        pause_all: strings.tray.pause_all.to_string(),
+        resume_all: strings.tray.resume_all.to_string(),
+        speed_limit: strings.tray.speed_limit.to_string(),
+        settings: strings.tray.settings.to_string(),
         exit: strings.tray.exit.to_string(),
     }
 }
@@ -53,9 +60,45 @@ impl AbdmApp {
         if !self.tray_init_attempted {
             self.tray_init_attempted = true;
             self.tray_icon = create_tray_icon(ctx, self.strings, Arc::clone(&self.tray_commands));
+            if let Some(tray) = &mut self.tray_icon {
+                tray.set_menu_state(self.last_tray_menu_state);
+            }
         }
         if let Some(tray) = &mut self.tray_icon {
             tray.set_icon_from_window(hwnd);
+        }
+    }
+
+    /// Synchronizes dynamic tray menu enablement and speed-limit checkmark state.
+    pub(super) fn sync_tray_menu_state(&mut self, can_pause_all: bool, can_resume_all: bool) {
+        let next = TrayMenuState {
+            can_pause_all,
+            can_resume_all,
+            speed_limit_enabled: self.settings.use_speed_limit != SpeedLimitMode::Disabled,
+        };
+        if next != self.last_tray_menu_state {
+            self.last_tray_menu_state = next;
+            if let Some(tray) = &mut self.tray_icon {
+                tray.set_menu_state(next);
+            }
+        }
+    }
+
+    /// Dispatches a ready tray notification through the system tray icon.
+    pub(super) fn send_tray_notification(&self, note: &PendingTrayNotification) {
+        if let Some(tray) = &self.tray_icon {
+            tray.notify_with_options(&note.title, &note.body, note.options);
+        }
+    }
+
+    /// Flushes any coalesced tray notifications whose throttle window has elapsed.
+    pub(super) fn flush_pending_notifications(&mut self) {
+        let no_sound = super::notifications::should_suppress_balloon_sound(&self.settings);
+        let due = self
+            .notifications
+            .flush_due(std::time::Instant::now(), self.strings, no_sound);
+        for note in due {
+            self.send_tray_notification(&note);
         }
     }
 
@@ -65,6 +108,30 @@ impl AbdmApp {
         for command in commands {
             match command {
                 TrayCommand::ShowMainWindow => self.restore_main_window(ctx),
+                TrayCommand::AddFromClipboard => {
+                    self.restore_main_window(ctx);
+                    self.open_add_dialog_from_clipboard();
+                }
+                TrayCommand::PauseAll => self.spawn_pause_all(),
+                TrayCommand::ResumeAll => self.spawn_resume_all(),
+                TrayCommand::ToggleSpeedLimit => self.toggle_speed_limit(),
+                TrayCommand::OpenSettings => {
+                    self.restore_main_window(ctx);
+                    self.open_settings_dialog();
+                }
+                TrayCommand::NotificationClicked => match self.notifications.last_target().cloned()
+                {
+                    Some(TrayNotificationTarget::RevealFile(path)) if path.exists() => {
+                        if let Err(e) = abdm_win::shell::reveal_in_explorer(&path) {
+                            tracing::warn!(
+                                path = %path.display(),
+                                "Failed to reveal completed download from tray notification: {e}"
+                            );
+                            self.restore_main_window(ctx);
+                        }
+                    }
+                    _ => self.restore_main_window(ctx),
+                },
                 TrayCommand::Exit => self.begin_quit(ctx),
             }
         }
@@ -196,6 +263,11 @@ mod tests {
             let labels = tray_labels(strings);
             assert_eq!(labels.tooltip, strings.tray.tooltip);
             assert_eq!(labels.show_window, strings.tray.show_window);
+            assert_eq!(labels.add_from_clipboard, strings.tray.add_from_clipboard);
+            assert_eq!(labels.pause_all, strings.tray.pause_all);
+            assert_eq!(labels.resume_all, strings.tray.resume_all);
+            assert_eq!(labels.speed_limit, strings.tray.speed_limit);
+            assert_eq!(labels.settings, strings.tray.settings);
             assert_eq!(labels.exit, strings.tray.exit);
             assert!(!labels.tooltip.trim().is_empty());
         }

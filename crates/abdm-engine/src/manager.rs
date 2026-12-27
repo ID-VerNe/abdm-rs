@@ -852,6 +852,47 @@ impl DownloadManager {
         Ok(())
     }
 
+    /// Resume all non-completed, resumable downloads while honoring
+    /// `max_concurrent_downloads` and `waiting_queue` ordering.
+    pub async fn resume_all(&self) -> EngineResult<()> {
+        let mut items = self.load_download_index(false).await?;
+        items.sort_by_key(DownloadItem::id);
+
+        let candidate_ids: Vec<DownloadId> = {
+            let jobs = self.jobs.read();
+            items
+                .into_iter()
+                .filter(|item| item.status() != DownloadStatus::Completed)
+                .map(|item| item.id())
+                .filter(|id| {
+                    if self.is_waiting(*id) {
+                        return false;
+                    }
+                    !jobs.get(id).is_some_and(|job| {
+                        job.status().is_active() || job.status() == DownloadJobStatus::Finished
+                    })
+                })
+                .collect()
+        };
+
+        let mut first_err: Option<EngineError> = None;
+        for id in candidate_ids {
+            if let Err(e) = self.resume(id).await {
+                tracing::warn!(
+                    download_id = id,
+                    "Failed to resume download in resume_all: {e}"
+                );
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Remove a download item, its part state, temp files, and optionally the final file.
     pub async fn remove(&self, id: DownloadId, also_remove_file: bool) -> EngineResult<()> {
         self.remove_inner(id, also_remove_file).await
@@ -1937,6 +1978,161 @@ mod tests {
         let info2 = mgr.probe_url(&explicit_creds).await.unwrap();
         assert_eq!(info2.content_length, Some(8192));
 
+        mgr.shutdown().await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn resume_all_respects_max_concurrent_downloads_and_skips_completed() {
+        use axum::{body::Body, http::StatusCode, routing::get, Router};
+        use tokio::sync::Notify;
+
+        let release = Arc::new(Notify::new());
+        let release_clone = Arc::clone(&release);
+        let app = Router::new()
+            .route(
+                "/fast",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        [("content-length", "4"), ("accept-ranges", "none")],
+                        "done",
+                    )
+                }),
+            )
+            .route(
+                "/slow/{name}",
+                get(move || {
+                    let release = Arc::clone(&release_clone);
+                    async move {
+                        let stream = futures_util::stream::unfold(
+                            (0u8, release),
+                            |(step, rel)| async move {
+                                match step {
+                                    0 => Some((
+                                        Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+                                            b"hello",
+                                        )),
+                                        (1, rel),
+                                    )),
+                                    1 => {
+                                        rel.notified().await;
+                                        Some((
+                                            Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+                                                b"world",
+                                            )),
+                                            (2, rel),
+                                        ))
+                                    }
+                                    _ => None,
+                                }
+                            },
+                        );
+                        (
+                            StatusCode::OK,
+                            [("content-length", "10"), ("accept-ranges", "bytes")],
+                            Body::from_stream(stream),
+                        )
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StoragePaths::new(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let out_dir = dir.path().join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let settings = DownloadSettings {
+            max_concurrent_downloads: 1,
+            default_thread_count: 1,
+            ..Default::default()
+        };
+        let mgr = DownloadManager::from_config(DownloadManagerConfig {
+            storage_paths: paths,
+            settings,
+            http_config: HttpClientConfig::default(),
+            retry_base_delay: Duration::from_millis(50),
+        })
+        .unwrap();
+        mgr.boot().await.unwrap();
+
+        let completed_item = DownloadItem::Http(HttpDownloadItem::from_credentials(
+            abdm_core::HttpDownloadCredentials::new(format!("http://{addr}/fast")),
+            4,
+            out_dir.to_string_lossy(),
+            "done.bin",
+        ));
+        let completed_id = mgr
+            .add_download(NewDownloadItemProps::new(completed_item))
+            .await
+            .unwrap();
+        let mut events = mgr.subscribe_events();
+        mgr.start(completed_id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Ok(ev) = events.recv().await {
+                if matches!(
+                    ev,
+                    DownloadManagerEvent::JobCompleted { ref item, .. } if item.id() == completed_id
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let make_slow = |name: &str| {
+            DownloadItem::Http(HttpDownloadItem::from_credentials(
+                abdm_core::HttpDownloadCredentials::new(format!("http://{addr}/slow/{name}")),
+                10,
+                out_dir.to_string_lossy(),
+                name,
+            ))
+        };
+
+        let id1 = mgr
+            .add_download(NewDownloadItemProps::new(make_slow("one.bin")))
+            .await
+            .unwrap();
+        let id2 = mgr
+            .add_download(NewDownloadItemProps::new(make_slow("two.bin")))
+            .await
+            .unwrap();
+        let id3 = mgr
+            .add_download(NewDownloadItemProps::new(make_slow("three.bin")))
+            .await
+            .unwrap();
+
+        mgr.resume_all().await.unwrap();
+
+        assert_eq!(mgr.get_active_count(), 1);
+        assert!(mgr.get_job_status(id1).is_some_and(|s| s.is_active()));
+        assert!(mgr.is_waiting(id2));
+        assert!(mgr.is_waiting(id3));
+        assert!(!mgr.is_waiting(completed_id));
+        assert_eq!(
+            mgr.get_download(completed_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status(),
+            DownloadStatus::Completed
+        );
+
+        // Pause all clears both active and waiting items.
+        mgr.pause_all().await.unwrap();
+        assert_eq!(mgr.get_active_count(), 0);
+        assert!(!mgr.is_waiting(id2));
+        assert!(!mgr.is_waiting(id3));
+
+        release.notify_waiters();
         mgr.shutdown().await.unwrap();
         server.abort();
     }
