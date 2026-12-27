@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use abdm_core::{
-    auto_categorize, extract_file_name_from_url, normalize_checksum_input,
+    auto_categorize, expand_path_vars, extract_file_name_from_url, normalize_checksum_input,
     sanitize_windows_filename, validate_http_url, Category, OnDuplicateStrategy,
     PerHostSettingsItem,
 };
@@ -10,7 +11,7 @@ use abdm_engine::is_hls_content_type;
 use super::super::per_host_rules_dialog::bytes_per_sec_to_kbps;
 use super::batch::{expand_wildcard, parse_url_list_text, WildcardSpec};
 use super::batch_row::BatchDownloadRow;
-use super::model::{AddDialogMode, AddDialogState, ProbeResult};
+use super::model::{AddDialogMode, AddDialogState, BatchValidation, ProbeResult};
 use crate::backend::AddDownloadPrefill;
 use crate::cli::parse_header_arg;
 use crate::i18n::Strings;
@@ -95,6 +96,7 @@ impl AddDialogState {
             probe_rx: None,
             batch_items: Vec::new(),
             cleared_batch_backup: None,
+            removed_row_backup: None,
             batch_notice: None,
             wildcard: WildcardSpec::default(),
         }
@@ -138,6 +140,7 @@ impl AddDialogState {
         replace: bool,
     ) -> usize {
         self.cleared_batch_backup = None;
+        self.removed_row_backup = None;
         if replace {
             self.batch_items.clear();
         }
@@ -241,6 +244,7 @@ impl AddDialogState {
         s: &Strings,
     ) -> usize {
         self.cleared_batch_backup = None;
+        self.removed_row_backup = None;
         let parsed = parse_url_list_text(text);
         if parsed.urls.is_empty() {
             self.batch_notice = Some((true, s.add_dialog.err_import_no_valid_urls.to_string()));
@@ -288,6 +292,7 @@ impl AddDialogState {
         }
         let backup = std::mem::take(&mut self.batch_items);
         let count = backup.len();
+        self.removed_row_backup = None;
         self.cleared_batch_backup = Some(backup);
         self.batch_notice = Some((false, s.fmt_batch_cleared(count)));
     }
@@ -297,6 +302,28 @@ impl AddDialogState {
             return false;
         };
         self.batch_items = backup;
+        self.batch_notice = None;
+        true
+    }
+
+    pub fn remove_batch_item(&mut self, index: usize, s: &Strings) -> bool {
+        if index >= self.batch_items.len() {
+            return false;
+        }
+        let removed = self.batch_items.remove(index);
+        let display_name = removed.sanitized_filename();
+        self.cleared_batch_backup = None;
+        self.removed_row_backup = Some((index, removed));
+        self.batch_notice = Some((false, s.fmt_batch_row_removed(&display_name)));
+        true
+    }
+
+    pub fn undo_remove_batch_item(&mut self) -> bool {
+        let Some((index, row)) = self.removed_row_backup.take() else {
+            return false;
+        };
+        let insert_at = index.min(self.batch_items.len());
+        self.batch_items.insert(insert_at, row);
         self.batch_notice = None;
         true
     }
@@ -443,18 +470,14 @@ impl AddDialogState {
                 }
             }
             AddDialogMode::Multi => {
-                let selected: Vec<&BatchDownloadRow> =
-                    self.batch_items.iter().filter(|r| r.selected).collect();
-                if selected.is_empty() {
+                let batch = self.validate_batch();
+                if batch.no_items_selected {
                     errs.push(s.add_dialog.err_no_items_selected);
                 } else {
-                    if selected
-                        .iter()
-                        .any(|r| validate_http_url(r.url.trim()).is_err())
-                    {
+                    if !batch.invalid_url_rows.is_empty() {
                         errs.push(s.add_dialog.err_batch_item_url_invalid);
                     }
-                    if selected.iter().any(|r| r.folder.trim().is_empty()) {
+                    if !batch.empty_folder_rows.is_empty() {
                         errs.push(s.add_dialog.err_batch_item_folder_empty);
                     }
                 }
@@ -462,6 +485,54 @@ impl AddDialogState {
             AddDialogMode::Wildcard => {}
         }
         errs
+    }
+
+    pub(super) fn validate_batch(&self) -> BatchValidation {
+        self.validate_batch_with_case(cfg!(windows))
+    }
+
+    pub(super) fn validate_batch_with_case(&self, case_insensitive: bool) -> BatchValidation {
+        let mut out = BatchValidation::default();
+        let mut selected_count = 0usize;
+        let mut by_dest: HashMap<String, (String, Vec<usize>)> = HashMap::new();
+
+        for (idx, row) in self.batch_items.iter().enumerate() {
+            if !row.selected {
+                continue;
+            }
+            selected_count += 1;
+            if validate_http_url(row.url.trim()).is_err() {
+                out.invalid_url_rows.insert(idx);
+            }
+            if row.folder.trim().is_empty() {
+                out.empty_folder_rows.insert(idx);
+            } else {
+                let expanded = expand_path_vars(row.folder.trim());
+                let filename = row.sanitized_filename();
+                let display_path = Path::new(&expanded)
+                    .join(&filename)
+                    .to_string_lossy()
+                    .into_owned();
+                let key = destination_path_key(&expanded, &filename, case_insensitive);
+                by_dest
+                    .entry(key)
+                    .or_insert_with(|| (display_path, Vec::new()))
+                    .1
+                    .push(idx);
+            }
+        }
+
+        if selected_count == 0 {
+            out.no_items_selected = true;
+        }
+        for (_, (display_path, indices)) in by_dest {
+            if indices.len() > 1 {
+                for idx in indices {
+                    out.duplicate_path_rows.insert(idx, display_path.clone());
+                }
+            }
+        }
+        out
     }
 
     pub fn parsed_headers(&self) -> HashMap<String, String> {
@@ -510,5 +581,26 @@ impl AddDialogState {
                 }
             }
         }
+    }
+}
+
+pub(super) fn destination_path_key(
+    expanded_folder: &str,
+    filename: &str,
+    case_insensitive: bool,
+) -> String {
+    let mut folder = expanded_folder.trim().replace('\\', "/");
+    while folder.ends_with('/') && folder.len() > 1 && !folder.ends_with(":/") {
+        folder.pop();
+    }
+    let joined = if folder.ends_with('/') {
+        format!("{folder}{filename}")
+    } else {
+        format!("{folder}/{filename}")
+    };
+    if case_insensitive {
+        joined.to_lowercase()
+    } else {
+        joined
     }
 }

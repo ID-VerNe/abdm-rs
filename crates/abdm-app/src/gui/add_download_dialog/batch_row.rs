@@ -97,6 +97,27 @@ impl BatchDownloadRow {
         }
     }
 
+    /// Apply an explicit per-row category override, updating the row folder
+    /// to the category's configured path unless the user already set a manual folder.
+    pub fn set_category_override(&mut self, category_id: Option<i64>, categories: &[Category]) {
+        self.category_id = category_id;
+        self.category_manual = true;
+        if !self.folder_manual {
+            if let Some(path) = category_id
+                .and_then(|cid| categories.iter().find(|c| c.id == cid))
+                .and_then(|c| c.get_download_path())
+            {
+                self.folder = path.to_string();
+            }
+        }
+    }
+
+    /// Apply an explicit per-row folder override.
+    pub fn set_folder_override(&mut self, folder: String) {
+        self.folder = folder;
+        self.folder_manual = true;
+    }
+
     /// Sanitized filename used when actually creating the `DownloadItem`.
     pub fn sanitized_filename(&self) -> String {
         let raw = if self.filename.trim().is_empty() {

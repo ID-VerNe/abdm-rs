@@ -23,6 +23,43 @@ const ADD_DIALOG_MULTI_SIZE: egui::Vec2 = egui::Vec2::new(840.0, 580.0);
 const ADD_DIALOG_MIN_SIZE: egui::Vec2 = egui::Vec2::new(500.0, 360.0);
 const ADD_DIALOG_TITLE_BAR_ALLOWANCE: f32 = 32.0;
 
+pub(super) fn render_threads_input(
+    ui: &mut egui::Ui,
+    state: &mut AddDialogState,
+    width: f32,
+) -> egui::Response {
+    let resp = ui.add_sized(
+        [width, 24.0],
+        egui::DragValue::new(&mut state.threads).range(1..=32),
+    );
+    if resp.changed() {
+        state.threads_manual = true;
+    }
+    resp
+}
+
+pub(super) fn render_speed_limit_input(
+    ui: &mut egui::Ui,
+    state: &mut AddDialogState,
+    width: f32,
+    s: &Strings,
+    p: crate::theme::ThemePalette,
+) -> egui::Response {
+    let resp = ui.add_sized(
+        [width, 24.0],
+        egui::DragValue::new(&mut state.speed_limit_kbps).range(0..=1_000_000),
+    );
+    if resp.changed() {
+        state.speed_limit_manual = true;
+    }
+    ui.label(
+        egui::RichText::new(s.add_dialog.speed_limit_hint)
+            .small()
+            .color(p.muted),
+    );
+    resp
+}
+
 #[derive(Default)]
 pub(super) struct AddDialogWindowMeta {
     title: Option<String>,

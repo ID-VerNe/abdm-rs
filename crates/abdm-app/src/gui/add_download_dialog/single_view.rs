@@ -2,7 +2,7 @@ use abdm_core::{validate_http_url, Category, OnDuplicateStrategy, QueueModel};
 use egui::RichText;
 
 use super::batch::extract_urls_from_text;
-use super::AddDialogState;
+use super::{render_speed_limit_input, render_threads_input, AddDialogState};
 use crate::gui::per_host_rules_dialog::format_rule_summary;
 use crate::gui::widgets::{
     card_frame, folder_picker_row_labeled, inline_banner, optical_button_text, secondary_button,
@@ -216,34 +216,12 @@ pub(super) fn render_single_view(
                         .spacing([12.0, 10.0])
                         .show(ui, |ui| {
                             ui.label(s.add_dialog.threads);
-                            if ui
-                                .add_sized(
-                                    [90.0, 24.0],
-                                    egui::DragValue::new(&mut state.threads).range(1..=32),
-                                )
-                                .changed()
-                            {
-                                state.threads_manual = true;
-                            }
+                            render_threads_input(ui, state, 90.0);
                             ui.end_row();
 
                             ui.label(s.add_dialog.speed_limit_kbps);
                             ui.horizontal(|ui| {
-                                if ui
-                                    .add_sized(
-                                        [90.0, 24.0],
-                                        egui::DragValue::new(&mut state.speed_limit_kbps)
-                                            .range(0..=1_000_000),
-                                    )
-                                    .changed()
-                                {
-                                    state.speed_limit_manual = true;
-                                }
-                                ui.label(
-                                    RichText::new(s.add_dialog.speed_limit_hint)
-                                        .small()
-                                        .color(p.muted),
-                                );
+                                render_speed_limit_input(ui, state, 90.0, s, p);
                             });
                             ui.end_row();
 

@@ -1087,3 +1087,409 @@ fn sync_host_rule_prefills_unset_fields_and_respects_manual_overrides() {
     assert_eq!(item2.preferred_connection_count(), Some(6));
     assert_eq!(item2.speed_limit(), 256 * 1024);
 }
+
+#[test]
+fn multi_view_advanced_controls_render_hint_and_mark_manual_overrides_on_edit() {
+    use super::build::{build_download_item, DownloadBuildSpec};
+    use super::multi_view::render_multi_view;
+
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+
+    for locale in [Locale::En, Locale::ZhCn] {
+        let s = get(locale);
+        let ctx = egui::Context::default();
+        let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Light);
+        let mut state = AddDialogState::from_prefills(
+            vec![
+                AddDownloadPrefill::from_url("https://example.com/a.zip"),
+                AddDownloadPrefill::from_url("https://example.com/b.zip"),
+            ],
+            dl_dir,
+            8,
+            &cats,
+        );
+        state.show_advanced = true;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(840.0, 580.0));
+
+        // Untouched render: displays speed_limit_hint and keeps manual flags false.
+        let validation = state.validate_batch();
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_multi_view(ui, &mut state, &cats, &[], &validation, s, p);
+                });
+            },
+        );
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == s.add_dialog.speed_limit_hint),
+            "locale={locale:?} must render speed_limit_hint in multi view"
+        );
+        assert!(!state.threads_manual);
+        assert!(!state.speed_limit_manual);
+
+        // Untouched submission passes None so per-host and global defaults remain active.
+        let untouched_item = build_download_item(DownloadBuildSpec {
+            url: state.batch_items[0].url.clone(),
+            folder: &state.batch_items[0].folder,
+            file_name: &state.batch_items[0].sanitized_filename(),
+            headers: state.batch_items[0].headers.clone(),
+            download_page: state.batch_items[0].download_page.clone(),
+            file_checksum: None,
+            is_hls: state.batch_items[0].is_hls,
+            threads: state.threads_manual.then_some(state.threads),
+            speed_limit_kbps: state.speed_limit_manual.then_some(state.speed_limit_kbps),
+        });
+        assert_eq!(untouched_item.preferred_connection_count(), None);
+        assert_eq!(untouched_item.speed_limit(), 0);
+    }
+
+    // Edit Threads and Speed limit through headless egui events on render_multi_view.
+    let s = get(Locale::En);
+    let ctx = egui::Context::default();
+    let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Light);
+    let mut state = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/a.zip"),
+            AddDownloadPrefill::from_url("https://example.com/b.zip"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.show_advanced = true;
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(840.0, 580.0));
+
+    let run_frame = |state: &mut AddDialogState, events: Vec<egui::Event>| {
+        let validation = state.validate_batch();
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_multi_view(ui, state, &cats, &[], &validation, s, p);
+                });
+            },
+        )
+    };
+
+    let out = run_frame(&mut state, vec![]);
+    let find_text_center = |out: &egui::FullOutput, needle: &str| {
+        out.shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == needle => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("could not find text '{needle}'"))
+    };
+
+    // Click & type into Threads DragValue ("8") -> "4".
+    let threads_pos = find_text_center(&out, "8");
+    run_frame(
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(threads_pos),
+            egui::Event::PointerButton {
+                pos: threads_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    );
+    run_frame(
+        &mut state,
+        vec![egui::Event::PointerButton {
+            pos: threads_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    run_frame(
+        &mut state,
+        vec![
+            egui::Event::Text("4".to_string()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    );
+    assert!(
+        state.threads_manual,
+        "editing Threads must set threads_manual"
+    );
+    assert_eq!(state.threads, 4);
+
+    // Click & type into Speed limit DragValue ("0") -> "512".
+    let out2 = run_frame(&mut state, vec![]);
+    let speed_pos = find_text_center(&out2, "0");
+    run_frame(
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(speed_pos),
+            egui::Event::PointerButton {
+                pos: speed_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    );
+    run_frame(
+        &mut state,
+        vec![egui::Event::PointerButton {
+            pos: speed_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    run_frame(
+        &mut state,
+        vec![
+            egui::Event::Text("512".to_string()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+    );
+    assert!(
+        state.speed_limit_manual,
+        "editing Speed limit must set speed_limit_manual"
+    );
+    assert_eq!(state.speed_limit_kbps, 512);
+
+    // Every selected batch item receives the edited limits.
+    for row in &state.batch_items {
+        let item = build_download_item(DownloadBuildSpec {
+            url: row.url.clone(),
+            folder: &row.folder,
+            file_name: &row.sanitized_filename(),
+            headers: row.headers.clone(),
+            download_page: row.download_page.clone(),
+            file_checksum: None,
+            is_hls: row.is_hls,
+            threads: state.threads_manual.then_some(state.threads),
+            speed_limit_kbps: state.speed_limit_manual.then_some(state.speed_limit_kbps),
+        });
+        assert_eq!(item.preferred_connection_count(), Some(4));
+        assert_eq!(item.speed_limit(), 512 * 1024);
+    }
+}
+
+#[test]
+fn per_row_category_and_folder_overrides_preserve_manual_flags_and_isolate_rows() {
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let music_cat = cats
+        .iter()
+        .find(|c| c.name == "Music")
+        .expect("default Music category");
+    let programs_cat = cats
+        .iter()
+        .find(|c| c.name == "Programs")
+        .expect("default Programs category");
+
+    let mut state = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/a.zip"),
+            AddDownloadPrefill::from_url("https://example.com/b.zip"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+    let row1_initial_cat = state.batch_items[1].category_id;
+    let row1_initial_folder = state.batch_items[1].folder.clone();
+
+    // Changing row 0 category sets category_manual and updates folder when !folder_manual.
+    state.batch_items[0].set_category_override(Some(music_cat.id), &cats);
+    assert_eq!(state.batch_items[0].category_id, Some(music_cat.id));
+    assert!(state.batch_items[0].category_manual);
+    assert_eq!(state.batch_items[0].folder, music_cat.path);
+    assert!(!state.batch_items[0].folder_manual);
+
+    // Row 1 is completely unaffected.
+    assert_eq!(state.batch_items[1].category_id, row1_initial_cat);
+    assert_eq!(state.batch_items[1].folder, row1_initial_folder);
+
+    // Manual folder override sets folder_manual = true; subsequent category or filename changes
+    // must not overwrite the manual folder.
+    state.batch_items[0].set_folder_override(r"D:\Custom".to_string());
+    assert!(state.batch_items[0].folder_manual);
+    assert_eq!(state.batch_items[0].folder, r"D:\Custom");
+
+    state.batch_items[0].set_category_override(Some(programs_cat.id), &cats);
+    assert_eq!(state.batch_items[0].category_id, Some(programs_cat.id));
+    assert_eq!(state.batch_items[0].folder, r"D:\Custom");
+
+    state.batch_items[0].filename = "installer.exe".to_string();
+    state.batch_items[0].on_filename_edited(&cats);
+    assert_eq!(state.batch_items[0].category_id, Some(programs_cat.id));
+    assert_eq!(state.batch_items[0].folder, r"D:\Custom");
+}
+
+#[test]
+fn remove_single_batch_item_supports_undo_at_original_index() {
+    let s = get(Locale::En);
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/one.zip"),
+            AddDownloadPrefill::from_url("https://example.com/two.zip"),
+            AddDownloadPrefill::from_url("https://example.com/three.zip"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+
+    assert!(!state.remove_batch_item(99, s));
+    assert!(state.remove_batch_item(1, s));
+    assert_eq!(state.batch_items.len(), 2);
+    assert_eq!(state.batch_items[0].url, "https://example.com/one.zip");
+    assert_eq!(state.batch_items[1].url, "https://example.com/three.zip");
+    assert!(state.removed_row_backup.is_some());
+    let (is_err, msg) = state.batch_notice.as_ref().expect("remove notice");
+    assert!(!is_err);
+    assert!(msg.contains("two.zip"));
+
+    assert!(state.undo_remove_batch_item());
+    assert!(state.removed_row_backup.is_none());
+    assert!(state.batch_notice.is_none());
+    assert_eq!(state.batch_items.len(), 3);
+    assert_eq!(state.batch_items[1].url, "https://example.com/two.zip");
+
+    // Second undo is a clean no-op.
+    assert!(!state.undo_remove_batch_item());
+}
+
+#[test]
+fn validate_batch_reports_row_indexed_errors_and_case_insensitive_duplicate_paths() {
+    let s = get(Locale::En);
+    let dl_dir = r"C:\Downloads\ABDM";
+    let cats = default_categories(Path::new(dl_dir));
+    let mut state = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/dir1/Report.PDF"),
+            AddDownloadPrefill::from_url("https://example.com/dir2/report.pdf"),
+            AddDownloadPrefill::from_url("ftp://invalid.example.com/bad.bin"),
+            AddDownloadPrefill::from_url("https://example.com/ok.bin"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+    // Normalize folders with different slash/casing to test Windows case-insensitive collision.
+    state.batch_items[0].folder = r"C:\Downloads\Shared\".to_string();
+    state.batch_items[1].folder = r"c:/downloads/shared".to_string();
+    state.batch_items[3].folder = "   ".to_string();
+
+    let v = state.validate_batch_with_case(true);
+    assert!(!v.no_items_selected);
+    assert!(v.is_invalid_url(2));
+    assert!(!v.is_invalid_url(0));
+    assert!(v.is_empty_folder(3));
+    assert!(!v.is_empty_folder(0));
+    assert!(v.has_collisions());
+    assert!(v.collision_path(0).is_some());
+    assert!(v.collision_path(1).is_some());
+    assert!(v.collision_path(2).is_none());
+
+    // Blocking errors come from invalid URL and empty folder, not collisions.
+    let errs = state.validate(s);
+    assert_eq!(errs.len(), 2);
+
+    // Deselecting invalid rows leaves only the two colliding rows: validation passes (non-blocking)
+    // while collisions remain surfaced.
+    state.batch_items[2].selected = false;
+    state.batch_items[3].selected = false;
+    assert!(state.validate(s).is_empty());
+    let v2 = state.validate_batch_with_case(true);
+    assert!(v2.has_collisions());
+    assert_eq!(v2.duplicate_path_rows.len(), 2);
+
+    // Renaming row 1 clears the collision.
+    state.batch_items[1].filename = "report-2.pdf".to_string();
+    let v3 = state.validate_batch_with_case(true);
+    assert!(!v3.has_collisions());
+}
+
+#[test]
+fn multi_view_renders_collision_banner_and_row_remove_undo_flow() {
+    use super::multi_view::render_multi_view;
+
+    let s = get(Locale::En);
+    let dl_dir = "/tmp/abdm_batch_test";
+    let cats = default_categories(Path::new(dl_dir));
+    let ctx = egui::Context::default();
+    let p = crate::theme::apply_theme(&ctx, crate::theme::AppThemeKind::Light);
+    let mut state = AddDialogState::from_prefills(
+        vec![
+            AddDownloadPrefill::from_url("https://example.com/a/same.bin"),
+            AddDownloadPrefill::from_url("https://example.com/b/same.bin"),
+            AddDownloadPrefill::from_url("ftp://bad.example.com/x.bin"),
+        ],
+        dl_dir,
+        8,
+        &cats,
+    );
+    state.batch_items[2].folder.clear();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(840.0, 580.0));
+
+    let validation = state.validate_batch();
+    assert!(validation.has_collisions());
+    let out = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_multi_view(ui, &mut state, &cats, &[], &validation, s, p);
+            });
+        },
+    );
+    let joined: String = out
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected_banner = s.fmt_batch_collision_banner(2, state.duplicate_strategy);
+    assert!(
+        joined.contains(&expected_banner),
+        "expected collision banner '{expected_banner}' in:\n{joined}"
+    );
+}

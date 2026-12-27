@@ -1,9 +1,39 @@
+use std::collections::{HashMap, HashSet};
+
 use abdm_core::{DownloadId, OnDuplicateStrategy, PerHostSettingsItem};
 use abdm_engine::HttpResponseInfo;
 use tokio::sync::mpsc;
 
 use super::batch::WildcardSpec;
 use super::batch_row::BatchDownloadRow;
+
+/// Structured per-row validation result for batch review mode.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct BatchValidation {
+    pub no_items_selected: bool,
+    pub invalid_url_rows: HashSet<usize>,
+    pub empty_folder_rows: HashSet<usize>,
+    /// Maps each colliding selected row index to its conflicting destination path.
+    pub duplicate_path_rows: HashMap<usize, String>,
+}
+
+impl BatchValidation {
+    pub fn has_collisions(&self) -> bool {
+        !self.duplicate_path_rows.is_empty()
+    }
+
+    pub fn is_invalid_url(&self, idx: usize) -> bool {
+        self.invalid_url_rows.contains(&idx)
+    }
+
+    pub fn is_empty_folder(&self, idx: usize) -> bool {
+        self.empty_folder_rows.contains(&idx)
+    }
+
+    pub fn collision_path(&self, idx: usize) -> Option<&str> {
+        self.duplicate_path_rows.get(&idx).map(String::as_str)
+    }
+}
 
 pub(in crate::gui) enum ProbeResult {
     Ok(Box<HttpResponseInfo>),
@@ -60,6 +90,7 @@ pub(in crate::gui) struct AddDialogState {
     pub probe_rx: Option<mpsc::UnboundedReceiver<ProbeResult>>,
     pub(super) batch_items: Vec<BatchDownloadRow>,
     pub(super) cleared_batch_backup: Option<Vec<BatchDownloadRow>>,
+    pub(super) removed_row_backup: Option<(usize, BatchDownloadRow)>,
     pub(super) batch_notice: Option<(bool, String)>,
     pub(super) wildcard: WildcardSpec,
     pub(super) last_url: String,

@@ -1,11 +1,16 @@
-use abdm_core::{Category, OnDuplicateStrategy, QueueModel};
+use std::path::Path;
+
+use abdm_core::{
+    expand_path_vars, normalize_portable_path, Category, OnDuplicateStrategy, QueueModel,
+};
 use egui::RichText;
 use egui_extras::{Column, TableBuilder};
 
-use super::AddDialogState;
+use super::model::BatchValidation;
+use super::{render_speed_limit_input, render_threads_input, AddDialogState};
 use crate::gui::widgets::{
-    card_frame, folder_picker_row_labeled, inline_banner, optical_button_text, secondary_button,
-    secondary_button_enabled,
+    card_frame, folder_picker_row_labeled, icon_button, inline_banner, optical_button_text,
+    secondary_button, secondary_button_enabled,
 };
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
@@ -20,6 +25,7 @@ pub(super) fn render_multi_view(
     state: &mut AddDialogState,
     cats: &[Category],
     queues: &[QueueModel],
+    validation: &BatchValidation,
     s: &Strings,
     p: ThemePalette,
 ) -> MultiViewEvents {
@@ -61,7 +67,9 @@ pub(super) fn render_multi_view(
         } else {
             (p.info, p.info_bg)
         };
-        if !is_err && state.cleared_batch_backup.is_some() {
+        let can_undo =
+            !is_err && (state.cleared_batch_backup.is_some() || state.removed_row_backup.is_some());
+        if can_undo {
             let mut undo_clicked = false;
             egui::Frame::NONE
                 .fill(bg)
@@ -82,11 +90,30 @@ pub(super) fn render_multi_view(
                     });
                 });
             if undo_clicked {
-                state.undo_clear_batch_items();
+                if state.cleared_batch_backup.is_some() {
+                    state.undo_clear_batch_items();
+                } else {
+                    state.undo_remove_batch_item();
+                }
             }
         } else {
             inline_banner(ui, &msg, fg, bg, fg.linear_multiply(0.45));
         }
+    }
+
+    if validation.has_collisions() {
+        ui.add_space(4.0);
+        let banner = s.fmt_batch_collision_banner(
+            validation.duplicate_path_rows.len(),
+            state.duplicate_strategy,
+        );
+        inline_banner(
+            ui,
+            &banner,
+            p.warning,
+            p.warning_bg,
+            p.warning.linear_multiply(0.45),
+        );
     }
 
     // Bulk settings card
@@ -184,16 +211,10 @@ pub(super) fn render_multi_view(
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(s.add_dialog.threads);
-                ui.add_sized(
-                    [64.0, 24.0],
-                    egui::DragValue::new(&mut state.threads).range(1..=32),
-                );
+                render_threads_input(ui, state, 64.0);
                 ui.add_space(10.0);
                 ui.label(s.add_dialog.speed_limit_kbps);
-                ui.add_sized(
-                    [78.0, 24.0],
-                    egui::DragValue::new(&mut state.speed_limit_kbps).range(0..=1_000_000),
-                );
+                render_speed_limit_input(ui, state, 78.0, s, p);
                 ui.add_space(10.0);
                 ui.label(s.add_dialog.duplicate_strategy);
                 let dup_lbl = match state.duplicate_strategy {
@@ -239,6 +260,7 @@ pub(super) fn render_multi_view(
     let all_selected = state.batch_items.iter().all(|row| row.selected);
     let mut header_check = all_selected;
     let table_h = ui.available_height().max(150.0);
+    let mut remove_idx: Option<usize> = None;
 
     TableBuilder::new(ui)
         .id_salt("add_batch_review_table")
@@ -247,10 +269,11 @@ pub(super) fn render_multi_view(
         .max_scroll_height(table_h)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::exact(28.0)) // Checkbox
-        .column(Column::initial(180.0).at_least(120.0)) // Filename
-        .column(Column::remainder().at_least(180.0)) // URL
-        .column(Column::initial(100.0).at_least(76.0)) // Category
-        .column(Column::initial(160.0).at_least(100.0)) // Folder
+        .column(Column::initial(160.0).at_least(100.0)) // Filename
+        .column(Column::remainder().at_least(120.0)) // URL
+        .column(Column::initial(112.0).at_least(80.0)) // Category
+        .column(Column::initial(180.0).at_least(110.0)) // Folder
+        .column(Column::exact(30.0)) // Remove action
         .header(26.0, |mut header| {
             header.col(|ui| {
                 if ui.checkbox(&mut header_check, "").changed() {
@@ -269,21 +292,48 @@ pub(super) fn render_multi_view(
             header.col(|ui| {
                 ui.label(RichText::new(s.add_dialog.col_folder).strong().small());
             });
+            header.col(|_ui| {});
         })
         .body(|body| {
-            body.rows(28.0, state.batch_items.len(), |mut row| {
+            body.rows(30.0, state.batch_items.len(), |mut row| {
                 let idx = row.index();
+                let invalid_url = validation.is_invalid_url(idx);
+                let empty_folder = validation.is_empty_folder(idx);
+                let collision_path = validation.collision_path(idx);
                 let item = &mut state.batch_items[idx];
+
                 row.col(|ui| {
                     ui.checkbox(&mut item.selected, "");
                 });
                 row.col(|ui| {
-                    let edit = egui::TextEdit::singleline(&mut item.filename)
-                        .id_salt(("batch_fname", idx))
-                        .desired_width(ui.available_width().max(80.0))
-                        .hint_text(s.add_dialog.filename_placeholder);
-                    if ui.add(edit).changed() {
+                    let has_collision = collision_path.is_some();
+                    let edit_w = if has_collision {
+                        (ui.available_width() - 22.0).max(60.0)
+                    } else {
+                        ui.available_width().max(80.0)
+                    };
+                    let resp = ui
+                        .scope(|ui| {
+                            if has_collision {
+                                let stroke = egui::Stroke::new(1.0_f32, p.warning);
+                                ui.visuals_mut().widgets.inactive.bg_stroke = stroke;
+                                ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
+                            }
+                            let edit = egui::TextEdit::singleline(&mut item.filename)
+                                .id_salt(("batch_fname", idx))
+                                .desired_width(edit_w)
+                                .hint_text(s.add_dialog.filename_placeholder);
+                            ui.add(edit)
+                        })
+                        .inner;
+                    if resp.changed() {
                         item.on_filename_edited(cats);
+                    }
+                    if let Some(path) = collision_path {
+                        let tip = s.fmt_batch_collision_tooltip(path);
+                        resp.on_hover_text(&tip);
+                        ui.label(RichText::new("!").small().strong().color(p.warning))
+                            .on_hover_text(tip);
                     }
                 });
                 row.col(|ui| {
@@ -297,11 +347,18 @@ pub(super) fn render_multi_view(
                     } else {
                         format!("{} [{attachments}]", item.url)
                     };
+                    let color = if invalid_url { p.error } else { p.on_surface };
                     let lbl = ui.add(
-                        egui::Label::new(RichText::new(display).small().color(p.on_surface))
-                            .truncate(),
+                        egui::Label::new(RichText::new(display).small().color(color)).truncate(),
                     );
-                    lbl.on_hover_text(&item.url);
+                    if invalid_url {
+                        lbl.on_hover_text(format!(
+                            "{}\n{}",
+                            s.add_dialog.row_invalid_url_tooltip, item.url
+                        ));
+                    } else {
+                        lbl.on_hover_text(&item.url);
+                    }
                 });
                 row.col(|ui| {
                     let cat_name = item
@@ -309,19 +366,88 @@ pub(super) fn render_multi_view(
                         .and_then(|cid| cats.iter().find(|c| c.id == cid))
                         .map(|c| c.name.as_str())
                         .unwrap_or(s.common.none);
-                    ui.add(
-                        egui::Label::new(RichText::new(cat_name).small().color(p.muted)).truncate(),
-                    );
+                    let combo_w = (ui.available_width() - 4.0).max(68.0);
+                    egui::ComboBox::from_id_salt(("batch_row_cat_combo", idx))
+                        .width(combo_w)
+                        .selected_text(optical_button_text(ui, cat_name))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    item.category_id.is_none(),
+                                    optical_button_text(ui, s.common.none),
+                                )
+                                .clicked()
+                            {
+                                item.set_category_override(None, cats);
+                            }
+                            for c in cats {
+                                if ui
+                                    .selectable_label(
+                                        item.category_id == Some(c.id),
+                                        optical_button_text(ui, &c.name),
+                                    )
+                                    .clicked()
+                                {
+                                    item.set_category_override(Some(c.id), cats);
+                                }
+                            }
+                        });
                 });
                 row.col(|ui| {
-                    let lbl = ui.add(
-                        egui::Label::new(RichText::new(&item.folder).small().color(p.muted))
-                            .truncate(),
-                    );
-                    lbl.on_hover_text(&item.folder);
+                    let edit_w = (ui.available_width() - 32.0).max(68.0);
+                    let resp = ui
+                        .scope(|ui| {
+                            if empty_folder {
+                                let stroke = egui::Stroke::new(1.0_f32, p.error);
+                                ui.visuals_mut().widgets.inactive.bg_stroke = stroke;
+                                ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
+                            } else if collision_path.is_some() {
+                                let stroke = egui::Stroke::new(1.0_f32, p.warning);
+                                ui.visuals_mut().widgets.inactive.bg_stroke = stroke;
+                                ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut item.folder)
+                                    .id_salt(("batch_folder", idx))
+                                    .desired_width(edit_w),
+                            )
+                        })
+                        .inner;
+                    if resp.changed() {
+                        item.folder_manual = true;
+                    }
+                    if empty_folder {
+                        resp.on_hover_text(s.add_dialog.row_empty_folder_tooltip);
+                    } else if let Some(path) = collision_path {
+                        resp.on_hover_text(s.fmt_batch_collision_tooltip(path));
+                    } else {
+                        resp.on_hover_text(&item.folder);
+                    }
+                    if icon_button(ui, "…", s.add_dialog.browse, p).clicked() {
+                        let mut dialog = rfd::FileDialog::new();
+                        let expanded = expand_path_vars(&item.folder);
+                        let current = Path::new(expanded.as_str());
+                        if current.is_dir() {
+                            dialog = dialog.set_directory(current);
+                        }
+                        if let Some(dir) = dialog.pick_folder() {
+                            item.set_folder_override(normalize_portable_path(
+                                &dir.to_string_lossy(),
+                            ));
+                        }
+                    }
+                });
+                row.col(|ui| {
+                    if icon_button(ui, "×", s.add_dialog.remove_row_tooltip, p).clicked() {
+                        remove_idx = Some(idx);
+                    }
                 });
             });
         });
+
+    if let Some(idx) = remove_idx {
+        state.remove_batch_item(idx, s);
+    }
 
     MultiViewEvents {
         paste_clipboard_clicked,

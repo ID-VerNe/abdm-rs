@@ -17,7 +17,8 @@ pub use category::{
 };
 pub use checksum::{
     compare_checksum_expected, compute_file_checksum, normalize_checksum_input, ChecksumAlgorithm,
-    ChecksumError, ChecksumParseError, ChecksumProgress, FileChecksum, CHECKSUM_BUFFER_SIZE,
+    ChecksumComparison, ChecksumError, ChecksumParseError, ChecksumProgress, FileChecksum,
+    CHECKSUM_BUFFER_SIZE,
 };
 pub use download_item::{
     validate_http_url, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,

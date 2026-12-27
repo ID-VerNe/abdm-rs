@@ -187,29 +187,47 @@ pub fn normalize_checksum_input(raw: &str) -> Result<Option<String>, ChecksumPar
     FileChecksum::parse(trimmed).map(|c| Some(c.to_storage_string()))
 }
 
+/// Structured result of comparing a user-supplied expected checksum against a computed digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksumComparison {
+    /// Expected input is empty or whitespace-only.
+    NoExpected,
+    /// Parsed expected checksum uses the same algorithm and matches the computed digest.
+    Matches,
+    /// Parsed expected checksum uses the same algorithm but has a different digest.
+    DoesNotMatch,
+    /// Parsed expected checksum is valid, but specifies a different algorithm than was computed.
+    AlgorithmMismatch {
+        expected: ChecksumAlgorithm,
+        computed: ChecksumAlgorithm,
+    },
+    /// Expected input is non-empty but could not be parsed as a valid checksum.
+    InvalidExpected,
+}
+
 /// Compare an expected checksum input (prefixed or raw hex) against a computed digest.
 ///
-/// Returns `None` when `expected_input` is empty/whitespace, `Some(true)` on match,
-/// and `Some(false)` on mismatch (including algorithm mismatch or malformed input).
 /// Comparison ignores leading/trailing whitespace and ASCII letter case.
 pub fn compare_checksum_expected(
     expected_input: &str,
     computed_hex: &str,
     computed_algorithm: ChecksumAlgorithm,
-) -> Option<bool> {
+) -> ChecksumComparison {
     let trimmed = expected_input.trim();
     if trimmed.is_empty() {
-        return None;
+        return ChecksumComparison::NoExpected;
     }
-    if let Ok(parsed) = FileChecksum::parse(trimmed) {
-        return Some(parsed.algorithm == computed_algorithm && parsed.matches_hex(computed_hex));
+    match FileChecksum::parse(trimmed) {
+        Ok(parsed) if parsed.algorithm != computed_algorithm => {
+            ChecksumComparison::AlgorithmMismatch {
+                expected: parsed.algorithm,
+                computed: computed_algorithm,
+            }
+        }
+        Ok(parsed) if parsed.matches_hex(computed_hex) => ChecksumComparison::Matches,
+        Ok(_) => ChecksumComparison::DoesNotMatch,
+        Err(_) => ChecksumComparison::InvalidExpected,
     }
-    // Fallback for unparsed/partial user input: compare stripped value case-insensitively.
-    let raw_hex = trimmed
-        .split_once(':')
-        .map(|(_, rest)| rest.trim())
-        .unwrap_or(trimmed);
-    Some(raw_hex.eq_ignore_ascii_case(computed_hex.trim()))
 }
 
 /// Progress update emitted while streaming a file for checksum calculation.
@@ -426,7 +444,7 @@ mod tests {
 
         assert_eq!(
             compare_checksum_expected("", EMPTY_SHA256, ChecksumAlgorithm::Sha256),
-            None
+            ChecksumComparison::NoExpected
         );
         assert_eq!(
             compare_checksum_expected(
@@ -434,7 +452,7 @@ mod tests {
                 EMPTY_SHA256,
                 ChecksumAlgorithm::Sha256
             ),
-            Some(true)
+            ChecksumComparison::Matches
         );
         assert_eq!(
             compare_checksum_expected(
@@ -442,7 +460,11 @@ mod tests {
                 EMPTY_SHA256,
                 ChecksumAlgorithm::Sha256
             ),
-            Some(true)
+            ChecksumComparison::Matches
+        );
+        assert_eq!(
+            compare_checksum_expected(&"a".repeat(64), EMPTY_SHA256, ChecksumAlgorithm::Sha256),
+            ChecksumComparison::DoesNotMatch
         );
         assert_eq!(
             compare_checksum_expected(
@@ -450,11 +472,18 @@ mod tests {
                 EMPTY_SHA256,
                 ChecksumAlgorithm::Sha256
             ),
-            Some(false)
+            ChecksumComparison::AlgorithmMismatch {
+                expected: ChecksumAlgorithm::Md5,
+                computed: ChecksumAlgorithm::Sha256,
+            }
         );
         assert_eq!(
             compare_checksum_expected("not-a-valid-hash", EMPTY_SHA256, ChecksumAlgorithm::Sha256),
-            Some(false)
+            ChecksumComparison::InvalidExpected
+        );
+        assert_eq!(
+            compare_checksum_expected("sha256:deadbeef", EMPTY_SHA256, ChecksumAlgorithm::Sha256),
+            ChecksumComparison::InvalidExpected
         );
     }
 
