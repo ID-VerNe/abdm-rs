@@ -19,12 +19,27 @@ pub(super) fn should_show_reset_action(status: RowStatusKind) -> bool {
     !status.is_finished()
 }
 
+pub(super) fn resolve_queue_move_targets(
+    row_id: DownloadId,
+    row_queue_id: Option<i64>,
+    is_selected: bool,
+    selected_same_queue_ids: &[DownloadId],
+) -> Option<(i64, Vec<DownloadId>)> {
+    let qid = row_queue_id?;
+    if is_selected && !selected_same_queue_ids.is_empty() {
+        Some((qid, selected_same_queue_ids.to_vec()))
+    } else {
+        Some((qid, vec![row_id]))
+    }
+}
+
 pub(super) struct RowRenderContext<'a> {
     pub strings: &'a Strings,
     pub palette: ThemePalette,
     pub click_gesture: Option<SelectGesture>,
     pub is_selected: bool,
     pub selected_completed_ids: &'a [DownloadId],
+    pub selected_same_queue_ids: &'a [DownloadId],
 }
 
 pub(super) fn render_download_row(
@@ -40,6 +55,7 @@ pub(super) fn render_download_row(
         click_gesture,
         is_selected,
         selected_completed_ids,
+        selected_same_queue_ids,
     } = ctx;
     r.set_selected(is_selected);
     let full_path = Path::new(&row.folder).join(&row.name);
@@ -136,6 +152,28 @@ pub(super) fn render_download_row(
             {
                 actions.push(RowAction::AskReset(row.id, row.name.clone()));
                 ui.close_menu();
+            }
+            if let Some((qid, targets)) = resolve_queue_move_targets(
+                row.id,
+                row.queue_id,
+                is_selected,
+                selected_same_queue_ids,
+            ) {
+                ui.separator();
+                if ui
+                    .button(optical_button_text(ui, s.table.menu_move_up))
+                    .clicked()
+                {
+                    actions.push(RowAction::MoveInQueue(qid, targets.clone(), -1));
+                    ui.close_menu();
+                }
+                if ui
+                    .button(optical_button_text(ui, s.table.menu_move_down))
+                    .clicked()
+                {
+                    actions.push(RowAction::MoveInQueue(qid, targets, 1));
+                    ui.close_menu();
+                }
             }
             ui.separator();
             if ui
@@ -308,5 +346,18 @@ mod tests {
                 "expected reset action to be visible for {status:?}"
             );
         }
+    }
+
+    #[test]
+    fn queue_move_targets_use_same_queue_selection_or_clicked_row() {
+        assert_eq!(resolve_queue_move_targets(5, None, true, &[5, 6]), None);
+        assert_eq!(
+            resolve_queue_move_targets(5, Some(1), true, &[5, 6]),
+            Some((1, vec![5, 6]))
+        );
+        assert_eq!(
+            resolve_queue_move_targets(5, Some(1), false, &[6, 7]),
+            Some((1, vec![5]))
+        );
     }
 }

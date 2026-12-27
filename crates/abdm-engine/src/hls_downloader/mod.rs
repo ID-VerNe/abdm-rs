@@ -261,8 +261,7 @@ impl HlsDownloadJob {
                 seg_rt.active.store(true, Ordering::Release);
                 let seg_id = seg_rt.snapshot().segment_index;
 
-                let mut seg_creds = base_creds.clone();
-                seg_creds.link = seg_rt.snapshot().link;
+                let seg_creds = base_creds.for_target_url(&seg_rt.snapshot().link);
 
                 let (client, dest, global_limiter, job_limiter, token, retry_delay, tx) = (
                     client.clone(),

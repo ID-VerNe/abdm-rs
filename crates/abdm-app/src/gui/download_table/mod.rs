@@ -1,5 +1,7 @@
 mod row;
 
+use std::collections::HashMap;
+
 use abdm_core::DownloadId;
 use egui::{Color32, CornerRadius, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -162,6 +164,16 @@ impl AbdmApp {
                     .filter(|row| row.status.is_finished() && self.selection.contains(row.id))
                     .map(|row| row.id)
                     .collect();
+                let mut selected_by_queue: HashMap<i64, Vec<DownloadId>> = HashMap::new();
+                for row in filtered {
+                    if self.selection.contains(row.id) {
+                        if let Some(qid) = row.queue_id {
+                            selected_by_queue.entry(qid).or_default().push(row.id);
+                        }
+                    }
+                }
+                let show_sort_indicator =
+                    !matches!(self.filter, SidebarFilter::Queue(_)) || self.explicit_sort;
                 let mut pending_actions: Vec<RowAction> = Vec::new();
                 let suppress_click = self.selection.is_marquee_dragging();
                 let click_gesture = if suppress_click {
@@ -221,7 +233,9 @@ impl AbdmApp {
                                 ];
                                 for (title, col, align_right) in cols {
                                     header.col(|ui| {
-                                        let indicator = if self.sort_col == col {
+                                        let is_active_col =
+                                            show_sort_indicator && self.sort_col == col;
+                                        let indicator = if is_active_col {
                                             match self.sort_order {
                                                 SortOrder::Asc => Some(s.table.sort_asc),
                                                 SortOrder::Desc => Some(s.table.sort_desc),
@@ -236,18 +250,19 @@ impl AbdmApp {
                                         if sort_header_button(
                                             ui,
                                             &header_label,
-                                            self.sort_col == col,
+                                            is_active_col,
                                             align_right,
                                             p,
                                         )
                                         .clicked()
                                         {
-                                            if self.sort_col == col {
+                                            if is_active_col {
                                                 self.sort_order = self.sort_order.toggle();
                                             } else {
                                                 self.sort_col = col;
                                                 self.sort_order = SortOrder::Asc;
                                             }
+                                            self.explicit_sort = true;
                                         }
                                     });
                                 }
@@ -255,6 +270,11 @@ impl AbdmApp {
                             .body(|mut body| {
                                 for row in filtered {
                                     let is_sel = self.selection.contains(row.id);
+                                    let selected_same_queue_ids: &[DownloadId] = row
+                                        .queue_id
+                                        .and_then(|qid| selected_by_queue.get(&qid))
+                                        .map(Vec::as_slice)
+                                        .unwrap_or(&[]);
                                     body.row(32.0, |mut r| {
                                         let mut row_rect = egui::Rect::NOTHING;
                                         render_download_row(
@@ -266,6 +286,7 @@ impl AbdmApp {
                                                 click_gesture,
                                                 is_selected: is_sel,
                                                 selected_completed_ids: &selected_completed_ids,
+                                                selected_same_queue_ids,
                                             },
                                             &mut pending_actions,
                                             &mut row_rect,

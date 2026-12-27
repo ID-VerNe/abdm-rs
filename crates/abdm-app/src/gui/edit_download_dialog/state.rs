@@ -145,6 +145,15 @@ impl EditDialogState {
             errs.push(s.edit_dialog.err_protocol_mismatch_hls);
         }
 
+        let trimmed_page = self.download_page.trim();
+        if !trimmed_page.is_empty()
+            && (trimmed_page.chars().any(char::is_control)
+                || validate_http_url(trimmed_page).is_err())
+            && !errs.contains(&s.edit_dialog.err_url_invalid)
+        {
+            errs.push(s.edit_dialog.err_url_invalid);
+        }
+
         let trimmed_threads = self.threads_text.trim();
         if !trimmed_threads.is_empty() {
             match trimmed_threads.parse::<u32>() {
@@ -220,7 +229,8 @@ impl EditDialogState {
         let headers_opt = (!headers.is_empty()).then_some(headers);
         let username = non_empty_trimmed(&self.username);
         let password = non_empty_trimmed(&self.password);
-        let download_page = non_empty_trimmed(&self.download_page);
+        let download_page = non_empty_trimmed(&self.download_page)
+            .filter(|p| !p.chars().any(char::is_control) && validate_http_url(p).is_ok());
         let link = self.url.trim().to_string();
 
         if self.is_hls {
@@ -278,7 +288,13 @@ impl EditDialogState {
 
         self.url = prefill.url.clone();
         self.last_url = prefill.url.clone();
-        if let Some(page) = prefill.download_page.as_deref().and_then(non_empty_trimmed) {
+        let valid_page = prefill
+            .download_page
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .filter(|p| !p.chars().any(char::is_control) && validate_http_url(p).is_ok());
+        let has_valid_page = valid_page.is_some();
+        if let Some(page) = valid_page {
             self.download_page = page;
         }
 
@@ -300,15 +316,7 @@ impl EditDialogState {
         self.probed_is_hls = None;
         self.probe_result = None;
         self.capture_from_browser = false;
-        self.capture_notice = Some(
-            s.fmt_edit_captured_note(
-                prefill.headers.len(),
-                prefill
-                    .download_page
-                    .as_deref()
-                    .is_some_and(|p| !p.trim().is_empty()),
-            ),
-        );
+        self.capture_notice = Some(s.fmt_edit_captured_note(prefill.headers.len(), has_valid_page));
         Ok(())
     }
 

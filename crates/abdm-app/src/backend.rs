@@ -9,13 +9,22 @@ use abdm_bridge::models::{
 };
 use abdm_core::{
     auto_categorize, expand_path_vars, extract_file_name_from_url, sanitize_windows_filename,
-    Category, CategoryStorage, DownloadCredentials, DownloadId, DownloadItem, DownloadItemContext,
-    HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials, HttpDownloadItem,
-    NewDownloadItemProps, OnDuplicateStrategy, QueueEvent,
+    validate_http_url, Category, CategoryStorage, DownloadCredentials, DownloadId, DownloadItem,
+    DownloadItemContext, HlsDownloadCredentials, HlsDownloadItem, HttpDownloadCredentials,
+    HttpDownloadItem, NewDownloadItemProps, OnDuplicateStrategy, QueueEvent,
 };
 use abdm_engine::DownloadManager;
 use async_trait::async_trait;
 use parking_lot::{Mutex, RwLock};
+
+fn sanitize_download_page(page: Option<&str>) -> Option<String> {
+    let trimmed = page?.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    validate_http_url(trimmed).ok()?;
+    Some(trimmed.to_string())
+}
 
 /// Pre-filled download entry sent from the browser extension or CLI `--add` flag.
 #[derive(Debug, Clone)]
@@ -39,7 +48,7 @@ impl AddDownloadPrefill {
         Self {
             url: cred.link().to_string(),
             suggested_name: cred.suggested_name().map(ToString::to_string),
-            download_page: cred.download_page().map(ToString::to_string),
+            download_page: sanitize_download_page(cred.download_page()),
             headers,
             is_hls: matches!(cred, DownloadCredentialsFromIntegration::Hls(_)),
             folder: None,
@@ -74,13 +83,14 @@ impl AddDownloadPrefill {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
             .map(|(_, v)| v.clone());
+        let download_page = sanitize_download_page(self.download_page.as_deref());
         if self.is_hls {
             DownloadCredentials::Hls(HlsDownloadCredentials {
                 link: self.url.clone(),
                 headers,
                 username: None,
                 password: None,
-                download_page: self.download_page.clone(),
+                download_page,
                 user_agent,
             })
         } else {
@@ -89,7 +99,7 @@ impl AddDownloadPrefill {
                 headers,
                 username: None,
                 password: None,
-                download_page: self.download_page.clone(),
+                download_page,
                 user_agent,
             })
         }
@@ -120,10 +130,16 @@ pub enum UiIncomingEvent {
     DownloadCompleted {
         id: DownloadId,
         name: String,
+        folder: String,
+    },
+    DownloadError {
+        name: String,
+        reason: String,
     },
     DownloadRemoved {
         id: DownloadId,
     },
+    RefreshSnapshot,
 }
 
 type RepaintCallback = Box<dyn Fn() + Send + Sync>;
@@ -990,5 +1006,48 @@ mod tests {
         assert_eq!(manager.list_downloads().await.unwrap().len(), 3);
 
         manager.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn backend_strips_non_http_download_page_on_ingestion() {
+        for bad in [
+            "file:///C:/inert/marker.txt",
+            r"\\127.0.0.1\share\marker.txt",
+            r"C:\Windows\System32\notepad.exe",
+            "javascript:void(0)",
+            "ms-msdt:inert-marker",
+            "https://example.com/page\r\ninjected",
+        ] {
+            let cred =
+                DownloadCredentialsFromIntegration::Http(HttpDownloadCredentialsFromIntegration {
+                    link: "https://example.com/file.bin".into(),
+                    headers: None,
+                    download_page: Some(bad.into()),
+                    suggested_name: None,
+                });
+            let prefill = AddDownloadPrefill::from_bridge_cred(&cred);
+            assert_eq!(
+                prefill.download_page, None,
+                "expected unsafe download_page {bad:?} to be dropped"
+            );
+            assert_eq!(prefill.to_credentials().download_page(), None);
+        }
+
+        let valid =
+            DownloadCredentialsFromIntegration::Http(HttpDownloadCredentialsFromIntegration {
+                link: "https://example.com/file.bin".into(),
+                headers: None,
+                download_page: Some("  https://example.com/source  ".into()),
+                suggested_name: None,
+            });
+        let prefill = AddDownloadPrefill::from_bridge_cred(&valid);
+        assert_eq!(
+            prefill.download_page.as_deref(),
+            Some("https://example.com/source")
+        );
+        assert_eq!(
+            prefill.to_credentials().download_page(),
+            Some("https://example.com/source")
+        );
     }
 }

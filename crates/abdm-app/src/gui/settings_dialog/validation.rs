@@ -11,21 +11,42 @@ use abdm_core::{expand_path_vars, normalize_portable_path, ProxyMode, ProxyRules
 use super::SettingsDraft;
 use crate::i18n::Strings;
 
+pub(super) struct SoundValidationErrors {
+    pub success: Option<&'static str>,
+    pub error: Option<&'static str>,
+    pub general: Option<&'static str>,
+}
+
+impl SoundValidationErrors {
+    pub(super) fn is_empty(&self) -> bool {
+        self.success.is_none() && self.error.is_none() && self.general.is_none()
+    }
+
+    pub(super) fn first(&self) -> Option<&'static str> {
+        self.success.or(self.error).or(self.general)
+    }
+}
+
 pub(super) struct DraftValidation {
     pub folder_error: Option<&'static str>,
     pub proxy_errors: Vec<&'static str>,
     pub speed_error: Option<&'static str>,
+    pub sound_errors: SoundValidationErrors,
 }
 
 impl DraftValidation {
     pub(super) fn is_valid(&self) -> bool {
-        self.folder_error.is_none() && self.proxy_errors.is_empty() && self.speed_error.is_none()
+        self.folder_error.is_none()
+            && self.proxy_errors.is_empty()
+            && self.speed_error.is_none()
+            && self.sound_errors.is_empty()
     }
 
     pub(super) fn first_error(&self) -> Option<&'static str> {
         self.folder_error
             .or_else(|| self.proxy_errors.first().copied())
             .or(self.speed_error)
+            .or_else(|| self.sound_errors.first())
     }
 }
 
@@ -88,6 +109,22 @@ pub(super) fn is_valid_pac_url(raw: &str) -> bool {
     !authority.is_empty() && !authority.starts_with(':') && !authority.contains('@')
 }
 
+/// Custom notification sound paths may be empty (system default) or point to
+/// an existing `.wav` file (after portable path variable expansion).
+pub(super) fn is_valid_sound_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let expanded = expand_path_vars(trimmed);
+    let path = Path::new(expanded.trim());
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+}
+
 impl SettingsDraft {
     pub(super) fn validate(&self, s: &Strings) -> DraftValidation {
         let folder_error = (!is_usable_folder_path(&self.settings.default_download_folder))
@@ -119,10 +156,20 @@ impl SettingsDraft {
             && self.speed_limit_kbps == 0)
             .then_some(s.settings.speed_limit_invalid);
 
+        let sound_errors = SoundValidationErrors {
+            success: (!is_valid_sound_path(&self.settings.success_notification_sound))
+                .then_some(s.settings.sound_invalid),
+            error: (!is_valid_sound_path(&self.settings.error_notification_sound))
+                .then_some(s.settings.sound_invalid),
+            general: (!is_valid_sound_path(&self.settings.general_notification_sound))
+                .then_some(s.settings.sound_invalid),
+        };
+
         DraftValidation {
             folder_error,
             proxy_errors,
             speed_error,
+            sound_errors,
         }
     }
 
@@ -159,6 +206,12 @@ impl SettingsDraft {
         self.proxy.proxy_with_rules.rules = rules;
         self.proxy.pac.uri = self.proxy.pac.uri.trim().to_string();
         self.settings.speed_limit = self.speed_limit_kbps.saturating_mul(1024);
+        self.settings.success_notification_sound =
+            self.settings.success_notification_sound.trim().to_string();
+        self.settings.error_notification_sound =
+            self.settings.error_notification_sound.trim().to_string();
+        self.settings.general_notification_sound =
+            self.settings.general_notification_sound.trim().to_string();
     }
 }
 
@@ -306,5 +359,27 @@ mod tests {
         // Invalid folder is surfaced.
         draft.settings.default_download_folder = "relative/no/ancestor".to_string();
         assert!(draft.validate(s).folder_error.is_some());
+    }
+
+    #[test]
+    fn sound_path_validation_accepts_empty_and_existing_wav_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("done.wav");
+        let upper_wav = tmp.path().join("ALERT.WAV");
+        let mp3 = tmp.path().join("done.mp3");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        std::fs::write(&upper_wav, b"RIFF").unwrap();
+        std::fs::write(&mp3, b"ID3").unwrap();
+
+        assert!(is_valid_sound_path(""));
+        assert!(is_valid_sound_path("   "));
+        assert!(is_valid_sound_path(&wav.to_string_lossy()));
+        assert!(is_valid_sound_path(&format!("  {}  ", wav.display())));
+        assert!(is_valid_sound_path(&upper_wav.to_string_lossy()));
+        assert!(!is_valid_sound_path(&mp3.to_string_lossy()));
+        assert!(!is_valid_sound_path(&tmp.path().to_string_lossy()));
+        assert!(!is_valid_sound_path(
+            &tmp.path().join("missing.wav").to_string_lossy()
+        ));
     }
 }

@@ -25,8 +25,7 @@ pub(super) async fn fetch_media_playlist(
 ) -> EngineResult<(String, MediaPlaylist)> {
     let mut current_url = base_creds.link.clone();
     for _depth in 0..MAX_MASTER_REDIRECT_DEPTH {
-        let mut creds = base_creds.clone();
-        creds.link = current_url.clone();
+        let creds = base_creds.for_target_url(&current_url);
         let (resp, info) = tokio::select! {
             () = cancel.cancelled() => return Err(EngineError::Cancelled),
             r = client.connect(&creds, None, None) => r?,

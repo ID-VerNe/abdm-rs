@@ -537,7 +537,7 @@ async fn cors_allows_extensions_and_loopback_and_rejects_third_party_origins() {
     let base = format!("http://127.0.0.1:{}", handle.port());
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // Disallowed third-party origins receive no Access-Control-Allow-Origin header.
+    // Disallowed third-party origins are rejected with 403 and receive no ACAO header.
     for origin in [
         "https://evil.example.com",
         "http://127.0.0.1.evil.com",
@@ -549,7 +549,7 @@ async fn cors_allows_extensions_and_loopback_and_rejects_third_party_origins() {
             .send()
             .await
             .unwrap();
-        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.status(), 403);
         assert!(
             !resp.headers().contains_key("access-control-allow-origin"),
             "unexpected ACAO header for disallowed origin {origin}"
@@ -581,6 +581,119 @@ async fn cors_allows_extensions_and_loopback_and_rejects_third_party_origins() {
             "expected ACAO echo for allowed origin {origin}"
         );
     }
+
+    handle.shutdown().await.unwrap();
+}
+
+async fn send_raw_http(port: u16, raw_request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stream.write_all(raw_request.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.unwrap();
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[tokio::test]
+async fn rejects_non_loopback_missing_duplicate_and_wrong_port_host_headers() {
+    let backend = Arc::new(RecordingBackend::default());
+    let handle = IntegrationServer::new(backend.clone(), IntegrationSettings::new(0))
+        .start()
+        .await
+        .unwrap();
+    let port = handle.port();
+    let wrong_port = if port == 65535 { port - 1 } else { port + 1 };
+
+    let headless_body = r#"{"downloadSource":{"type":"http","link":"http://127.0.0.1:1/inert-probe","headers":{"X-Probe":"1"}},"name":"probe.txt","startDownload":true}"#;
+    let add_body = r#"{"items":[{"type":"http","link":"http://127.0.0.1:1/inert-probe"}]}"#;
+
+    // 1. DNS rebinding Host across all four bridge endpoints -> 403 Forbidden, zero backend calls.
+    for raw in [
+        format!(
+            "POST /start-headless-download HTTP/1.1\r\nHost: rebind.example:{port}\r\nOrigin: http://rebind.example:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{headless_body}",
+            headless_body.len()
+        ),
+        format!(
+            "POST /add HTTP/1.1\r\nHost: rebind.example:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{add_body}",
+            add_body.len()
+        ),
+        format!("GET /queues HTTP/1.1\r\nHost: rebind.example:{port}\r\nConnection: close\r\n\r\n"),
+        format!("POST /ping HTTP/1.1\r\nHost: rebind.example:{port}\r\nConnection: close\r\n\r\n"),
+    ] {
+        let resp = send_raw_http(port, &raw).await;
+        assert!(
+            resp.starts_with("HTTP/1.1 403"),
+            "expected 403 for rebind Host, got: {resp}"
+        );
+    }
+
+    // 2. Missing Host header (HTTP/1.0) -> 403 Forbidden.
+    let resp = send_raw_http(port, "GET /queues HTTP/1.0\r\nConnection: close\r\n\r\n").await;
+    assert!(
+        resp.starts_with("HTTP/1.0 403") || resp.starts_with("HTTP/1.1 403"),
+        "expected 403 for missing Host, got: {resp}"
+    );
+
+    // 3. Duplicate Host headers -> rejected (403 from middleware or 400 from HTTP parser).
+    let dup_req = format!(
+        "GET /queues HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    let resp = send_raw_http(port, &dup_req).await;
+    assert!(
+        resp.starts_with("HTTP/1.1 403") || resp.starts_with("HTTP/1.1 400"),
+        "expected 403/400 for duplicate Host, got: {resp}"
+    );
+
+    // 4. Wrong-port Host and omitted port (when bound != 80) -> 403 Forbidden.
+    for bad_host in [
+        format!("127.0.0.1:{wrong_port}"),
+        "127.0.0.1".to_string(),
+        format!("localhost:{wrong_port}"),
+        format!("[::1]:{wrong_port}"),
+    ] {
+        let req = format!("GET /queues HTTP/1.1\r\nHost: {bad_host}\r\nConnection: close\r\n\r\n");
+        let resp = send_raw_http(port, &req).await;
+        assert!(
+            resp.starts_with("HTTP/1.1 403"),
+            "expected 403 for Host {bad_host}, got: {resp}"
+        );
+    }
+
+    // 5. Valid Host with disallowed Origin on mutating endpoint -> 403 Forbidden.
+    let bad_origin_req = format!(
+        "POST /start-headless-download HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{headless_body}",
+        headless_body.len()
+    );
+    let resp = send_raw_http(port, &bad_origin_req).await;
+    assert!(
+        resp.starts_with("HTTP/1.1 403"),
+        "expected 403 for disallowed Origin, got: {resp}"
+    );
+
+    // Confirm zero backend invocations across all rejected requests.
+    assert!(backend.ui_adds.lock().unwrap().is_empty());
+    assert!(backend.headless_adds.lock().unwrap().is_empty());
+    assert_eq!(*backend.pings.lock().unwrap(), 0);
+
+    // 6. Valid loopback Hosts (127.0.0.1, localhost, [::1]) with allowed extension Origin -> 200 OK.
+    for valid_host in [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ] {
+        let req = format!(
+            "POST /ping HTTP/1.1\r\nHost: {valid_host}\r\nOrigin: chrome-extension://bbobopahenonfdgjgaleledndnnfhooj\r\nConnection: close\r\n\r\n"
+        );
+        let resp = send_raw_http(port, &req).await;
+        assert!(
+            resp.starts_with("HTTP/1.1 200"),
+            "expected 200 for valid Host {valid_host}, got: {resp}"
+        );
+    }
+    assert_eq!(*backend.pings.lock().unwrap(), 3);
 
     handle.shutdown().await.unwrap();
 }

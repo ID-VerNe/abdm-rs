@@ -15,7 +15,8 @@ use super::{AbdmApp, ToastKind};
 use crate::backend::UiIncomingEvent;
 use crate::i18n::Strings;
 use crate::view_model::{
-    filter_and_sort_rows, RowStatusKind, RowSummary, SidebarFilter, SortColumn, SortOrder,
+    filter_and_sort_rows_with_order, RowStatusKind, RowSummary, SidebarFilter, SortColumn,
+    SortOrder,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +64,9 @@ pub(super) fn resolve_incoming_toast(
         | UiIncomingEvent::FocusWindow
         | UiIncomingEvent::QueueEvent(_)
         | UiIncomingEvent::DownloadCompleted { .. }
-        | UiIncomingEvent::DownloadRemoved { .. } => None,
+        | UiIncomingEvent::DownloadError { .. }
+        | UiIncomingEvent::DownloadRemoved { .. }
+        | UiIncomingEvent::RefreshSnapshot => None,
     }
 }
 
@@ -194,6 +197,7 @@ pub(super) struct RowsCache {
     search: String,
     sort_col: SortColumn,
     sort_order: SortOrder,
+    explicit_sort: bool,
     rows: Arc<Vec<RowSummary>>,
     filtered_indices: Arc<Vec<usize>>,
     #[cfg(test)]
@@ -211,6 +215,7 @@ impl Default for RowsCache {
             search: String::new(),
             sort_col: SortColumn::DateAdded,
             sort_order: SortOrder::Desc,
+            explicit_sort: false,
             rows: Arc::new(Vec::new()),
             filtered_indices: Arc::new(Vec::new()),
             #[cfg(test)]
@@ -226,6 +231,7 @@ impl RowsCache {
         self.dirty = true;
     }
 
+    #[cfg(test)]
     pub fn get_or_rebuild(
         &mut self,
         rows_key: u64,
@@ -233,6 +239,20 @@ impl RowsCache {
         search: &str,
         sort_col: SortColumn,
         sort_order: SortOrder,
+        build: impl FnOnce() -> Vec<RowSummary>,
+    ) -> (Arc<Vec<RowSummary>>, Arc<Vec<usize>>) {
+        self.get_or_rebuild_with_order(rows_key, filter, search, sort_col, sort_order, true, build)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_or_rebuild_with_order(
+        &mut self,
+        rows_key: u64,
+        filter: &SidebarFilter,
+        search: &str,
+        sort_col: SortColumn,
+        sort_order: SortOrder,
+        explicit_sort: bool,
         build: impl FnOnce() -> Vec<RowSummary>,
     ) -> (Arc<Vec<RowSummary>>, Arc<Vec<usize>>) {
         let rows_changed = self.dirty || self.rows_key != Some(rows_key);
@@ -250,9 +270,17 @@ impl RowsCache {
             || self.filter != *filter
             || self.search != search
             || self.sort_col != sort_col
-            || self.sort_order != sort_order;
+            || self.sort_order != sort_order
+            || self.explicit_sort != explicit_sort;
         if view_changed {
-            let filtered = filter_and_sort_rows(&self.rows, filter, search, sort_col, sort_order);
+            let filtered = filter_and_sort_rows_with_order(
+                &self.rows,
+                filter,
+                search,
+                sort_col,
+                sort_order,
+                explicit_sort,
+            );
             let id_to_idx: HashMap<DownloadId, usize> = self
                 .rows
                 .iter()
@@ -269,6 +297,7 @@ impl RowsCache {
             self.search.push_str(search);
             self.sort_col = sort_col;
             self.sort_order = sort_order;
+            self.explicit_sort = explicit_sort;
             #[cfg(test)]
             {
                 self.filter_rebuilds += 1;
@@ -334,6 +363,7 @@ pub(super) fn apply_delete_outcomes(
 /// Projects the monitor snapshot into table rows. Pure so ordering, fallback
 /// category labels, speed selection and error mapping are unit-testable without
 /// constructing the full egui application.
+#[cfg(test)]
 pub(super) fn build_rows_from_snapshot(
     snapshot: &MonitorSnapshot,
     cat_names: &HashMap<i64, String>,
@@ -341,6 +371,24 @@ pub(super) fn build_rows_from_snapshot(
     none_label: &str,
     use_average_speed: bool,
     queue_lookup: &dyn Fn(DownloadId) -> Option<i64>,
+) -> Vec<RowSummary> {
+    build_rows_from_snapshot_with_queue_pos(
+        snapshot,
+        cat_names,
+        item_cats,
+        none_label,
+        use_average_speed,
+        &|id| queue_lookup(id).map(|qid| (qid, 0)),
+    )
+}
+
+pub(super) fn build_rows_from_snapshot_with_queue_pos(
+    snapshot: &MonitorSnapshot,
+    cat_names: &HashMap<i64, String>,
+    item_cats: &HashMap<DownloadId, i64>,
+    none_label: &str,
+    use_average_speed: bool,
+    queue_lookup: &dyn Fn(DownloadId) -> Option<(i64, usize)>,
 ) -> Vec<RowSummary> {
     let mut rows = Vec::with_capacity(snapshot.active.len() + snapshot.completed.len());
 
@@ -366,6 +414,7 @@ pub(super) fn build_rows_from_snapshot(
         } else {
             0
         };
+        let queue_entry = queue_lookup(a.id);
         rows.push(RowSummary {
             id: a.id,
             name: a.name.clone(),
@@ -383,7 +432,8 @@ pub(super) fn build_rows_from_snapshot(
             date_added_ms: a.date_added,
             category_id: cat_id,
             category_name,
-            queue_id: queue_lookup(a.id),
+            queue_id: queue_entry.map(|(qid, _)| qid),
+            queue_position: queue_entry.map(|(_, pos)| pos),
             error_message,
         });
     }
@@ -395,6 +445,7 @@ pub(super) fn build_rows_from_snapshot(
             .cloned()
             .unwrap_or_else(|| none_label.to_string());
         let size = (c.content_length > 0).then_some(c.content_length as u64);
+        let queue_entry = queue_lookup(c.id);
         rows.push(RowSummary {
             id: c.id,
             name: c.name.clone(),
@@ -408,7 +459,8 @@ pub(super) fn build_rows_from_snapshot(
             date_added_ms: c.date_added,
             category_id: cat_id,
             category_name,
-            queue_id: queue_lookup(c.id),
+            queue_id: queue_entry.map(|(qid, _)| qid),
+            queue_position: queue_entry.map(|(_, pos)| pos),
             error_message: None,
         });
     }
@@ -483,24 +535,31 @@ impl AbdmApp {
         let none_label = self.strings.common.none;
         let use_average_speed = self.settings.use_average_speed;
 
-        self.rows_cache.get_or_rebuild(
+        self.rows_cache.get_or_rebuild_with_order(
             rows_key,
             &self.filter,
             &self.search,
             self.sort_col,
             self.sort_order,
+            self.explicit_sort,
             || {
                 let cat_names: HashMap<i64, String> = cat_names_ref
                     .iter()
                     .map(|c| (c.id, c.name.clone()))
                     .collect();
-                build_rows_from_snapshot(
+                let mut queue_positions: HashMap<DownloadId, (i64, usize)> = HashMap::new();
+                for q in &queues {
+                    for (pos, &item_id) in q.queue_items.iter().enumerate() {
+                        queue_positions.entry(item_id).or_insert((q.id, pos));
+                    }
+                }
+                build_rows_from_snapshot_with_queue_pos(
                     snapshot,
                     &cat_names,
                     item_cats_ref,
                     none_label,
                     use_average_speed,
-                    &|id| qm.find_item_in_queue(id),
+                    &|id| queue_positions.get(&id).copied(),
                 )
             },
         )
@@ -618,18 +677,66 @@ impl AbdmApp {
                     }
                 }
                 UiIncomingEvent::QueueEvent(ev) => self.handle_queue_event(ctx, ev),
-                UiIncomingEvent::DownloadCompleted { id, name } => {
+                UiIncomingEvent::DownloadCompleted { id, name, folder } => {
+                    let now = std::time::Instant::now();
                     let has_remaining = self.has_remaining_download_work();
-                    let outcome = self.power.on_download_completed(
-                        id,
-                        name,
-                        has_remaining,
-                        std::time::Instant::now(),
-                    );
+                    let outcome =
+                        self.power
+                            .on_download_completed(id, name.clone(), has_remaining, now);
                     self.handle_power_trigger_outcome(ctx, outcome);
+
+                    if self.settings.show_download_completion_dialog {
+                        self.open_progress_windows.insert(id);
+                    }
+
+                    let file_path = std::path::PathBuf::from(&folder).join(&name);
+                    let no_sound =
+                        super::notifications::should_suppress_balloon_sound(&self.settings);
+                    if let Some(note) = self
+                        .notifications
+                        .on_download_completed(now, name, file_path, s, no_sound)
+                    {
+                        self.send_tray_notification(&note);
+                    }
+                    if let Some(path) = super::notifications::resolve_sound_path(
+                        &self.settings,
+                        abdm_win::SoundEvent::Success,
+                    ) {
+                        let custom = (!path.is_empty()).then_some(path);
+                        abdm_win::audio::play_notification_sound(
+                            custom,
+                            abdm_win::SoundEvent::Success,
+                        );
+                    }
+                    needs_refresh = true;
+                }
+                UiIncomingEvent::DownloadError { name, reason } => {
+                    let now = std::time::Instant::now();
+                    let no_sound =
+                        super::notifications::should_suppress_balloon_sound(&self.settings);
+                    if let Some(note) = self
+                        .notifications
+                        .on_download_error(now, name, reason, s, no_sound)
+                    {
+                        self.send_tray_notification(&note);
+                    }
+                    if let Some(path) = super::notifications::resolve_sound_path(
+                        &self.settings,
+                        abdm_win::SoundEvent::Error,
+                    ) {
+                        let custom = (!path.is_empty()).then_some(path);
+                        abdm_win::audio::play_notification_sound(
+                            custom,
+                            abdm_win::SoundEvent::Error,
+                        );
+                    }
+                    needs_refresh = true;
                 }
                 UiIncomingEvent::DownloadRemoved { id } => {
                     self.power.on_download_removed(id);
+                }
+                UiIncomingEvent::RefreshSnapshot => {
+                    needs_refresh = true;
                 }
                 other => {
                     if let Some(action) = resolve_incoming_toast(other, self.strings) {
@@ -882,6 +989,22 @@ impl AbdmApp {
                     is_finished,
                     self.settings.delete_local_file_by_default,
                 ));
+            }
+            RowAction::MoveInQueue(queue_id, ids, delta) => {
+                let qm = self.manager.queue_manager();
+                let ui_events = self.ui_events.clone();
+                self.rt.spawn(async move {
+                    match qm.move_items(queue_id, &ids, delta).await {
+                        Ok(()) => ui_events.push(UiIncomingEvent::RefreshSnapshot),
+                        Err(e) => {
+                            tracing::warn!(queue_id, delta, "Failed to reorder queue items: {e}");
+                            ui_events.push(UiIncomingEvent::ErrorToast {
+                                message: format!("{e}"),
+                                refresh_snapshot: true,
+                            });
+                        }
+                    }
+                });
             }
         }
     }

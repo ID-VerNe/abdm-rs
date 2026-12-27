@@ -1,18 +1,50 @@
-use abdm_core::{DayOfWeek, PowerAction, QueueModel};
+use abdm_core::{DayOfWeek, DownloadId, DownloadStatus, PowerAction, QueueModel};
+use abdm_engine::MonitorSnapshot;
 use chrono::NaiveTime;
 use egui::{RichText, Vec2};
 
 use super::delete_confirm::ConfirmActionState;
 use super::widgets::{
-    danger_outline_button, dialog_screen_limit, form_error_label, modal_scrim, optical_button_text,
-    primary_button, secondary_button, section_heading,
+    danger_outline_button, dialog_screen_limit, form_error_label, map_job_status, modal_scrim,
+    optical_button_text, primary_button, secondary_button, secondary_button_enabled,
+    section_heading, status_pill, tab_button,
 };
 use super::{AbdmApp, ToastKind};
 use crate::i18n::Strings;
-use crate::view_model::SidebarFilter;
+use crate::view_model::{RowStatusKind, SidebarFilter};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueDialogTab {
+    Settings,
+    Items,
+}
+
+fn queue_item_move_bounds(index: usize, len: usize) -> (bool, bool) {
+    (index > 0, index + 1 < len)
+}
+
+fn resolve_queue_item_label(
+    snapshot: &MonitorSnapshot,
+    id: DownloadId,
+    s: &Strings,
+) -> (String, Option<RowStatusKind>) {
+    if let Some(active) = snapshot.active.iter().find(|a| a.id == id) {
+        let status = map_job_status(
+            &active.status,
+            active.is_waiting,
+            active.progress > 0 || active.download_status == DownloadStatus::Paused,
+        );
+        return (active.name.clone(), Some(status));
+    }
+    if let Some(completed) = snapshot.completed.iter().find(|c| c.id == id) {
+        return (completed.name.clone(), Some(RowStatusKind::Finished));
+    }
+    (s.fmt_queue_stale_item(id), None)
+}
 
 pub(super) struct QueueDialogState {
     selected_id: i64,
+    active_tab: QueueDialogTab,
     new_queue_name: String,
     edit_name: String,
     edit_max_concurrent: u32,
@@ -34,6 +66,7 @@ impl QueueDialogState {
         }
         Self {
             selected_id: q.id,
+            active_tab: QueueDialogTab::Settings,
             new_queue_name: String::new(),
             edit_name: q.name.clone(),
             edit_max_concurrent: q.max_concurrent,
@@ -154,7 +187,9 @@ impl AbdmApp {
                                     )
                                     .clicked()
                                 {
+                                    let prev_tab = state.active_tab;
                                     state = QueueDialogState::from_model(q);
+                                    state.active_tab = prev_tab;
                                 }
                             }
                         });
@@ -193,89 +228,255 @@ impl AbdmApp {
                     }
                 });
 
+                let current_items: Vec<DownloadId> = queues
+                    .iter()
+                    .find(|q| q.id == state.selected_id)
+                    .map(|q| q.queue_items.clone())
+                    .unwrap_or_default();
+
                 ui.add_space(6.0);
-                egui::Grid::new("q_edit_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 10.0])
-                    .show(ui, |ui| {
-                        ui.label(s.queue.name);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut state.edit_name).desired_width(input_w),
-                        );
-                        ui.end_row();
-                        ui.label(s.queue.max_concurrent);
-                        ui.add_sized(
-                            [90.0, 24.0],
-                            egui::DragValue::new(&mut state.edit_max_concurrent).range(1..=16),
-                        );
-                        ui.end_row();
-                        ui.label(s.power.after_completion);
-                        egui::ComboBox::from_id_salt("queue_power_action")
-                            .selected_text(optical_button_text(
-                                ui,
-                                s.power_action_label(state.edit_power_action),
-                            ))
-                            .show_ui(ui, |ui| {
-                                for action in PowerAction::ALL {
-                                    ui.selectable_value(
-                                        &mut state.edit_power_action,
-                                        action,
-                                        optical_button_text(ui, s.power_action_label(action)),
-                                    );
-                                }
-                            });
-                        ui.end_row();
-                    });
-                ui.checkbox(&mut state.edit_stop_on_empty, s.queue.stop_on_empty);
-                ui.add_space(6.0);
-                section_heading(ui, s.queue.schedule_heading, p);
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut state.edit_sched_start_enabled, s.queue.auto_start);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.edit_start_time)
-                            .hint_text(s.queue.time_placeholder)
-                            .desired_width(64.0),
-                    );
-                    ui.checkbox(&mut state.edit_sched_end_enabled, s.queue.auto_stop);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.edit_end_time)
-                            .hint_text(s.queue.time_placeholder)
-                            .desired_width(64.0),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label(s.queue.days_label);
-                    for (i, lbl) in s.common.days_short.iter().enumerate() {
-                        ui.checkbox(&mut state.edit_days[i], *lbl);
+                    if tab_button(
+                        ui,
+                        s.queue.tab_settings,
+                        state.active_tab == QueueDialogTab::Settings,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        state.active_tab = QueueDialogTab::Settings;
+                    }
+                    let items_label = s.fmt_queue_items_tab(current_items.len());
+                    if tab_button(
+                        ui,
+                        &items_label,
+                        state.active_tab == QueueDialogTab::Items,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        state.active_tab = QueueDialogTab::Items;
                     }
                 });
+                ui.separator();
+                ui.add_space(4.0);
 
-                let errs = state.validate_edits(s);
-                if !errs.is_empty() {
-                    ui.add_space(4.0);
-                    for err in &errs {
-                        form_error_label(ui, err, p);
+                match state.active_tab {
+                    QueueDialogTab::Settings => {
+                        egui::Grid::new("q_edit_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 10.0])
+                            .show(ui, |ui| {
+                                ui.label(s.queue.name);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut state.edit_name)
+                                        .desired_width(input_w),
+                                );
+                                ui.end_row();
+                                ui.label(s.queue.max_concurrent);
+                                ui.add_sized(
+                                    [90.0, 24.0],
+                                    egui::DragValue::new(&mut state.edit_max_concurrent)
+                                        .range(1..=16),
+                                );
+                                ui.end_row();
+                                ui.label(s.power.after_completion);
+                                egui::ComboBox::from_id_salt("queue_power_action")
+                                    .selected_text(optical_button_text(
+                                        ui,
+                                        s.power_action_label(state.edit_power_action),
+                                    ))
+                                    .show_ui(ui, |ui| {
+                                        for action in PowerAction::ALL {
+                                            ui.selectable_value(
+                                                &mut state.edit_power_action,
+                                                action,
+                                                optical_button_text(
+                                                    ui,
+                                                    s.power_action_label(action),
+                                                ),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+                            });
+                        ui.checkbox(&mut state.edit_stop_on_empty, s.queue.stop_on_empty);
+                        ui.add_space(6.0);
+                        section_heading(ui, s.queue.schedule_heading, p);
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut state.edit_sched_start_enabled, s.queue.auto_start);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.edit_start_time)
+                                    .hint_text(s.queue.time_placeholder)
+                                    .desired_width(64.0),
+                            );
+                            ui.checkbox(&mut state.edit_sched_end_enabled, s.queue.auto_stop);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.edit_end_time)
+                                    .hint_text(s.queue.time_placeholder)
+                                    .desired_width(64.0),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(s.queue.days_label);
+                            for (i, lbl) in s.common.days_short.iter().enumerate() {
+                                ui.checkbox(&mut state.edit_days[i], *lbl);
+                            }
+                        });
+
+                        let errs = state.validate_edits(s);
+                        if !errs.is_empty() {
+                            ui.add_space(4.0);
+                            for err in &errs {
+                                form_error_label(ui, err, p);
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if let Some((ok, msg)) = &state.feedback {
+                                ui.label(RichText::new(msg).small().color(if *ok {
+                                    p.success
+                                } else {
+                                    p.error
+                                }));
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if primary_button(ui, s.queue.save, errs.is_empty(), p)
+                                        .clicked()
+                                    {
+                                        self.save_queue_edits(&mut state);
+                                    }
+                                    if secondary_button(ui, s.queue.close, p).clicked() {
+                                        close_clicked = true;
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    QueueDialogTab::Items => {
+                        let mut pending_op: Option<(&'static str, DownloadId)> = None;
+                        if current_items.is_empty() {
+                            ui.add_space(16.0);
+                            ui.label(RichText::new(s.queue.items_empty).color(p.muted));
+                            ui.add_space(16.0);
+                        } else {
+                            let item_count = current_items.len();
+                            egui::ScrollArea::vertical()
+                                .id_salt("queue_dialog_items_scroll")
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    for (idx, &item_id) in current_items.iter().enumerate() {
+                                        let (label, status) =
+                                            resolve_queue_item_label(&self.snapshot, item_id, s);
+                                        let (can_up, can_down) =
+                                            queue_item_move_bounds(idx, item_count);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("#{}", idx + 1))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(p.muted),
+                                            );
+                                            if let Some(kind) = status {
+                                                status_pill(ui, kind.localized_label(s), kind, p);
+                                            }
+                                            ui.add(
+                                                egui::Label::new(RichText::new(&label).color(
+                                                    if status.is_some() {
+                                                        p.on_surface
+                                                    } else {
+                                                        p.muted
+                                                    },
+                                                ))
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if danger_outline_button(
+                                                        ui,
+                                                        s.queue.remove_item,
+                                                        p,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        pending_op = Some(("remove", item_id));
+                                                    }
+                                                    if secondary_button_enabled(
+                                                        ui,
+                                                        s.queue.move_down,
+                                                        can_down,
+                                                        p,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        pending_op = Some(("down", item_id));
+                                                    }
+                                                    if secondary_button_enabled(
+                                                        ui,
+                                                        s.queue.move_up,
+                                                        can_up,
+                                                        p,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        pending_op = Some(("up", item_id));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.separator();
+                                    }
+                                });
+                        }
+
+                        if let Some((op, item_id)) = pending_op {
+                            let qid = state.selected_id;
+                            let res = match op {
+                                "up" => self.rt.block_on(qm.move_up(qid, &[item_id])),
+                                "down" => self.rt.block_on(qm.move_down(qid, &[item_id])),
+                                _ => self.rt.block_on(qm.remove_from_queue(qid, item_id)),
+                            };
+                            match res {
+                                Ok(()) => {
+                                    self.rows_cache.mark_dirty();
+                                    ctx.request_repaint();
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        queue_id = qid,
+                                        download_id = item_id,
+                                        op,
+                                        "Failed to update queue items: {e}"
+                                    );
+                                    state.feedback = Some((false, e.to_string()));
+                                }
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if let Some((ok, msg)) = &state.feedback {
+                                ui.label(RichText::new(msg).small().color(if *ok {
+                                    p.success
+                                } else {
+                                    p.error
+                                }));
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if secondary_button(ui, s.queue.close, p).clicked() {
+                                        close_clicked = true;
+                                    }
+                                },
+                            );
+                        });
                     }
                 }
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if let Some((ok, msg)) = &state.feedback {
-                        ui.label(RichText::new(msg).small().color(if *ok {
-                            p.success
-                        } else {
-                            p.error
-                        }));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(ui, s.queue.save, errs.is_empty(), p).clicked() {
-                            self.save_queue_edits(&mut state);
-                        }
-                        if secondary_button(ui, s.queue.close, p).clicked() {
-                            close_clicked = true;
-                        }
-                    });
-                });
             });
 
         if keep_open && !close_clicked {
@@ -432,5 +633,28 @@ mod tests {
         state.edit_sched_start_enabled = false;
         state.edit_days = [false; 7];
         assert!(state.validate_edits(s).is_empty());
+    }
+
+    #[test]
+    fn queue_item_move_bounds_disable_at_list_edges() {
+        assert_eq!(queue_item_move_bounds(0, 1), (false, false));
+        assert_eq!(queue_item_move_bounds(0, 3), (false, true));
+        assert_eq!(queue_item_move_bounds(1, 3), (true, true));
+        assert_eq!(queue_item_move_bounds(2, 3), (true, false));
+    }
+
+    #[test]
+    fn resolve_queue_item_label_falls_back_to_localized_stale_id() {
+        let snapshot = MonitorSnapshot::default();
+        let en = get(Locale::En);
+        let zh = get(Locale::ZhCn);
+        assert_eq!(
+            resolve_queue_item_label(&snapshot, 77, en),
+            (en.fmt_queue_stale_item(77), None)
+        );
+        assert_eq!(
+            resolve_queue_item_label(&snapshot, 77, zh),
+            (zh.fmt_queue_stale_item(77), None)
+        );
     }
 }

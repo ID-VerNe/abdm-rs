@@ -151,14 +151,63 @@ fn same_or_older_release_is_not_an_update() {
 fn release_without_installer_falls_back_to_release_page() {
     let json = r#"{
         "tag_name": "v0.3.0",
-        "html_url": "https://example.test/release",
+        "html_url": "https://github.com/ID-VerNe/abdm-rs/releases/tag/v0.3.0",
         "assets": [{ "name": "notes.txt", "browser_download_url": "https://example.test/notes.txt" }]
     }"#;
     let info = evaluate_latest_release(json, "0.1.0")
         .unwrap()
         .expect("newer release");
     assert!(info.download_url.is_none());
-    assert_eq!(info.html_url, "https://example.test/release");
+    assert_eq!(
+        info.html_url,
+        "https://github.com/ID-VerNe/abdm-rs/releases/tag/v0.3.0"
+    );
+}
+
+#[test]
+fn updater_rejects_unsafe_and_off_host_html_urls() {
+    let key = test_key();
+    let public_key = key.verifying_key().to_bytes();
+    let sums = format!("{}  abdm-rs-0.4.0-setup.exe\n", "ab".repeat(32));
+    let expected_fallback = "https://github.com/ID-VerNe/abdm-rs/releases/tag/v0.4.0";
+
+    for bad_url in [
+        "file:///C:/inert/marker.txt",
+        r"\\127.0.0.1\share\marker.txt",
+        r"C:\Windows\System32\notepad.exe",
+        "javascript:void(0)",
+        "ms-msdt:inert-marker",
+        "http://github.com/ID-VerNe/abdm-rs/releases/tag/v0.4.0",
+        "https://evil.example.com/ID-VerNe/abdm-rs/releases/tag/v0.4.0",
+        "https://github.com/other/repo/releases/tag/v0.4.0",
+        "https://github.com/ID-VerNe/abdm-rs/../../other/repo",
+    ] {
+        let manifest = manifest_json("0.4.0", &sums, &key).replace(
+            "\"https://example.test/release\"",
+            &serde_json::to_string(bad_url).unwrap(),
+        );
+        let info = evaluate_update_manifest(&manifest, "0.1.0", &public_key)
+            .unwrap()
+            .expect("newer signed update");
+        assert_eq!(
+            info.html_url, expected_fallback,
+            "manifest html_url {bad_url:?} must fall back"
+        );
+
+        let release_json = serde_json::json!({
+            "tag_name": "v0.4.0",
+            "html_url": bad_url,
+            "assets": []
+        })
+        .to_string();
+        let rel_info = evaluate_latest_release(&release_json, "0.1.0")
+            .unwrap()
+            .expect("newer release");
+        assert_eq!(
+            rel_info.html_url, expected_fallback,
+            "release html_url {bad_url:?} must fall back"
+        );
+    }
 }
 
 #[test]

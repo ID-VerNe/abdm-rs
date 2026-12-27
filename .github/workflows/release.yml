@@ -52,6 +52,11 @@ jobs:
         with:
           components: rustfmt, clippy, llvm-tools-preview
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -87,7 +92,7 @@ jobs:
 
       - name: Install Inno Setup
         shell: pwsh
-        run: choco upgrade innosetup -y --no-progress
+        run: choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
 
       - name: Build installer
         shell: pwsh
@@ -111,6 +116,12 @@ jobs:
           Remove-Item -Recurse -Force 'dist\portable'
           Get-ChildItem dist | Format-Table Name, Length
 
+      - name: Install release signing dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet --require-hashes --only-binary=:all: -r scripts/requirements-release.txt
+
       - name: Generate signed update manifest
         shell: pwsh
         env:
@@ -127,7 +138,6 @@ jobs:
           $notes = "## Changes`n`n$lines`n"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Set-Content -Path 'dist\release-notes.md' -Value $notes -Encoding utf8
-          python -m pip install --quiet cryptography
           python scripts/generate_update_manifest.py `
             --version '${{ steps.version.outputs.version }}' `
             --tag '${{ steps.version.outputs.tag }}' `

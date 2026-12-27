@@ -1,9 +1,15 @@
+use std::path::Path;
+
+use abdm_core::{expand_path_vars, normalize_portable_path};
+use abdm_win::SoundEvent;
 use egui::RichText;
 
+use super::super::validation::SoundValidationErrors;
 use super::super::SettingsDraft;
 use super::{hint_label, ITEM_GAP, SECTION_GAP};
 use crate::gui::widgets::{
-    folder_picker_row_labeled, form_error_label, optical_button_text, section_heading,
+    folder_picker_row_labeled, form_error_label, optical_button_text, secondary_button,
+    secondary_button_enabled, section_heading,
 };
 use crate::i18n::{LanguagePref, Strings};
 use crate::theme::{ThemePalette, ThemePreference};
@@ -18,10 +24,57 @@ fn theme_pref_label(pref: ThemePreference, s: &Strings) -> &'static str {
     }
 }
 
+fn sound_picker_row(
+    ui: &mut egui::Ui,
+    path: &mut String,
+    fallback_path: &str,
+    event: SoundEvent,
+    error: Option<&str>,
+    s: &Strings,
+    p: ThemePalette,
+) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(path)
+                    .hint_text(s.settings.sound_placeholder)
+                    .desired_width(250.0),
+            );
+            if secondary_button(ui, s.common.browse, p).clicked() {
+                let mut dialog =
+                    rfd::FileDialog::new().add_filter(s.settings.sound_filter_wav, &["wav"]);
+                let expanded = expand_path_vars(path);
+                let current = Path::new(expanded.trim());
+                if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(file) = dialog.pick_file() {
+                    *path = normalize_portable_path(&file.to_string_lossy());
+                }
+            }
+            if secondary_button_enabled(ui, s.settings.sound_test, error.is_none(), p).clicked() {
+                let target = if !path.trim().is_empty() {
+                    Some(path.trim())
+                } else if !fallback_path.trim().is_empty() {
+                    Some(fallback_path.trim())
+                } else {
+                    None
+                };
+                abdm_win::audio::play_notification_sound(target, event);
+            }
+        });
+        if let Some(err) = error {
+            form_error_label(ui, err, p);
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(in crate::gui::settings_dialog) fn render_general_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
     folder_error: Option<&str>,
+    sound_errors: &SoundValidationErrors,
     update_status: &str,
     update_busy: bool,
     s: &Strings,
@@ -123,7 +176,66 @@ pub(in crate::gui::settings_dialog) fn render_general_tab(
     );
     hint_label(ui, s.settings.use_average_speed_hint, p);
 
-    // 5. Maintenance: software updates last.
+    // 5. Notifications & Sound.
+    ui.add_space(SECTION_GAP);
+    section_heading(ui, s.settings.section_notifications, p);
+    ui.checkbox(
+        &mut draft.settings.show_download_completion_dialog,
+        s.settings.show_completion_dialog,
+    );
+    hint_label(ui, s.settings.show_completion_dialog_hint, p);
+    ui.add_space(ITEM_GAP);
+    ui.checkbox(
+        &mut draft.settings.notification_sound,
+        s.settings.notification_sound,
+    );
+    hint_label(ui, s.settings.notification_sound_hint, p);
+    ui.add_space(ITEM_GAP);
+    let general_fallback = draft.settings.general_notification_sound.clone();
+    ui.add_enabled_ui(draft.settings.notification_sound, |ui| {
+        egui::Grid::new("set_sound_grid")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(s.settings.sound_success);
+                sound_picker_row(
+                    ui,
+                    &mut draft.settings.success_notification_sound,
+                    &general_fallback,
+                    SoundEvent::Success,
+                    sound_errors.success,
+                    s,
+                    p,
+                );
+                ui.end_row();
+
+                ui.label(s.settings.sound_error);
+                sound_picker_row(
+                    ui,
+                    &mut draft.settings.error_notification_sound,
+                    &general_fallback,
+                    SoundEvent::Error,
+                    sound_errors.error,
+                    s,
+                    p,
+                );
+                ui.end_row();
+
+                ui.label(s.settings.sound_general);
+                sound_picker_row(
+                    ui,
+                    &mut draft.settings.general_notification_sound,
+                    "",
+                    SoundEvent::General,
+                    sound_errors.general,
+                    s,
+                    p,
+                );
+                ui.end_row();
+            });
+    });
+
+    // 6. Maintenance: software updates last.
     ui.add_space(SECTION_GAP);
     section_heading(ui, s.update.section_title, p);
     ui.horizontal(|ui| {

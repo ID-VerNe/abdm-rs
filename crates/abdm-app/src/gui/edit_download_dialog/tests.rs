@@ -260,3 +260,32 @@ fn threads_speed_limit_and_to_per_host_rule_round_trip() {
     assert_eq!(rule.thread_count, Some(6));
     assert_eq!(rule.speed_limit, Some(1024 * 1024));
 }
+
+#[test]
+fn download_page_validation_rejects_non_http_schemes() {
+    let s = get(Locale::En);
+    let mut state = EditDialogState::from_item(&sample_http_item());
+
+    for bad in [
+        "file:///C:/inert/marker.txt",
+        r"\\127.0.0.1\share\marker.txt",
+        r"C:\Windows\System32\notepad.exe",
+        "javascript:void(0)",
+        "ms-msdt:inert-marker",
+    ] {
+        state.download_page = bad.into();
+        assert_eq!(
+            state.validate(s),
+            vec![s.edit_dialog.err_url_invalid],
+            "expected invalid download_page {bad:?}"
+        );
+        assert_eq!(state.to_credentials().download_page(), None);
+    }
+
+    state.download_page = "http://example.com/page".into();
+    assert!(state.validate(s).is_empty());
+    assert_eq!(
+        state.to_credentials().download_page(),
+        Some("http://example.com/page")
+    );
+}

@@ -5,7 +5,7 @@ mod view;
 
 use std::sync::Arc;
 
-use abdm_core::{DownloadId, DownloadStatus};
+use abdm_core::{validate_http_url, DownloadId, DownloadStatus};
 use abdm_engine::RequestCredentials;
 use tokio::sync::mpsc;
 
@@ -97,7 +97,8 @@ impl AbdmApp {
             headers: (!headers.is_empty()).then_some(headers),
             username: non_empty_trimmed(&state.username),
             password: non_empty_trimmed(&state.password),
-            download_page: non_empty_trimmed(&state.download_page),
+            download_page: non_empty_trimmed(&state.download_page)
+                .filter(|p| !p.chars().any(char::is_control) && validate_http_url(p).is_ok()),
             user_agent: non_empty_trimmed(&state.user_agent),
             if_range: None,
         };

@@ -143,6 +143,20 @@ pub(super) fn resolve_batch_add_toast(res: &BatchAddResult, s: &Strings) -> (Toa
 }
 
 impl AbdmApp {
+    pub(super) fn open_add_dialog_from_clipboard(&mut self) {
+        let prefills = abdm_win::clipboard::read_text()
+            .ok()
+            .flatten()
+            .map(|text| {
+                extract_urls_from_text(&text)
+                    .into_iter()
+                    .map(AddDownloadPrefill::from_url)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.open_add_dialog_with_prefills(prefills);
+    }
+
     pub(super) fn open_add_dialog_with_prefills(&mut self, mut prefills: Vec<AddDownloadPrefill>) {
         if let Some(dialog) = self.add_dialog.as_mut() {
             if prefills.is_empty() {
