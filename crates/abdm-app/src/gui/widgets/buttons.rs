@@ -521,6 +521,45 @@ pub fn icon_button(ui: &mut egui::Ui, glyph: &str, tooltip: &str, p: ThemePalett
     }
 }
 
+/// Fixed-size square action button for sidebar rows ("more actions").
+///
+/// The 24x24 footprint is independent of font metrics so every row's action
+/// column lines up exactly, and the three-dot glyph is painted directly
+/// instead of relying on `U+22EF` ("⋯"), which Segoe UI and Microsoft YaHei
+/// lack (it rendered as a missing-glyph box).
+pub fn sidebar_menu_button(ui: &mut egui::Ui, tooltip: &str, p: ThemePalette) -> Response {
+    const SIZE: f32 = 24.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIZE), egui::Sense::click());
+    let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
+    let pressed = resp.is_pointer_button_down_on();
+    let fill = if pressed {
+        p.selected_bg
+    } else if resp.hovered() {
+        p.hover_bg
+    } else {
+        p.surface
+    };
+    let border = if resp.hovered() || resp.has_focus() || pressed {
+        Stroke::new(1.5_f32, p.primary_variant)
+    } else {
+        Stroke::new(1.0_f32, p.control_border)
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+    ui.painter()
+        .rect_stroke(rect, radius, border, egui::StrokeKind::Inside);
+    let center = rect.center();
+    for dx in [-4.5_f32, 0.0, 4.5] {
+        ui.painter()
+            .circle_filled(center + Vec2::new(dx, 0.0), 1.25, p.on_surface);
+    }
+    paint_focus_ring(ui, &resp, radius, p);
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
+}
+
 /// Compact secondary button for section headers (sidebar "New").
 pub fn mini_button(ui: &mut egui::Ui, label: &str, tooltip: &str, p: ThemePalette) -> Response {
     let style = ButtonStyle {
