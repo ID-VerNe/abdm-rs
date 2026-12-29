@@ -1,12 +1,14 @@
-use egui::{RichText, Vec2};
+use egui::RichText;
 
 use super::state::{format_rule_summary, PerHostRulesDialogState};
 use crate::gui::widgets::{
-    card_frame, danger_outline_button_enabled, dialog_screen_limit, form_error_label,
-    inline_banner, modal_scrim, primary_button, secondary_button,
+    card_frame, danger_outline_button_enabled, form_error_label, inline_banner, primary_button,
+    secondary_button, show_modal_window, ModalFocusHost, ModalWindowConfig,
 };
 use crate::i18n::Strings;
 use crate::theme::ThemePalette;
+
+pub(in crate::gui) const PER_HOST_RULES_MODAL_ID: &str = "abdm_per_host_rules_modal";
 
 pub(super) enum PerHostDialogOutcome {
     KeepOpen,
@@ -16,6 +18,7 @@ pub(super) enum PerHostDialogOutcome {
 
 pub(super) fn render_per_host_rules_modal(
     ctx: &egui::Context,
+    focus_host: &mut ModalFocusHost,
     state: &mut PerHostRulesDialogState,
     s: &Strings,
     p: ThemePalette,
@@ -24,19 +27,22 @@ pub(super) fn render_per_host_rules_modal(
     let mut cancel_clicked = false;
     let mut save_clicked = false;
 
-    let limit = dialog_screen_limit(ctx);
-    let dialog_w = 740.0_f32.min(limit.x);
-    let dialog_h = 480.0_f32.min(limit.y);
-    modal_scrim(ctx, p);
-
-    egui::Window::new(s.per_host_rules.title)
-        .open(&mut keep_open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(dialog_w)
-        .default_height(dialog_h)
-        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
+    show_modal_window(
+        ctx,
+        focus_host,
+        ModalWindowConfig {
+            id: egui::Id::new(PER_HOST_RULES_MODAL_ID),
+            title: s.per_host_rules.title,
+            default_width: 740.0,
+            default_height: Some(480.0),
+            resizable: false,
+            order: egui::Order::Middle,
+            render_scrim: true,
+            interactive: true,
+        },
+        &mut keep_open,
+        p,
+        |ui, focus| {
             egui::TopBottomPanel::bottom("per_host_rules_footer")
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
@@ -81,7 +87,9 @@ pub(super) fn render_per_host_rules_modal(
                                 .color(p.on_surface),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if secondary_button(ui, s.per_host_rules.new_rule, p).clicked() {
+                            let new_resp = secondary_button(ui, s.per_host_rules.new_rule, p);
+                            focus.set_initial_focus_response(&new_resp);
+                            if new_resp.clicked() {
                                 state.start_new_rule();
                             }
                         });
@@ -275,7 +283,8 @@ pub(super) fn render_per_host_rules_modal(
                         });
                     });
                 });
-        });
+        },
+    );
 
     if !keep_open || cancel_clicked {
         PerHostDialogOutcome::Cancel

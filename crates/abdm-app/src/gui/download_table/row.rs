@@ -1,37 +1,22 @@
 use std::path::Path;
-use std::path::PathBuf;
 
 use abdm_core::DownloadId;
-use egui::{RichText, Sense};
+use egui::{CornerRadius, RichText, Sense};
 use egui_extras::TableRow;
 
 use super::super::widgets::{
-    optical_button_text, progress_bar, status_color, status_pill, RowAction, SelectGesture,
+    focus_hover_disclosure, focus_hover_disclosure_ctx, paint_focus_ring, progress_bar,
+    render_download_row_menu, status_color, status_pill, RowAction, RowMenuContext, SelectGesture,
 };
+#[cfg(test)]
+use super::super::widgets::{resolve_queue_move_targets, should_show_reset_action};
 use crate::i18n::Strings;
-use crate::theme::ThemePalette;
+use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS};
+#[cfg(test)]
+use crate::view_model::RowStatusKind;
 use crate::view_model::{
-    format_eta, format_optional_bytes_localized, format_speed, format_timestamp_ms, RowStatusKind,
-    RowSummary,
+    format_eta, format_optional_bytes_localized, format_speed, format_timestamp_ms, RowSummary,
 };
-
-pub(super) fn should_show_reset_action(status: RowStatusKind) -> bool {
-    !status.is_finished()
-}
-
-pub(super) fn resolve_queue_move_targets(
-    row_id: DownloadId,
-    row_queue_id: Option<i64>,
-    is_selected: bool,
-    selected_same_queue_ids: &[DownloadId],
-) -> Option<(i64, Vec<DownloadId>)> {
-    let qid = row_queue_id?;
-    if is_selected && !selected_same_queue_ids.is_empty() {
-        Some((qid, selected_same_queue_ids.to_vec()))
-    } else {
-        Some((qid, vec![row_id]))
-    }
-}
 
 pub(super) struct RowRenderContext<'a> {
     pub strings: &'a Strings,
@@ -77,119 +62,18 @@ pub(super) fn render_download_row(
             }
         }
         resp.context_menu(|ui| {
-            if row.status.can_be_resumed()
-                && ui
-                    .button(optical_button_text(ui, s.table.menu_resume))
-                    .clicked()
-            {
-                actions.push(RowAction::Resume(row.id));
-                ui.close_menu();
-            }
-            if row.status.can_be_paused()
-                && ui
-                    .button(optical_button_text(ui, s.table.menu_pause))
-                    .clicked()
-            {
-                actions.push(RowAction::Pause(row.id));
-                ui.close_menu();
-            }
-            if ui
-                .button(optical_button_text(ui, s.table.menu_details))
-                .clicked()
-            {
-                actions.push(RowAction::OpenProgress(row.id));
-                ui.close_menu();
-            }
-            if !row.status.is_finished()
-                && ui
-                    .button(optical_button_text(ui, s.table.menu_edit_link))
-                    .clicked()
-            {
-                actions.push(RowAction::EditDownload(row.id));
-                ui.close_menu();
-            }
-            if row.status.is_finished()
-                && ui
-                    .button(optical_button_text(ui, s.table.menu_open_file))
-                    .clicked()
-            {
-                actions.push(RowAction::OpenFile(full_path.clone()));
-                ui.close_menu();
-            }
-            if ui
-                .button(optical_button_text(ui, s.table.menu_show_in_folder))
-                .clicked()
-            {
-                actions.push(RowAction::OpenFolder(PathBuf::from(&full_path)));
-                ui.close_menu();
-            }
-            let checksum_targets: Option<Vec<DownloadId>> =
-                if is_selected && !selected_completed_ids.is_empty() {
-                    Some(selected_completed_ids.to_vec())
-                } else if row.status.is_finished() {
-                    Some(vec![row.id])
-                } else {
-                    None
-                };
-            if let Some(targets) = checksum_targets {
-                let label = s.fmt_menu_verify_checksum_count(targets.len());
-                if ui.button(optical_button_text(ui, &label)).clicked() {
-                    actions.push(RowAction::VerifyChecksum(targets));
-                    ui.close_menu();
-                }
-            }
-            if ui
-                .button(optical_button_text(ui, s.table.menu_copy_link))
-                .clicked()
-            {
-                actions.push(RowAction::CopyLink(row.link.clone()));
-                ui.close_menu();
-            }
-            if should_show_reset_action(row.status)
-                && ui
-                    .button(optical_button_text(ui, s.table.menu_reset))
-                    .clicked()
-            {
-                actions.push(RowAction::AskReset(row.id, row.name.clone()));
-                ui.close_menu();
-            }
-            if let Some((qid, targets)) = resolve_queue_move_targets(
-                row.id,
-                row.queue_id,
-                is_selected,
-                selected_same_queue_ids,
-            ) {
-                ui.separator();
-                if ui
-                    .button(optical_button_text(ui, s.table.menu_move_up))
-                    .clicked()
-                {
-                    actions.push(RowAction::MoveInQueue(qid, targets.clone(), -1));
-                    ui.close_menu();
-                }
-                if ui
-                    .button(optical_button_text(ui, s.table.menu_move_down))
-                    .clicked()
-                {
-                    actions.push(RowAction::MoveInQueue(qid, targets, 1));
-                    ui.close_menu();
-                }
-            }
-            ui.separator();
-            if ui
-                .button(optical_button_text(
-                    ui,
-                    RichText::new(s.table.menu_delete).color(p.error),
-                ))
-                .clicked()
-            {
-                actions.push(RowAction::AskDelete(
-                    row.id,
-                    row.name.clone(),
-                    row.status.is_finished(),
-                ));
-                ui.close_menu();
-            }
+            render_download_row_menu(
+                ui,
+                RowMenuContext {
+                    row,
+                    is_selected,
+                    selected_completed_ids,
+                    selected_same_queue_ids,
+                    strings: s,
+                    palette: p,
+                },
+                actions,
+            );
         });
     };
 
@@ -211,11 +95,9 @@ pub(super) fn render_download_row(
         name_needs_tip = needed > ui.available_width() - 12.0;
         ui.add(egui::Label::new(RichText::new(&row.name).color(p.on_surface)).truncate());
     });
-    let cell = if name_needs_tip {
-        cell.on_hover_text(&row.name)
-    } else {
-        cell
-    };
+    if name_needs_tip {
+        focus_hover_disclosure_ctx(&cell.ctx, &cell, &row.name, p);
+    }
     record_row_response(&cell, actions);
 
     let (_, cell) = r.col(|ui| {
@@ -275,13 +157,13 @@ pub(super) fn render_download_row(
         ui.horizontal(|ui| {
             status_pill(ui, row.status.localized_label(s), row.status, p);
             if let Some(err) = &row.error_message {
-                let label = ui
-                    .add(
-                        egui::Label::new(RichText::new(err.as_str()).small().color(p.error))
-                            .truncate()
-                            .sense(Sense::click()),
-                    )
-                    .on_hover_text(err);
+                let label = ui.add(
+                    egui::Label::new(RichText::new(err.as_str()).small().color(p.error))
+                        .truncate()
+                        .sense(Sense::click()),
+                );
+                paint_focus_ring(ui, &label, CornerRadius::same(CONTROL_CORNER_RADIUS), p);
+                focus_hover_disclosure(ui, &label, err, p);
                 record_row_response(&label, actions);
                 if click_gesture.is_some() && label.clicked() && !label.double_clicked() {
                     actions.push(RowAction::OpenProgress(row.id));
@@ -316,11 +198,9 @@ pub(super) fn render_download_row(
         category_needs_tip = needed > ui.available_width() - 12.0;
         ui.add(egui::Label::new(RichText::new(&row.category_name).small()).truncate());
     });
-    let cell = if category_needs_tip {
-        cell.on_hover_text(&row.category_name)
-    } else {
-        cell
-    };
+    if category_needs_tip {
+        focus_hover_disclosure_ctx(&cell.ctx, &cell, &row.category_name, p);
+    }
     record_row_response(&cell, actions);
 }
 

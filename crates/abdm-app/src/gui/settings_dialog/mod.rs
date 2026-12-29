@@ -9,17 +9,18 @@ use abdm_bridge::native_messaging::manifest::ManifestStatus;
 use abdm_core::{
     rebase_category_paths, AppSettings, AppSettingsStorage, ProxyData, ProxyRules, ProxyStorage,
 };
-use egui::Vec2;
 use transaction::{ApplyBackend, ApplyFailure, ApplyStage};
 
 use super::widgets::{
-    build_http_config, dialog_screen_limit, inline_banner, modal_scrim, primary_button,
-    secondary_button, secondary_button_enabled, tab_button,
+    build_http_config, inline_banner, primary_button, secondary_button, secondary_button_enabled,
+    show_modal_window, tab_button, ModalWindowConfig,
 };
 use super::{AbdmApp, ToastKind};
 use crate::i18n::LanguagePref;
 use crate::native_host::{query_all_extension_statuses, query_all_manifest_statuses};
 use crate::theme::ThemePreference;
+
+pub(super) const SETTINGS_MODAL_ID: &str = "abdm_settings_modal";
 
 struct AppApplyBackend<'a> {
     app: &'a mut AbdmApp,
@@ -185,19 +186,23 @@ impl AbdmApp {
         let about_icon = self.about_icon.clone();
         let logs_dir = self.logs_dir.clone();
 
-        let limit = dialog_screen_limit(ctx);
-        let dialog_w = 700.0_f32.min(limit.x);
-        let dialog_h = 500.0_f32.min(limit.y);
-        modal_scrim(ctx, p);
-
-        egui::Window::new(s.settings.title)
-            .open(&mut keep_open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(dialog_w)
-            .default_height(dialog_h)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        let mut focus_host = std::mem::take(&mut self.modal_focus);
+        show_modal_window(
+            ctx,
+            &mut focus_host,
+            ModalWindowConfig {
+                id: egui::Id::new(SETTINGS_MODAL_ID),
+                title: s.settings.title,
+                default_width: 700.0,
+                default_height: Some(500.0),
+                resizable: false,
+                order: egui::Order::Middle,
+                render_scrim: true,
+                interactive: true,
+            },
+            &mut keep_open,
+            p,
+            |ui, focus| {
                 // Top and bottom panels keep the tab bar and actions anchored while
                 // the central scroll viewport fills the remaining space, so switching
                 // tabs or showing feedback never resizes/jumps the dialog.
@@ -214,9 +219,11 @@ impl AbdmApp {
                                 (SettingsTab::About, s.settings.tab_about),
                             ];
                             for (tab, label) in tabs {
-                                if tab_button(ui, label, draft.tab == tab, p).clicked()
-                                    && draft.tab != tab
-                                {
+                                let resp = tab_button(ui, label, draft.tab == tab, p);
+                                if draft.tab == tab {
+                                    focus.set_initial_focus_response(&resp);
+                                }
+                                if resp.clicked() && draft.tab != tab {
                                     draft.tab = tab;
                                     draft.feedback = None;
                                 }
@@ -334,7 +341,9 @@ impl AbdmApp {
                                 ui.add_space(8.0);
                             });
                     });
-            });
+            },
+        );
+        self.modal_focus = focus_host;
 
         let check_requested = draft.check_update_requested;
         draft.check_update_requested = false;

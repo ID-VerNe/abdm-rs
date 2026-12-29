@@ -1,11 +1,13 @@
 use abdm_core::{normalize_portable_path, Category};
-use egui::{RichText, Vec2};
+use egui::RichText;
 
 use super::widgets::{
-    dialog_screen_limit, folder_picker_row_labeled, form_error_label, modal_scrim, primary_button,
-    secondary_button,
+    folder_picker_row_labeled, form_error_label, primary_button, secondary_button,
+    show_modal_window, ModalWindowConfig,
 };
 use super::AbdmApp;
+
+pub(super) const CATEGORY_MODAL_ID: &str = "abdm_category_modal";
 
 pub(super) struct CategoryDialogState {
     selected_id: Option<i64>,
@@ -74,16 +76,22 @@ impl AbdmApp {
         } else {
             s.category.title_new
         };
-        let limit = dialog_screen_limit(ctx);
-        modal_scrim(ctx, p);
-        egui::Window::new(title)
-            .open(&mut keep_open)
-            .collapsible(false)
-            .default_width(500.0_f32.min(limit.x))
-            .max_width(limit.x)
-            .max_height(limit.y)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        show_modal_window(
+            ctx,
+            &mut self.modal_focus,
+            ModalWindowConfig {
+                id: egui::Id::new(CATEGORY_MODAL_ID),
+                title,
+                default_width: 500.0,
+                default_height: None,
+                resizable: true,
+                order: egui::Order::Middle,
+                render_scrim: true,
+                interactive: true,
+            },
+            &mut keep_open,
+            p,
+            |ui, focus| {
                 let content_w = ui.available_width();
                 let input_w = (content_w - 140.0).max(160.0);
                 let folder_w = (input_w - 84.0).max(120.0);
@@ -92,11 +100,12 @@ impl AbdmApp {
                     .spacing([12.0, 10.0])
                     .show(ui, |ui| {
                         ui.label(s.category.name);
-                        ui.add(
+                        let name_resp = ui.add(
                             egui::TextEdit::singleline(&mut state.name)
                                 .hint_text(s.category.name_placeholder)
                                 .desired_width(input_w),
                         );
+                        focus.set_initial_focus_response(&name_resp);
                         ui.end_row();
 
                         ui.label(s.category.extensions);
@@ -150,7 +159,6 @@ impl AbdmApp {
                         if primary_button(ui, s.category.save, true, p).clicked() {
                             state.submitted_once = true;
                             if !name_empty {
-                                self.save_category_edits(&state);
                                 saved = true;
                             }
                         }
@@ -159,9 +167,12 @@ impl AbdmApp {
                         }
                     });
                 });
-            });
+            },
+        );
 
-        if !saved && keep_open && !close_clicked {
+        if saved {
+            self.save_category_edits(&state);
+        } else if keep_open && !close_clicked {
             self.category_dialog = Some(state);
         }
     }

@@ -1,17 +1,19 @@
 use abdm_core::{DayOfWeek, DownloadId, DownloadStatus, PowerAction, QueueModel};
 use abdm_engine::MonitorSnapshot;
 use chrono::NaiveTime;
-use egui::{RichText, Vec2};
+use egui::RichText;
 
 use super::delete_confirm::ConfirmActionState;
 use super::widgets::{
-    danger_outline_button, dialog_screen_limit, form_error_label, map_job_status, modal_scrim,
-    optical_button_text, primary_button, secondary_button, secondary_button_enabled,
-    section_heading, status_pill, tab_button,
+    danger_outline_button, form_error_label, map_job_status, optical_button_text, primary_button,
+    secondary_button, secondary_button_enabled, section_heading, show_modal_window, status_pill,
+    tab_button, ModalWindowConfig,
 };
 use super::{AbdmApp, ToastKind};
 use crate::i18n::Strings;
 use crate::view_model::{RowStatusKind, SidebarFilter};
+
+pub(super) const QUEUE_MODAL_ID: &str = "abdm_queue_modal";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QueueDialogTab {
@@ -124,29 +126,35 @@ impl AbdmApp {
         let mut keep_open = true;
         let mut close_clicked = false;
 
-        let limit = dialog_screen_limit(ctx);
-        if self.confirm_action.is_none() {
-            modal_scrim(ctx, p);
-        }
-        egui::Window::new(s.queue.title)
-            .open(&mut keep_open)
-            .collapsible(false)
-            .default_width(540.0_f32.min(limit.x))
-            .max_width(limit.x)
-            .default_height(460.0_f32.min(limit.y))
-            .max_height(limit.y)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        let has_confirm_overlay = self.confirm_action.is_some();
+        let mut focus_host = std::mem::take(&mut self.modal_focus);
+        show_modal_window(
+            ctx,
+            &mut focus_host,
+            ModalWindowConfig {
+                id: egui::Id::new(QUEUE_MODAL_ID),
+                title: s.queue.title,
+                default_width: 540.0,
+                default_height: Some(460.0),
+                resizable: true,
+                order: egui::Order::Middle,
+                render_scrim: !has_confirm_overlay,
+                interactive: !has_confirm_overlay,
+            },
+            &mut keep_open,
+            p,
+            |ui, focus| {
                 let content_w = ui.available_width();
                 let input_w = (content_w - 130.0).max(160.0);
                 ui.horizontal(|ui| {
                     ui.label(s.queue.new_queue);
                     let new_w = (ui.available_width() - 90.0).max(140.0);
-                    ui.add(
+                    let new_q_resp = ui.add(
                         egui::TextEdit::singleline(&mut state.new_queue_name)
                             .hint_text(s.queue.new_queue_placeholder)
                             .desired_width(new_w),
                     );
+                    focus.set_initial_focus_response(&new_q_resp);
                     if secondary_button(ui, s.queue.create, p).clicked() {
                         let name = state.new_queue_name.trim().to_string();
                         if name.is_empty() {
@@ -477,7 +485,9 @@ impl AbdmApp {
                         });
                     }
                 }
-            });
+            },
+        );
+        self.modal_focus = focus_host;
 
         if keep_open && !close_clicked {
             self.queue_dialog = Some(state);

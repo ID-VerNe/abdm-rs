@@ -52,6 +52,8 @@ mod tests {
         assert_non_empty("toolbar.resume_all", s.toolbar.resume_all);
         assert_non_empty("toolbar.pause_all", s.toolbar.pause_all);
         assert_non_empty("toolbar.delete", s.toolbar.delete);
+        assert_non_empty("toolbar.actions", s.toolbar.actions);
+        assert_non_empty("toolbar.actions_tooltip", s.toolbar.actions_tooltip);
         assert_non_empty("toolbar.move_to_queue", s.toolbar.move_to_queue);
         assert_non_empty("toolbar.remove_from_queue", s.toolbar.remove_from_queue);
         assert_non_empty("toolbar.settings", s.toolbar.settings);
@@ -92,6 +94,14 @@ mod tests {
         assert_non_empty("sidebar.manage_queue", s.sidebar.manage_queue);
         assert_non_empty("sidebar.edit_category", s.sidebar.edit_category);
         assert_non_empty("sidebar.delete_category", s.sidebar.delete_category);
+        assert_non_empty(
+            "sidebar.queue_actions_tooltip",
+            s.sidebar.queue_actions_tooltip,
+        );
+        assert_non_empty(
+            "sidebar.category_actions_tooltip",
+            s.sidebar.category_actions_tooltip,
+        );
 
         // Table
         assert_non_empty("table.col_name", s.table.col_name);
@@ -440,6 +450,11 @@ mod tests {
         assert_non_empty("progress.error_fix_hint", s.progress.error_fix_hint);
         assert_non_empty("progress.segments_title", s.progress.segments_title);
         assert_non_empty("progress.no_segments", s.progress.no_segments);
+        assert_non_empty("progress.segment_completed", s.progress.segment_completed);
+        assert_non_empty("progress.segment_receiving", s.progress.segment_receiving);
+        assert_non_empty("progress.segment_connecting", s.progress.segment_connecting);
+        assert_non_empty("progress.segment_canceled", s.progress.segment_canceled);
+        assert_non_empty("progress.segment_idle", s.progress.segment_idle);
         assert_non_empty("progress.open_file", s.progress.open_file);
         assert_non_empty("progress.show_in_folder", s.progress.show_in_folder);
         assert_non_empty("progress.pause", s.progress.pause);

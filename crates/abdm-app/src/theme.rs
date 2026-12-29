@@ -673,12 +673,44 @@ mod tests {
                 ("surface", p.surface),
                 ("surface_elevated", p.surface_elevated),
                 ("hover_bg", p.hover_bg),
+                ("neutral_bg", p.neutral_bg),
             ];
             for (name, bg) in adjacent {
                 let ratio = contrast_ratio(p.control_border, bg);
                 assert!(
                     ratio >= WCAG_NON_TEXT,
                     "Theme {:?} control_border/{name} failed WCAG 1.4.11: {ratio:.2}:1 < {WCAG_NON_TEXT}:1",
+                    kind
+                );
+            }
+            // Progress bar & segmented part bar fills against neutral_bg track
+            for (name, fill) in [
+                ("primary_variant", p.primary_variant),
+                ("success", p.success),
+                ("warning", p.warning),
+                ("error", p.error),
+                ("info", p.info),
+                ("muted", p.muted),
+            ] {
+                let ratio = contrast_ratio(fill, p.neutral_bg);
+                assert!(
+                    ratio >= WCAG_NON_TEXT,
+                    "Theme {:?} {name}/neutral_bg failed WCAG 1.4.11: {ratio:.2}:1 < {WCAG_NON_TEXT}:1",
+                    kind
+                );
+            }
+            // status_badge_button opaque semantic borders against p.surface
+            for (name, border) in [
+                ("success", p.success),
+                ("warning", p.warning),
+                ("error", p.error),
+                ("info", p.info),
+                ("muted", p.muted),
+            ] {
+                let ratio = contrast_ratio(border, p.surface);
+                assert!(
+                    ratio >= WCAG_NON_TEXT,
+                    "Theme {:?} status_badge_button border {name}/surface failed WCAG 1.4.11: {ratio:.2}:1 < {WCAG_NON_TEXT}:1",
                     kind
                 );
             }

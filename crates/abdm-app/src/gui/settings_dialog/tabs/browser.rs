@@ -4,7 +4,8 @@ use abdm_bridge::CHROME_WEB_STORE_DETAIL_URL;
 use super::super::SettingsDraft;
 use super::{hint_label, ITEM_GAP, SECTION_GAP};
 use crate::gui::widgets::{
-    danger_outline_button, primary_button, secondary_button, section_heading, status_badge,
+    danger_outline_button, focus_hover_disclosure, primary_button, secondary_button,
+    section_heading, status_badge,
 };
 use crate::i18n::Strings;
 use crate::native_host::{
@@ -123,10 +124,9 @@ pub(in crate::gui::settings_dialog) fn render_browser_tab(
             st.update_url.as_deref().unwrap_or("-")
         );
         ui.horizontal(|ui| {
-            status_badge(ui, ok, &line, &line, p);
-        })
-        .response
-        .on_hover_text(tip);
+            let resp = status_badge(ui, ok, &line, &line, p);
+            focus_hover_disclosure(ui, &resp, &tip, p);
+        });
     }
 
     // 3. Native Messaging host registration (advanced / manual). The custom
@@ -192,9 +192,8 @@ pub(in crate::gui::settings_dialog) fn render_browser_tab(
         let line = s.fmt_native_host_status(st.browser.display_name(), ok);
         let tip = format!("{}\n{}", st.registry_key, st.manifest_path.display());
         ui.horizontal(|ui| {
-            status_badge(ui, ok, &line, &line, p);
-        })
-        .response
-        .on_hover_text(tip);
+            let resp = status_badge(ui, ok, &line, &line, p);
+            focus_hover_disclosure(ui, &resp, &tip, p);
+        });
     }
 }

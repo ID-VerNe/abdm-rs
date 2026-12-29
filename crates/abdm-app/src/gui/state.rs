@@ -101,6 +101,78 @@ pub(super) fn should_block_main_shortcuts(
         || wants_keyboard_input
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContextMenuShortcutTarget {
+    SidebarPopup(egui::Id),
+    ToolbarActions,
+}
+
+pub(super) fn resolve_context_menu_shortcut(
+    focused_sidebar_popup: Option<egui::Id>,
+    has_selected_rows: bool,
+) -> Option<ContextMenuShortcutTarget> {
+    if let Some(popup_id) = focused_sidebar_popup {
+        Some(ContextMenuShortcutTarget::SidebarPopup(popup_id))
+    } else if has_selected_rows {
+        Some(ContextMenuShortcutTarget::ToolbarActions)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct RowShortcutInput {
+    pub enter: bool,
+    pub space: bool,
+    pub delete: bool,
+    pub ctrl_e: bool,
+    pub ctrl_c: bool,
+    pub ctrl_o: bool,
+    pub widget_has_focus: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum MainShortcutAction {
+    Row(RowAction),
+    PauseOrResumeSelected,
+    AskDeleteSelected,
+}
+
+pub(super) fn resolve_row_shortcut(
+    input: RowShortcutInput,
+    lead: &RowSummary,
+    file_exists: bool,
+) -> Option<MainShortcutAction> {
+    if input.enter && !input.widget_has_focus {
+        let full_path = std::path::PathBuf::from(&lead.folder).join(&lead.name);
+        return if lead.status.is_finished() && file_exists {
+            Some(MainShortcutAction::Row(RowAction::OpenFile(full_path)))
+        } else {
+            Some(MainShortcutAction::Row(RowAction::OpenProgress(lead.id)))
+        };
+    }
+    if input.ctrl_e {
+        return (!lead.status.is_finished())
+            .then_some(MainShortcutAction::Row(RowAction::EditDownload(lead.id)));
+    }
+    if input.ctrl_c {
+        return Some(MainShortcutAction::Row(RowAction::CopyLink(
+            lead.link.clone(),
+        )));
+    }
+    if input.ctrl_o {
+        let full_path = std::path::PathBuf::from(&lead.folder).join(&lead.name);
+        return Some(MainShortcutAction::Row(RowAction::OpenFolder(full_path)));
+    }
+    if input.space && !input.widget_has_focus {
+        return Some(MainShortcutAction::PauseOrResumeSelected);
+    }
+    if input.delete {
+        return Some(MainShortcutAction::AskDeleteSelected);
+    }
+    None
+}
+
 fn hash_job_status(status: &DownloadJobStatus, hasher: &mut DefaultHasher) {
     match status {
         DownloadJobStatus::Downloading => 0u8.hash(hasher),
@@ -818,19 +890,17 @@ impl AbdmApp {
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, rows: &[&RowSummary]) {
-        let ctrl_n = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N));
-        let ctrl_f = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
-        let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if super::widgets::dismiss_active_disclosure_on_escape(ctx) {
+            return;
+        }
 
-        if ctrl_n {
-            self.open_add_dialog_with_prefills(vec![]);
-            return;
-        }
-        if ctrl_f {
-            self.focus_search_requested = true;
-            return;
-        }
+        let any_popup_open = ctx.memory(|m| m.any_popup_open());
+        let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if esc {
+            if any_popup_open {
+                ctx.memory_mut(|m| m.close_popup());
+                return;
+            }
             if self.per_host_rules_dialog.is_some() {
                 self.per_host_rules_dialog = None;
                 return;
@@ -858,7 +928,25 @@ impl AbdmApp {
             return;
         }
 
-        if self.per_host_rules_dialog.is_some()
+        if any_popup_open {
+            return;
+        }
+
+        let modal_open = self.has_open_in_window_modal();
+        if !modal_open {
+            let ctrl_n = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N));
+            let ctrl_f = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+            if ctrl_n {
+                self.open_add_dialog_with_prefills(vec![]);
+                return;
+            }
+            if ctrl_f {
+                self.focus_search_requested = true;
+                return;
+            }
+        }
+
+        if modal_open
             || should_block_main_shortcuts(
                 self.delete_confirm.is_some(),
                 self.confirm_action.is_some(),
@@ -870,6 +958,33 @@ impl AbdmApp {
                 ctx.wants_keyboard_input(),
             )
         {
+            return;
+        }
+
+        let selected_rows: Vec<&RowSummary> = rows
+            .iter()
+            .copied()
+            .filter(|row| self.selection.contains(row.id))
+            .collect();
+
+        let shift_f10 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        if shift_f10 {
+            match resolve_context_menu_shortcut(
+                self.focused_sidebar_popup,
+                !selected_rows.is_empty(),
+            ) {
+                Some(ContextMenuShortcutTarget::SidebarPopup(popup_id)) => {
+                    ctx.memory_mut(|m| m.open_popup(popup_id));
+                    ctx.request_repaint();
+                }
+                Some(ContextMenuShortcutTarget::ToolbarActions) => {
+                    ctx.memory_mut(|m| {
+                        m.open_popup(egui::Id::new(super::toolbar::TOOLBAR_ACTIONS_POPUP_ID));
+                    });
+                    ctx.request_repaint();
+                }
+                None => {}
+            }
             return;
         }
 
@@ -889,8 +1004,6 @@ impl AbdmApp {
         } else {
             egui::Modifiers::NONE
         };
-        let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
-        let del = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
         let up = ctx.input_mut(|i| i.consume_key(arrow_modifiers, egui::Key::ArrowUp));
         let down = ctx.input_mut(|i| i.consume_key(arrow_modifiers, egui::Key::ArrowDown));
 
@@ -906,31 +1019,64 @@ impl AbdmApp {
             return;
         }
 
-        let selected_rows: Vec<&RowSummary> = rows
-            .iter()
-            .copied()
-            .filter(|row| self.selection.contains(row.id))
-            .collect();
         if selected_rows.is_empty() {
             return;
         }
 
-        if space {
-            let any_pausable = selected_rows.iter().any(|r| r.status.can_be_paused());
-            if any_pausable {
-                for row in selected_rows.iter().filter(|r| r.status.can_be_paused()) {
-                    self.spawn_pause(row.id);
+        let widget_has_focus = ctx.memory(|m| m.focused()).is_some();
+        let enter = !widget_has_focus
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let space = !widget_has_focus
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        let delete = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+        let ctrl_e = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E));
+        let ctrl_c = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::C));
+        let ctrl_o = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O));
+
+        let lead = self
+            .selection
+            .lead()
+            .and_then(|id| selected_rows.iter().copied().find(|r| r.id == id))
+            .unwrap_or(selected_rows[0]);
+        let full_path = std::path::PathBuf::from(&lead.folder).join(&lead.name);
+        let file_exists = lead.status.is_finished() && full_path.exists();
+
+        if let Some(action) = resolve_row_shortcut(
+            RowShortcutInput {
+                enter,
+                space,
+                delete,
+                ctrl_e,
+                ctrl_c,
+                ctrl_o,
+                widget_has_focus,
+            },
+            lead,
+            file_exists,
+        ) {
+            match action {
+                MainShortcutAction::Row(row_action) => {
+                    self.execute_row_action(ctx, row_action);
                 }
-            } else {
-                for row in selected_rows.iter().filter(|r| r.status.can_be_resumed()) {
-                    self.spawn_resume(row.id, None);
+                MainShortcutAction::PauseOrResumeSelected => {
+                    let any_pausable = selected_rows.iter().any(|r| r.status.can_be_paused());
+                    if any_pausable {
+                        for row in selected_rows.iter().filter(|r| r.status.can_be_paused()) {
+                            self.spawn_pause(row.id);
+                        }
+                    } else {
+                        for row in selected_rows.iter().filter(|r| r.status.can_be_resumed()) {
+                            self.spawn_resume(row.id, None);
+                        }
+                    }
+                }
+                MainShortcutAction::AskDeleteSelected => {
+                    self.delete_confirm = Some(DeleteConfirmState::for_rows(
+                        &selected_rows,
+                        self.settings.delete_local_file_by_default,
+                    ));
                 }
             }
-        } else if del {
-            self.delete_confirm = Some(DeleteConfirmState::for_rows(
-                &selected_rows,
-                self.settings.delete_local_file_by_default,
-            ));
         }
     }
 
@@ -1606,5 +1752,203 @@ mod tests {
         assert_eq!(rows[1].status, RowStatusKind::Paused);
         assert!(!rows[1].status.can_be_paused());
         assert!(rows[1].status.can_be_resumed());
+    }
+
+    #[test]
+    fn row_shortcuts_dispatch_enter_edit_copy_open_folder_space_and_delete() {
+        let mut active_row = RowSummary {
+            id: 10,
+            name: "archive.zip".into(),
+            link: "https://example.test/archive.zip".into(),
+            folder: r"C:\Downloads".into(),
+            size: Some(4096),
+            percent: Some(40.0),
+            speed: 1024,
+            eta_secs: Some(2),
+            status: RowStatusKind::Downloading,
+            date_added_ms: 1000,
+            category_id: None,
+            category_name: "None".into(),
+            queue_id: None,
+            queue_position: None,
+            error_message: None,
+        };
+
+        // Enter on active row opens progress; blocked when a widget has keyboard focus.
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    enter: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            Some(MainShortcutAction::Row(RowAction::OpenProgress(10)))
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    enter: true,
+                    widget_has_focus: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            None
+        );
+
+        // Ctrl+E edits active rows, Ctrl+C copies link, Ctrl+O opens folder, Space/Delete dispatch.
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    ctrl_e: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            Some(MainShortcutAction::Row(RowAction::EditDownload(10)))
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    ctrl_c: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            Some(MainShortcutAction::Row(RowAction::CopyLink(
+                "https://example.test/archive.zip".into()
+            )))
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    ctrl_o: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            Some(MainShortcutAction::Row(RowAction::OpenFolder(
+                std::path::PathBuf::from(r"C:\Downloads").join("archive.zip")
+            )))
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    space: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            Some(MainShortcutAction::PauseOrResumeSelected)
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    space: true,
+                    widget_has_focus: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    delete: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            Some(MainShortcutAction::AskDeleteSelected)
+        );
+
+        // Finished row: Enter opens file when present, falls back to progress if missing; Ctrl+E disabled.
+        active_row.status = RowStatusKind::Finished;
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    enter: true,
+                    ..Default::default()
+                },
+                &active_row,
+                true,
+            ),
+            Some(MainShortcutAction::Row(RowAction::OpenFile(
+                std::path::PathBuf::from(r"C:\Downloads").join("archive.zip")
+            )))
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    enter: true,
+                    ..Default::default()
+                },
+                &active_row,
+                false,
+            ),
+            Some(MainShortcutAction::Row(RowAction::OpenProgress(10)))
+        );
+        assert_eq!(
+            resolve_row_shortcut(
+                RowShortcutInput {
+                    ctrl_e: true,
+                    ..Default::default()
+                },
+                &active_row,
+                true,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn context_menu_shortcut_prefers_focused_sidebar_item_then_selected_row() {
+        let popup_id = egui::Id::new("queue_popup_1");
+        assert_eq!(
+            resolve_context_menu_shortcut(Some(popup_id), true),
+            Some(ContextMenuShortcutTarget::SidebarPopup(popup_id))
+        );
+        assert_eq!(
+            resolve_context_menu_shortcut(None, true),
+            Some(ContextMenuShortcutTarget::ToolbarActions)
+        );
+        assert_eq!(resolve_context_menu_shortcut(None, false), None);
+    }
+
+    #[test]
+    fn in_window_modal_gates_background_panels() {
+        use super::super::has_open_in_window_modal;
+
+        assert!(!has_open_in_window_modal(
+            false, false, false, false, false, false
+        ));
+        assert!(has_open_in_window_modal(
+            true, false, false, false, false, false
+        ));
+        assert!(has_open_in_window_modal(
+            false, true, false, false, false, false
+        ));
+        assert!(has_open_in_window_modal(
+            false, false, true, false, false, false
+        ));
+        assert!(has_open_in_window_modal(
+            false, false, false, true, false, false
+        ));
+        assert!(has_open_in_window_modal(
+            false, false, false, false, true, false
+        ));
+        assert!(has_open_in_window_modal(
+            false, false, false, false, false, true
+        ));
     }
 }

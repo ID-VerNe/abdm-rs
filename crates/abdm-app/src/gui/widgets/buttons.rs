@@ -486,7 +486,7 @@ pub fn status_badge_button(
         hover_fill,
         pressed_fill: p.selected_bg,
         fg,
-        border: fg.linear_multiply(0.35),
+        border: fg,
         hover_border: fg,
         radius: CONTROL_CORNER_RADIUS,
         strong: true,
@@ -539,12 +539,7 @@ pub fn mini_button(ui: &mut egui::Ui, label: &str, tooltip: &str, p: ThemePalett
     }
 }
 
-pub(super) fn paint_focus_ring(
-    ui: &egui::Ui,
-    resp: &Response,
-    radius: CornerRadius,
-    p: ThemePalette,
-) {
+pub fn paint_focus_ring(ui: &egui::Ui, resp: &Response, radius: CornerRadius, p: ThemePalette) {
     if resp.has_focus() {
         ui.painter().rect_stroke(
             resp.rect.expand(1.5),

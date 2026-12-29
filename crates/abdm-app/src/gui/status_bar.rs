@@ -21,7 +21,12 @@ pub(super) fn is_toast_visible(kind: ToastKind, elapsed: Duration) -> bool {
 }
 
 impl AbdmApp {
-    pub(super) fn render_status_bar(&mut self, ctx: &egui::Context, total_items: usize) {
+    pub(super) fn render_status_bar(
+        &mut self,
+        ctx: &egui::Context,
+        total_items: usize,
+        interactive: bool,
+    ) {
         let p = self.palette;
         let s = self.strings;
 
@@ -34,6 +39,9 @@ impl AbdmApp {
                     .stroke(Stroke::new(1.0_f32, p.divider)),
             )
             .show(ctx, |ui| {
+                if !interactive {
+                    ui.disable();
+                }
                 ui.horizontal_centered(|ui| {
                     let stat = |ui: &mut egui::Ui,
                                 label: &str,

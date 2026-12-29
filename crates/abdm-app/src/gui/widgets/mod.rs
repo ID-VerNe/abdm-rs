@@ -1,4 +1,7 @@
 mod buttons;
+mod disclosure;
+mod menus;
+mod modal;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,11 +14,21 @@ use abdm_core::{
 use abdm_engine::{HttpClientConfig, UiPart};
 use egui::{Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2};
 
+use crate::i18n::Strings;
 use crate::theme::{ThemePalette, CONTROL_CORNER_RADIUS, CONTROL_HEIGHT};
 use crate::view_model::{RowStatusKind, SidebarFilter};
 
-use buttons::paint_focus_ring;
 pub use buttons::*;
+pub use disclosure::{
+    dismiss_active_disclosure_on_escape, focus_hover_disclosure, focus_hover_disclosure_ctx,
+};
+pub use menus::{
+    render_category_action_menu, render_download_row_menu, render_queue_action_menu,
+    CategoryMenuAction, QueueMenuAction, RowMenuContext,
+};
+#[cfg(test)]
+pub use menus::{resolve_queue_move_targets, should_show_reset_action};
+pub use modal::{show_modal_window, ModalFocusHost, ModalWindowConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SelectGesture {
@@ -26,6 +39,7 @@ pub enum SelectGesture {
     RangeToggle,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowAction {
     Select(DownloadId, SelectGesture),
     OpenProgress(DownloadId),
@@ -155,7 +169,7 @@ pub fn progress_bar(
     ui.painter().rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0_f32, p.divider),
+        Stroke::new(1.0_f32, p.control_border),
         egui::StrokeKind::Inside,
     );
 
@@ -257,7 +271,7 @@ pub fn status_badge(
     );
     let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
     let size = Vec2::new(galley.size().x + 18.0, CONTROL_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::focusable_noninteractive());
     ui.painter().rect_filled(rect, radius, bg);
     ui.painter().rect_stroke(
         rect,
@@ -270,6 +284,7 @@ pub fn status_badge(
         rect.center().y - galley.size().y * 0.5,
     );
     ui.painter().galley(text_pos, galley, fg);
+    paint_focus_ring(ui, &response, radius, p);
     response
 }
 
@@ -378,21 +393,72 @@ pub fn sidebar_item(
         *active = target;
     }
     if truncated {
-        resp.on_hover_text(label)
-    } else {
-        resp
+        focus_hover_disclosure(ui, &resp, label, p);
+    }
+    resp
+}
+
+/// Returns the localized state name for a download segment status.
+pub fn segment_status_label(status: &PartDownloadStatus, s: &Strings) -> &'static str {
+    match status {
+        PartDownloadStatus::Completed => s.progress.segment_completed,
+        PartDownloadStatus::ReceivingData => s.progress.segment_receiving,
+        PartDownloadStatus::Connecting => s.progress.segment_connecting,
+        PartDownloadStatus::Canceled { .. } => s.progress.segment_canceled,
+        PartDownloadStatus::Idle => s.progress.segment_idle,
     }
 }
 
-/// Renders segmented per-connection download progress matching Kotlin `RenderParts`.
+/// Formats the localized tooltip text for a single download segment (`#{id}, {status}, {pct}%`).
+pub fn format_segment_tooltip(part: &UiPart, s: &Strings) -> String {
+    let pct = part.percent.unwrap_or(0).clamp(0, 100);
+    let status = segment_status_label(&part.status, s);
+    format!("#{}, {status}, {pct}%", part.id)
+}
+
+/// Computes non-zero `(color, localized_label, count)` entries for the segment legend.
+pub fn segment_legend_entries(
+    parts: &[UiPart],
+    s: &Strings,
+    p: ThemePalette,
+) -> Vec<(Color32, &'static str, usize)> {
+    let mut completed = 0usize;
+    let mut receiving = 0usize;
+    let mut connecting = 0usize;
+    let mut canceled = 0usize;
+    let mut idle = 0usize;
+    for part in parts {
+        match part.status {
+            PartDownloadStatus::Completed => completed += 1,
+            PartDownloadStatus::ReceivingData => receiving += 1,
+            PartDownloadStatus::Connecting => connecting += 1,
+            PartDownloadStatus::Canceled { .. } => canceled += 1,
+            PartDownloadStatus::Idle => idle += 1,
+        }
+    }
+    let candidates = [
+        (p.info, s.progress.segment_completed, completed),
+        (p.success, s.progress.segment_receiving, receiving),
+        (p.warning, s.progress.segment_connecting, connecting),
+        (p.error, s.progress.segment_canceled, canceled),
+        (p.muted, s.progress.segment_idle, idle),
+    ];
+    candidates
+        .into_iter()
+        .filter(|(_, _, count)| *count > 0)
+        .collect()
+}
+
+/// Renders segmented per-connection download progress matching Kotlin `RenderParts`,
+/// paired with a localized text legend and focus/hover-accessible segment details.
 pub fn render_segmented_part_bar_labeled(
     ui: &mut egui::Ui,
     parts: &[UiPart],
-    empty_label: &str,
+    s: &Strings,
     p: ThemePalette,
 ) {
     let desired = Vec2::new(ui.available_width().max(120.0), 22.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::focusable_noninteractive());
     let radius = CornerRadius::same(CONTROL_CORNER_RADIUS);
 
     ui.painter().rect_filled(rect, radius, p.neutral_bg);
@@ -401,16 +467,17 @@ pub fn render_segmented_part_bar_labeled(
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
-            empty_label,
+            s.progress.no_segments,
             FontId::proportional(11.5),
             p.muted,
         );
         ui.painter().rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0_f32, p.border),
+            Stroke::new(1.0_f32, p.control_border),
             egui::StrokeKind::Inside,
         );
+        paint_focus_ring(ui, &resp, radius, p);
         return;
     }
 
@@ -446,7 +513,7 @@ pub fn render_segmented_part_bar_labeled(
             PartDownloadStatus::ReceivingData => p.success,
             PartDownloadStatus::Connecting => p.warning,
             PartDownloadStatus::Canceled { .. } => p.error,
-            PartDownloadStatus::Idle => p.info.linear_multiply(0.28),
+            PartDownloadStatus::Idle => p.muted,
         };
         if prog > 0.0 {
             let fill = Rect::from_min_size(
@@ -463,7 +530,7 @@ pub fn render_segmented_part_bar_labeled(
         }
         if let Some(pos) = pointer_pos {
             if seg_rect.contains(pos) {
-                hovered_info = Some(format!("#{}, {pct}%", part.id));
+                hovered_info = Some(format_segment_tooltip(part, s));
             }
         }
         x += seg_w;
@@ -472,12 +539,51 @@ pub fn render_segmented_part_bar_labeled(
     ui.painter().rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0_f32, p.border),
+        Stroke::new(1.0_f32, p.control_border),
         egui::StrokeKind::Inside,
     );
+    paint_focus_ring(ui, &resp, radius, p);
 
-    if let Some(info) = hovered_info {
-        resp.on_hover_text(info);
+    let disclosure_text = if let Some(info) = hovered_info {
+        info
+    } else if resp.has_focus() {
+        sorted
+            .iter()
+            .map(|part| format_segment_tooltip(part, s))
+            .collect::<Vec<_>>()
+            .join("  •  ")
+    } else {
+        String::new()
+    };
+    if !disclosure_text.is_empty() {
+        focus_hover_disclosure(ui, &resp, &disclosure_text, p);
+    }
+
+    let legend = segment_legend_entries(parts, s, p);
+    if !legend.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for (color, label, count) in legend {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let (swatch, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(swatch, CornerRadius::same(2), color);
+                    ui.painter().rect_stroke(
+                        swatch,
+                        CornerRadius::same(2),
+                        Stroke::new(0.75_f32, p.control_border),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.label(
+                        RichText::new(format!("{label} ({count})"))
+                            .small()
+                            .color(p.on_surface),
+                    );
+                });
+            }
+        });
     }
 }
 
@@ -774,5 +880,81 @@ mod tests {
                 assert_eq!(short.text(), "All (3)");
             });
         });
+    }
+
+    #[test]
+    fn segmented_part_bar_tooltip_and_legend_localize_all_states_in_en_and_zh_cn() {
+        use crate::i18n::{get, Locale};
+        use crate::theme::{apply_theme, AppThemeKind};
+        use abdm_core::PartDownloadStatus;
+        use abdm_engine::UiPart;
+
+        let make_part = |id: i64, status: PartDownloadStatus, pct: u8| UiPart {
+            id,
+            status,
+            from: id * 100,
+            to: Some(id * 100 + 99),
+            current: id * 100 + i64::from(pct),
+            how_much_proceed: i64::from(pct),
+            percent: Some(pct),
+            length: Some(100),
+            part_space: 0.2,
+        };
+        let parts = vec![
+            make_part(0, PartDownloadStatus::Completed, 100),
+            make_part(1, PartDownloadStatus::ReceivingData, 50),
+            make_part(2, PartDownloadStatus::Connecting, 0),
+            make_part(
+                3,
+                PartDownloadStatus::Canceled {
+                    reason: "timeout".into(),
+                    is_normal: false,
+                },
+                10,
+            ),
+            make_part(4, PartDownloadStatus::Idle, 0),
+        ];
+
+        for locale in [Locale::En, Locale::ZhCn] {
+            let s = get(locale);
+            assert_eq!(
+                format_segment_tooltip(&parts[0], s),
+                format!("#0, {}, 100%", s.progress.segment_completed)
+            );
+            assert_eq!(
+                format_segment_tooltip(&parts[1], s),
+                format!("#1, {}, 50%", s.progress.segment_receiving)
+            );
+            assert_eq!(
+                format_segment_tooltip(&parts[2], s),
+                format!("#2, {}, 0%", s.progress.segment_connecting)
+            );
+            assert_eq!(
+                format_segment_tooltip(&parts[3], s),
+                format!("#3, {}, 10%", s.progress.segment_canceled)
+            );
+            assert_eq!(
+                format_segment_tooltip(&parts[4], s),
+                format!("#4, {}, 0%", s.progress.segment_idle)
+            );
+
+            let ctx = egui::Context::default();
+            let p = apply_theme(&ctx, AppThemeKind::Light);
+            let entries = segment_legend_entries(&parts, s, p);
+            assert_eq!(entries.len(), 5);
+            assert!(entries
+                .iter()
+                .all(|(_, label, count)| !label.is_empty() && *count == 1));
+            assert_eq!(
+                entries[4].0, p.muted,
+                "Idle segment legend must use opaque muted swatch"
+            );
+
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_segmented_part_bar_labeled(ui, &parts, s, p);
+                });
+            });
+        }
     }
 }

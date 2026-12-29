@@ -6,8 +6,9 @@ use abdm_engine::{CompletedDownloadItemState, ProcessingDownloadItemState};
 use egui::RichText;
 
 use super::widgets::{
-    danger_button, dialog_footer_divider, dialog_footer_frame, optical_button_text, primary_button,
-    progress_bar, render_segmented_part_bar_labeled, secondary_button, RowAction,
+    danger_button, dialog_footer_divider, dialog_footer_frame, dismiss_active_disclosure_on_escape,
+    focus_hover_disclosure, optical_button_text, paint_focus_ring, primary_button, progress_bar,
+    render_segmented_part_bar_labeled, secondary_button, RowAction,
 };
 use super::AbdmApp;
 use crate::i18n::Strings;
@@ -303,7 +304,9 @@ impl AbdmApp {
 
         ctx.show_viewport_immediate(viewport_id, builder, |vp_ctx, _class| {
             closed_by_os = vp_ctx.input(|i| i.viewport().close_requested());
-            if vp_ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !dismiss_active_disclosure_on_escape(vp_ctx)
+                && vp_ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            {
                 close_clicked = true;
             }
             if let Some(footer) = footer.as_mut() {
@@ -346,10 +349,30 @@ fn render_active_progress_body(
         } => Some(reason.as_str()),
         _ => None,
     };
-    ui.add(egui::Label::new(RichText::new(&a.name).strong()).truncate())
-        .on_hover_text(&a.name);
-    ui.add(egui::Label::new(RichText::new(&a.download_link).small().color(p.muted)).truncate())
-        .on_hover_text(&a.download_link);
+    let name_resp = ui.add(
+        egui::Label::new(RichText::new(&a.name).strong())
+            .truncate()
+            .sense(egui::Sense::focusable_noninteractive()),
+    );
+    paint_focus_ring(
+        ui,
+        &name_resp,
+        egui::CornerRadius::same(crate::theme::CONTROL_CORNER_RADIUS),
+        p,
+    );
+    focus_hover_disclosure(ui, &name_resp, &a.name, p);
+    let link_resp = ui.add(
+        egui::Label::new(RichText::new(&a.download_link).small().color(p.muted))
+            .truncate()
+            .sense(egui::Sense::focusable_noninteractive()),
+    );
+    paint_focus_ring(
+        ui,
+        &link_resp,
+        egui::CornerRadius::same(crate::theme::CONTROL_CORNER_RADIUS),
+        p,
+    );
+    focus_hover_disclosure(ui, &link_resp, &a.download_link, p);
     ui.add_space(8.0);
 
     if let Some(err) = error_reason {
@@ -430,8 +453,18 @@ fn render_active_progress_body(
             field_label(ui, s.progress.save_path);
             ui.scope(|ui| {
                 ui.set_max_width(value_max_w);
-                ui.add(egui::Label::new(RichText::new(&a.save_location).small()).truncate())
-                    .on_hover_text(&a.save_location);
+                let save_resp = ui.add(
+                    egui::Label::new(RichText::new(&a.save_location).small())
+                        .truncate()
+                        .sense(egui::Sense::focusable_noninteractive()),
+                );
+                paint_focus_ring(
+                    ui,
+                    &save_resp,
+                    egui::CornerRadius::same(crate::theme::CONTROL_CORNER_RADIUS),
+                    p,
+                );
+                focus_hover_disclosure(ui, &save_resp, &a.save_location, p);
             });
             ui.end_row();
         });
@@ -439,7 +472,7 @@ fn render_active_progress_body(
     ui.add_space(10.0);
     let frac = a.percent.map(|v| v as f32 / 100.0).unwrap_or(0.0);
     let pct_txt = format!("{}%", a.percent.unwrap_or(0));
-    progress_bar(ui, frac, p.primary, 18.0, Some(&pct_txt), p);
+    progress_bar(ui, frac, p.primary_variant, 18.0, Some(&pct_txt), p);
 
     ui.add_space(10.0);
     ui.label(
@@ -448,7 +481,7 @@ fn render_active_progress_body(
             .color(p.muted),
     );
     ui.add_space(4.0);
-    render_segmented_part_bar_labeled(ui, &a.parts, s.progress.no_segments, p);
+    render_segmented_part_bar_labeled(ui, &a.parts, s, p);
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {

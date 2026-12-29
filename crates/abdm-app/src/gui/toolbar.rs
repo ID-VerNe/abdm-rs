@@ -3,11 +3,14 @@ use egui::{RichText, Stroke};
 use super::delete_confirm::DeleteConfirmState;
 use super::widgets::{
     danger_outline_button_enabled, icon_button, optical_button_text, primary_button,
-    secondary_button, secondary_button_enabled,
+    render_download_row_menu, secondary_button, secondary_button_enabled, RowAction,
+    RowMenuContext,
 };
 use super::AbdmApp;
 use crate::backend::UiIncomingEvent;
 use crate::view_model::RowSummary;
+
+pub(super) const TOOLBAR_ACTIONS_POPUP_ID: &str = "toolbar_row_actions_popup";
 
 impl AbdmApp {
     pub(super) fn render_toolbar(
@@ -16,11 +19,33 @@ impl AbdmApp {
         selected_rows: &[&RowSummary],
         can_pause_all: bool,
         can_resume_all: bool,
+        interactive: bool,
     ) {
         let p = self.palette;
         let s = self.strings;
         let selected_ids: Vec<abdm_core::DownloadId> =
             selected_rows.iter().map(|row| row.id).collect();
+        let lead_row: Option<&RowSummary> = self
+            .selection
+            .lead()
+            .and_then(|lead_id| selected_rows.iter().copied().find(|r| r.id == lead_id))
+            .or_else(|| selected_rows.first().copied());
+        let selected_completed_ids: Vec<abdm_core::DownloadId> = selected_rows
+            .iter()
+            .filter(|row| row.status.is_finished())
+            .map(|row| row.id)
+            .collect();
+        let lead_same_queue_ids: Vec<abdm_core::DownloadId> = lead_row
+            .and_then(|row| row.queue_id)
+            .map(|qid| {
+                selected_rows
+                    .iter()
+                    .filter(|r| r.queue_id == Some(qid))
+                    .map(|r| r.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut pending_row_actions: Vec<RowAction> = Vec::new();
 
         egui::TopBottomPanel::top("top_toolbar")
             .exact_height(50.0)
@@ -31,6 +56,9 @@ impl AbdmApp {
                     .stroke(Stroke::new(1.0_f32, p.divider)),
             )
             .show(ctx, |ui| {
+                if !interactive {
+                    ui.disable();
+                }
                 ui.horizontal_centered(|ui| {
                     // Orientation: clear app brand top-left (Trunk Test)
                     ui.label(
@@ -98,6 +126,38 @@ impl AbdmApp {
                             selected_rows,
                             self.settings.delete_local_file_by_default,
                         ));
+                    }
+
+                    let actions_popup_id = egui::Id::new(TOOLBAR_ACTIONS_POPUP_ID);
+                    let actions_resp =
+                        secondary_button_enabled(ui, s.toolbar.actions, lead_row.is_some(), p)
+                            .on_hover_text(s.toolbar.actions_tooltip);
+                    if actions_resp.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(actions_popup_id));
+                    }
+                    if let Some(row) = lead_row {
+                        egui::popup_above_or_below_widget(
+                            ui,
+                            actions_popup_id,
+                            &actions_resp,
+                            egui::AboveOrBelow::Below,
+                            egui::PopupCloseBehavior::CloseOnClick,
+                            |ui| {
+                                ui.set_min_width(170.0);
+                                render_download_row_menu(
+                                    ui,
+                                    RowMenuContext {
+                                        row,
+                                        is_selected: true,
+                                        selected_completed_ids: &selected_completed_ids,
+                                        selected_same_queue_ids: &lead_same_queue_ids,
+                                        strings: s,
+                                        palette: p,
+                                    },
+                                    &mut pending_row_actions,
+                                );
+                            },
+                        );
                     }
 
                     ui.add_enabled_ui(has_sel, |ui| {
@@ -223,5 +283,9 @@ impl AbdmApp {
                     });
                 });
             });
+
+        for action in pending_row_actions {
+            self.execute_row_action(ctx, action);
+        }
     }
 }

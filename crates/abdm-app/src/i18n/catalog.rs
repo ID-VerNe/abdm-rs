@@ -56,6 +56,8 @@ pub struct ToolbarStrings {
     pub resume_all: &'static str,
     pub pause_all: &'static str,
     pub delete: &'static str,
+    pub actions: &'static str,
+    pub actions_tooltip: &'static str,
     pub move_to_queue: &'static str,
     pub remove_from_queue: &'static str,
     pub host_rules: &'static str,
@@ -87,6 +89,8 @@ pub struct SidebarStrings {
     pub manage_queue: &'static str,
     pub edit_category: &'static str,
     pub delete_category: &'static str,
+    pub queue_actions_tooltip: &'static str,
+    pub category_actions_tooltip: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -304,6 +308,11 @@ pub struct ProgressStrings {
     pub error_fix_hint: &'static str,
     pub segments_title: &'static str,
     pub no_segments: &'static str,
+    pub segment_completed: &'static str,
+    pub segment_receiving: &'static str,
+    pub segment_connecting: &'static str,
+    pub segment_canceled: &'static str,
+    pub segment_idle: &'static str,
     pub open_file: &'static str,
     pub show_in_folder: &'static str,
     pub verify_checksum: &'static str,
