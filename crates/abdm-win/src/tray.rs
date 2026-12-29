@@ -6,7 +6,8 @@
 //! callback supplied at creation time:
 //!
 //! - left click / double click → [`TrayCommand::ShowMainWindow`]
-//! - right click → context menu with "show window" and "exit"
+//! - right click → context menu ("show window", "add from clipboard", "pause all", "resume all", "speed limit", "settings", "exit")
+//! - balloon notification click → [`TrayCommand::NotificationClicked`]
 //!
 //! Dropping [`TrayIcon`] removes the icon from the notification area and
 //! destroys the host window.

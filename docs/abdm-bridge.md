@@ -1,6 +1,6 @@
 # `abdm-bridge` crate 文档
 
-> 本文档基于对 `crates/abdm-bridge/src` 全部 14 个源码文件的静态阅读（`lib.rs`、`backend.rs`、`client.rs`、`error.rs`、`http_server.rs`、`models.rs`、`native_messaging/{mod,messages,stdio,router,host,manifest,extension_install,registry}.rs`），2026-12-26 按最新源码复核更新。Kotlin 侧文件名引用来自源码注释与 `crates/abdm-bridge/README.md`，未对照 Kotlin 仓库源码逐行核实。
+> 本文档基于对 `crates/abdm-bridge/src` 全部 14 个源码文件的静态阅读（`lib.rs`、`backend.rs`、`client.rs`、`error.rs`、`http_server.rs`、`models.rs`、`native_messaging/{mod,messages,stdio,router,host,manifest,extension_install,registry}.rs`），2026-12-28 按最新源码复核更新。Kotlin 侧文件名引用来自源码注释与 `crates/abdm-bridge/README.md`，未对照 Kotlin 仓库源码逐行核实。
 
 ## 1. Crate 职责
 
@@ -89,28 +89,35 @@ JSON 字段一律 camelCase（`#[serde(rename_all = "camelCase")]`）。
 
 ### 3.1 服务器配置与生命周期
 
-`IntegrationSettings`：`host`（固定默认 `127.0.0.1`，仅回环）与 `port`，不做鉴权（内部不再保存 API key 配置）。
+`IntegrationSettings`：`host`（固定默认 `127.0.0.1`，仅回环）、`port` 与可选 `api_token: Option<String>`（桌面端默认 `None`）。
 
-- `IntegrationSettings::new(port)`：绑定 `127.0.0.1:<port>`。
-- `IntegrationServer::start()`：绑定 TCP 监听后 spawn `axum::serve`，返回 `IntegrationServerHandle`（可取 `local_addr()`/`port()`，port 传 0 时拿实际端口；`trigger_shutdown()` 或 `await shutdown()` 优雅退出）。
-- `serve_until(cancel)`：不 spawn，直接在当前任务运行到取消信号。
+- `IntegrationSettings::new(port)`：绑定 `127.0.0.1:<port>`，`api_token = None`。
+- `IntegrationSettings::with_api_token(token)`：设置可选 API token（空串归一化为 `None`）。
+- `IntegrationServer::start()`：绑定 TCP 监听后将实际绑定端口写入 `settings.port` 再传入 `build_router` 并 spawn `axum::serve`，返回 `IntegrationServerHandle`（可取 `local_addr()`/`port()`，port 传 0 时拿实际端口；`trigger_shutdown()` 或 `await shutdown()` 优雅退出）。
+- `serve_until(cancel)`：同样把实际绑定端口传给 `build_router`，不 spawn，直接在当前任务运行到取消信号。
 
-### 3.2 CORS
+### 3.2 `Host` / `Origin` 防护与 CORS
 
-`tower_http::cors`：`allow_origin(Any)`，允许方法 `GET`/`POST`/`OPTIONS`，允许请求头 `Content-Type` 与 `x-api-key`（保留 `x-api-key` 以兼容仍会携带旧请求头的浏览器扩展，服务端忽略它）。
+`build_router` 在最外层挂载 `host_and_origin_guard` Axum 中间件（先于 CORS、JSON 解析与 `IntegrationBackend` 调用，防止 DNS 重绑定与跨站请求伪造）：
 
-### 3.3 鉴权
+- **`Host` 校验**（`is_valid_loopback_host`）：要求存在且仅存在一个合法 `Host` 头，主机仅允许 `127.0.0.1`、`localhost` 或 `[::1]`（大小写不敏感），且有效端口必须与实际绑定端口一致（省略端口时按 80 处理；拒绝重复/缺失/空白/逗号/非回环/0 端口/非数字端口）。不通过返回 `403 Forbidden`（`Forbidden: invalid Host header`）。
+- **`Origin` 校验**（`has_valid_optional_origin`）：对非 `OPTIONS` 请求，若存在 `Origin` 头，不允许重复且必须命中允许集合；无 `Origin` 头（如 `curl`、Native Messaging 转发客户端）放行。不通过返回 `403 Forbidden`（`Forbidden: disallowed Origin header`）。
+- **允许的 `Origin` 集合**（`is_allowed_origin_value`）：浏览器扩展协议（`chrome-extension://`、`moz-extension://`、`safari-web-extension://`、`extension://`，主机非空且不含 `/`）或回环 HTTP 源（`http://127.0.0.1[:port]`、`http://localhost[:port]`、`http://[::1][:port]`）。
+- **CORS**（`tower_http::cors`）：`allow_origin(AllowOrigin::predicate(is_allowed_origin))`（非通配 `*`），允许方法 `GET`/`POST`/`OPTIONS`，允许请求头 `Content-Type`、`Authorization` 与 `x-api-key`。
 
-**不做鉴权**：服务仅监听 `127.0.0.1`，所有端点无需任何 API key。旧扩展携带的 `X-Api-Key: <任意值>` 会被接受并忽略；`API_KEY_HEADER` 常量仅用于 CORS 允许列表。
+### 3.3 鉴权与 `Content-Type`
+
+- **可选 `api_token`**：当 `IntegrationSettings::api_token` 非空时，所有端点通过 `is_authorized` 检查 `X-Api-Key` 或 `Authorization: Bearer <token>`（常数时间比较 `constant_time_eq`），未通过返回 `401 Unauthorized`（`Unauthorized`）。当 `api_token` 为 `None`（桌面端默认）时不做鉴权，旧扩展携带的 `X-Api-Key` 被接受并忽略。
+- **`Content-Type` 校验**：`POST /add` 与 `POST /start-headless-download` 通过 `is_json_content_type` 要求请求头媒体类型为 `application/json`（允许带 `; charset=utf-8` 等参数），否则返回 `415 Unsupported Media Type`（`Content-Type must be application/json`）。
 
 ### 3.4 端点全量清单
 
 | 方法 | 路径 | 鉴权 | 请求体 | 成功响应 | 失败响应 |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/add` | 无 | `AddDownloadsFromIntegration` JSON | `200 OK`，`text/plain; charset=utf-8`，body `"OK"` | JSON 非法 `400`（body `Invalid JSON: <err>`）；后端失败 `500`（body 为错误文本） |
-| `GET` | `/queues` | 无 | — | `200 OK`，`application/json; charset=utf-8`，JSON 数组 `[{"id":…,"name":…}]` | 后端/序列化失败 `500` |
-| `POST` | `/ping` | 无 | — | `200 OK`，`text/plain`，body `"pong"` | 后端失败 `500` |
-| `POST` | `/start-headless-download` | 无 | `NewDownloadTask` JSON | `200 OK`，`text/plain`，body `"OK"`（不返回任务 ID） | JSON 非法 `400`；后端失败 `500` |
+| `POST` | `/add` | 可选（`api_token`） | `AddDownloadsFromIntegration`（`application/json`） | `200 OK`，`text/plain; charset=utf-8`，body `"OK"` | `Host`/`Origin` 非法 `403`；未授权 `401`；非 JSON `Content-Type` `415`；JSON 非法 `400`（`Invalid JSON: <err>`）；后端失败 `500` |
+| `GET` | `/queues` | 可选（`api_token`） | — | `200 OK`，`application/json; charset=utf-8`，JSON 数组 `[{"id":…,"name":…}]` | `Host`/`Origin` 非法 `403`；未授权 `401`；后端/序列化失败 `500` |
+| `POST` | `/ping` | 可选（`api_token`） | — | `200 OK`，`text/plain; charset=utf-8`，body `"pong"` | `Host`/`Origin` 非法 `403`；未授权 `401`；后端失败 `500` |
+| `POST` | `/start-headless-download` | 可选（`api_token`） | `NewDownloadTask`（`application/json`） | `200 OK`，`text/plain; charset=utf-8`，body `"OK"`（不返回任务 ID） | `Host`/`Origin` 非法 `403`；未授权 `401`；非 JSON `Content-Type` `415`；JSON 非法 `400`；后端失败 `500` |
 
 ### 3.5 请求去重（`/add`）
 
@@ -143,7 +150,7 @@ JSON 字段一律 camelCase（`#[serde(rename_all = "camelCase")]`）。
 - `Client::builder().no_proxy().timeout(10s)` —— 显式禁用系统代理，避免本机回环请求走代理。
 - 构造：`new(port)`（默认 host）、`default_local()`（15151）、`with_host(host, port)`；不发送鉴权头，所有请求直接访问仅回环桥接。
 - 方法：`check_server()`（`POST /ping`，静默返回 bool，响应体 == `"pong"`）、`ping()`（`POST /ping`，传播错误）、`send_add()`、`list_queues()`、`start_headless_download()`。
-- 状态处理：2xx 返回 body；其他非 2xx 映射为 `BridgeError::HttpStatus{status, body}`（服务端不再有 401 分支）。
+- 状态处理：2xx 返回 body；其他非 2xx（含 `401`/`403`/`415`/`400`/`500`）映射为 `BridgeError::HttpStatus{status, body}`。
 
 ### 4.3 `HttpBackendAdapter`
 
@@ -313,8 +320,9 @@ JSON 字段一律 camelCase（`#[serde(rename_all = "camelCase")]`）。
 
 | 行为 | Kotlin | abdm-bridge 实现 |
 | --- | --- | --- |
-| API key 头 | Ktor `apiKey()` 插件，`X-Api-Key` | **不做鉴权**；请求头被忽略，仅保留在 CORS allow-list 兼容旧扩展 |
-| `/start-headless-download` | `AuthRequired` | **无鉴权**，无 key 直接 200 |
+| API key 头 | Ktor `apiKey()` 插件，`X-Api-Key` | 支持可选 `IntegrationSettings::api_token`（`X-Api-Key` 或 `Authorization: Bearer`，常数时间比较）；桌面端默认未启用，未启用时忽略旧 `X-Api-Key` 头 |
+| `/start-headless-download` | `AuthRequired` | 受 `host_and_origin_guard`、`application/json` 校验及可选 `api_token` 保护（桌面端默认无 token） |
+| `Host`/`Origin` 防护 | 无独立中间件 | 外层 `host_and_origin_guard` 校验回环 `Host`+端口与允许的扩展/回环 `Origin`（失败返 `403`），CORS 使用同源白名单谓词 |
 | 请求去重 | `IntegrationHandlerImp.kt`，5 分钟 TTL | `RequestDeduplicator`（`Mutex<HashMap>` + retain 过期） |
 | 帧尺寸上限 | `StdioProtocol.kt`：入 4 MiB；Chrome 出 1 MiB | 同值常量 |
 | 干净 EOF | `NativeMessagingFinished` | `Ok(None)` |

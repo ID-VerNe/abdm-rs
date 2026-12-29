@@ -1,8 +1,8 @@
 # abdm-win 模块文档
 
-> 本文档基于对 `crates/abdm-win/src` 全部 17 个 `.rs` 文件的源码静态阅读编写，2026-12-26 按最新源码复核更新。
+> 本文档基于对 `crates/abdm-win/src` 全部 18 个 `.rs` 文件的源码静态阅读编写，2026-12-28 按最新源码复核更新。
 
-`abdm-win` 是 ABDM-rs 的 Windows 平台能力层：注册表读写、开机自启、URL 协议注册、系统代理读取与 WinHTTP PAC 评估、稀疏文件、剪贴板、控制台附着、防休眠、系统电源动作（关机/睡眠/休眠）、单实例锁、任务栏与托盘图标等，全部封装为安全 Rust API，供上层 crate（如 UI 层、`abdm-bridge`、`abdm-engine`）调用。
+`abdm-win` 是 ABDM-rs 的 Windows 平台能力层：注册表读写、开机自启、URL 协议注册、系统代理读取与 WinHTTP PAC 评估、稀疏文件、异步通知音频播放、剪贴板、控制台附着、防休眠、系统电源动作（关机/睡眠/休眠）、单实例锁、任务栏与托盘图标/气球通知等，全部封装为安全 Rust API，供上层 crate（如 UI 层、`abdm-bridge`、`abdm-engine`）调用。
 
 ## 章节清单
 
@@ -13,33 +13,35 @@
 5. [deeplink.rs — 自定义 URL 协议注册](#5-deeplinkrs--自定义-url-协议注册)
 6. [proxy.rs — 系统代理设置读取与解析](#6-proxyrs--系统代理设置读取与解析)
 7. [appearance.rs — 深浅色模式与区域设置](#7-appearancers--深浅色模式与区域设置)
-8. [sparse_file.rs — NTFS/ReFS 稀疏文件](#8-sparse_filers--ntfsrefs-稀疏文件)
-9. [clipboard.rs — 剪贴板文本读取](#9-clipboardrs--剪贴板文本读取)
-10. [keep_awake.rs — 防休眠 RAII 守卫](#10-keep_awakers--防休眠-raii-守卫)
-11. [power.rs — 系统电源动作（关机/睡眠/休眠）](#11-powerrs--系统电源动作关机睡眠休眠)
-12. [shell.rs — 资源管理器操作与磁盘空间](#12-shellrs--资源管理器操作与磁盘空间)
-13. [single_instance.rs — 命名 Mutex 单实例锁与唤醒事件](#13-single_instancers--命名-mutex-单实例锁与唤醒事件)
-14. [taskbar.rs — 任务栏按钮显隐与窗口前台唤起](#14-taskbarrs--任务栏按钮显隐与窗口前台唤起)
-15. [tray.rs — 系统托盘图标](#15-trayrs--系统托盘图标)
-16. [window_icon.rs — 进程内窗口图标同步](#16-window_iconrs--进程内窗口图标同步)
-17. [测试钩子约定](#17-测试钩子约定)
-18. [跨平台回退约定（UnsupportedPlatform）](#18-跨平台回退约定unsupportedplatform)
-19. [Windows API 汇总表](#19-windows-api-汇总表)
+8. [audio.rs — 异步通知音频播放](#8-audiors--异步通知音频播放)
+9. [sparse_file.rs — NTFS/ReFS 稀疏文件](#9-sparse_filers--ntfsrefs-稀疏文件)
+10. [clipboard.rs — 剪贴板文本读取](#10-clipboardrs--剪贴板文本读取)
+11. [keep_awake.rs — 防休眠 RAII 守卫](#11-keep_awakers--防休眠-raii-守卫)
+12. [power.rs — 系统电源动作（关机/睡眠/休眠）](#12-powerrs--系统电源动作关机睡眠休眠)
+13. [shell.rs — 资源管理器操作与磁盘空间](#13-shellrs--资源管理器操作与磁盘空间)
+14. [single_instance.rs — 命名 Mutex 单实例锁与唤醒事件](#14-single_instancers--命名-mutex-单实例锁与唤醒事件)
+15. [taskbar.rs — 任务栏按钮显隐与窗口前台唤起](#15-taskbarrs--任务栏按钮显隐与窗口前台唤起)
+16. [tray.rs — 系统托盘图标](#16-trayrs--系统托盘图标)
+17. [window_icon.rs — 进程内窗口图标同步](#17-window_iconrs--进程内窗口图标同步)
+18. [测试钩子约定](#18-测试钩子约定)
+19. [跨平台回退约定（UnsupportedPlatform）](#19-跨平台回退约定unsupportedplatform)
+20. [Windows API 汇总表](#20-windows-api-汇总表)
 
 ---
 
 ## 1. crate 结构与导出
 
-`lib.rs` 声明 16 个公开模块（`appearance`、`clipboard`、`console`、`deeplink`、`error`、`keep_awake`、`power`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
+`lib.rs` 声明 17 个公开模块（`appearance`、`audio`、`clipboard`、`console`、`deeplink`、`error`、`keep_awake`、`power`、`proxy`、`registry`、`shell`、`single_instance`、`sparse_file`、`startup`、`taskbar`、`tray`、`window_icon`），并通过 `pub use` 再导出核心类型：
 
+- `SoundEvent`（audio）
 - `WinError` / `WinResult`（error）
 - `KeepAwakeGuard`（keep_awake）
 - `SystemPowerAction`（power）
 - `SystemProxySettings`（proxy）
 - `RegRoot`（registry）
 - `DiskSpaceInfo`（shell）
-- `TrayCommand` / `TrayIcon` / `TrayLabels`（tray）
 - `SingleInstanceGuard`（single_instance）
+- `TrayCommand` / `TrayIcon` / `TrayLabels` / `TrayMenuState` / `TrayNotificationOptions` / `TrayNotificationSeverity`（tray）
 
 ### console.rs — 父控制台附着（GUI 子系统 release 构建）
 
@@ -154,7 +156,22 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`normalize_locale_env_values`（跨平台）；`isolated_dark_mode_registry_read`、`system_locale_returns_non_empty_bcp47_tag`、`real_dark_mode_key_does_not_panic`（仅 Windows）。
 
-## 8. sparse_file.rs — NTFS/ReFS 稀疏文件
+## 8. audio.rs — 异步通知音频播放
+
+**职责**：异步播放下载完成/错误/常规通知音效，不阻塞 GUI 线程。
+
+**核心类型与 API**：
+- `SoundEvent`：`General` / `Success` / `Error`，决定回退的系统提示音类型。
+- `resolve_custom_wav_path(raw) -> Option<PathBuf>`：trim 后检查路径指向已存在的 `.wav` 文件（扩展名大小写不敏感）。
+- `play_notification_sound(custom_path: Option<&str>, event: SoundEvent)`：
+  - Windows 上若 `custom_path` 解析为有效 `.wav` 文件，调用 `PlaySoundW(path, NULL, SND_FILENAME | SND_ASYNC | SND_NODEFAULT)` 异步播放；
+  - 未配置自定义文件、文件缺失或 `PlaySoundW` 失败时，回退到 `MessageBeep`（`Error` → `MB_ICONHAND`、`Success` → `MB_OK`、`General` → `MB_ICONASTERISK`）。
+
+**跨平台回退**：非 Windows 为 no-op stub，保证调用方无需 `#[cfg(windows)]`。
+
+**测试**：`resolve_custom_wav_path_accepts_existing_wav_case_insensitively`、`play_notification_sound_stub_never_panics`。
+
+## 9. sparse_file.rs — NTFS/ReFS 稀疏文件
 
 **职责**：为大文件下载创建稀疏文件，避免预分配实际占用磁盘空间（对齐 `SparseFile.desktop.kt`）。
 
@@ -170,7 +187,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`sparse_file_flag_and_length`（仅 Windows，tempdir 中创建 16MB 稀疏文件并再扩展到 32MB）；`sparse_file_refuses_overwrite`（`create_new` 语义）。
 
-## 9. clipboard.rs — 剪贴板文本读取
+## 10. clipboard.rs — 剪贴板文本读取
 
 **职责**：读取剪贴板 Unicode 文本，用于「新建下载」对话框预填链接。
 
@@ -182,7 +199,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`read_text_never_panics`（双平台断言：Windows 上必须 Ok，非 Windows 必须是 `UnsupportedPlatform`）。
 
-## 10. keep_awake.rs — 防休眠 RAII 守卫
+## 11. keep_awake.rs — 防休眠 RAII 守卫
 
 **职责**：下载期间阻止系统进入睡眠（可选同时保持屏幕常亮）。
 
@@ -194,7 +211,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`keep_awake_guard_acquires_and_drops_cleanly`（仅 Windows，move 到另一线程 drop 验证 `Send` 安全性）。
 
-## 11. power.rs — 系统电源动作（关机/睡眠/休眠）
+## 12. power.rs — 系统电源动作（关机/睡眠/休眠）
 
 **职责**：在下载或队列完成后的可取消倒计时到期时，检测并执行 Windows 系统电源动作（关机、睡眠、休眠）。
 
@@ -209,22 +226,22 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **跨平台回退**：非 Windows 平台返回 `Err(WinError::UnsupportedPlatform)`。
 
-## 12. shell.rs — 资源管理器操作与磁盘空间
+## 13. shell.rs — 资源管理器操作与磁盘空间
 
 **职责**：下载完成后的「在资源管理器中显示」「打开文件/文件夹/URL」，以及下载前磁盘空间检查。
 
 **机制与函数**：
 - `reveal_in_explorer(path)`：`Command::new("explorer.exe")` + `raw_arg("/select,\"<path>\"")`（绕过标准参数拆分的引号问题）。路径先 `canonicalize` 再用 `strip_verbatim_prefix` 去掉 `\\?\` / 还原 `\\?\UNC\` 前缀（explorer 不识别 verbatim 前缀）。注意：explorer.exe 退出码非 0 是常态，代码只做 `spawn` 不检查退出状态。
-- `open_path` / `open_folder` / `open_url`：统一走 `ShellExecuteW`（verb 分别为 `open`/`explore`/`open`），返回值 ≤ 32 视为失败；`open_url` 校验非空且无控制字符。所有函数先检查路径存在，否则 `PathNotFound`。
+- `open_path` / `open_folder` / `open_url`：统一走 `ShellExecuteW`（verb 分别为 `open`/`explore`/`open`），返回值 ≤ 32 视为失败。`open_path`/`open_folder` 先检查路径存在，否则 `PathNotFound`。`open_url` 使用 `url::Url` 严格校验：仅允许非空、无控制字符、带非空 host 的 `http://` 或 `https://` URL，在调用 `ShellExecuteW` 前直接拒绝 `file://`、UNC 路径、本地可执行路径、`javascript:`、`ms-msdt:`、`ftp://` 等非 HTTP(S) 输入并返回 `WinError::InvalidArgument`。
 - `disk_free_space(path)`：`GetDiskFreeSpaceExW`，目标路径不存在时向上找最近存在的祖先目录。返回 `DiskSpaceInfo { free_bytes_available, total_bytes, total_free_bytes }`（`free_bytes_available` 尊重磁盘配额）。
 - `has_enough_space(path, required)`：基于 `free_bytes_available` 比较。
 - `is_removable_storage(path)`：`GetDriveTypeW` 判断 `DRIVE_REMOVABLE`（值 2）；非盘符路径返回 `false`。
 
-**跨平台回退**：全部返回 `Err(UnsupportedPlatform)`。
+**跨平台回退**：全部返回 `Err(UnsupportedPlatform)`（`open_url` 的 URL 校验在跨平台路径前执行，非法 URL 在所有平台都返回 `InvalidArgument`）。
 
-**测试**：`explorer_select_arg_formatting_and_prefix_stripping`（跨平台纯逻辑）；`normalize_explorer_path_canonicalizes_and_strips_verbatim`、`disk_space_query_works_for_existing_and_nonexistent_child`（仅 Windows，tempdir 实测，含不存在子路径场景）。
+**测试**：`open_url_rejects_non_http_and_allows_http_https`、`explorer_select_arg_formatting_and_prefix_stripping`（跨平台纯逻辑）；`normalize_explorer_path_canonicalizes_and_strips_verbatim`、`disk_space_query_works_for_existing_and_nonexistent_child`（仅 Windows，tempdir 实测，含不存在子路径场景）。
 
-## 13. single_instance.rs — 命名 Mutex 单实例锁与唤醒事件
+## 14. single_instance.rs — 命名 Mutex 单实例锁与唤醒事件
 
 **职责**：防止应用多开并唤醒已有实例；通过命名事件把次启动请求送达主实例 UI 线程。
 
@@ -245,7 +262,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`mutex_name_normalization`（跨平台纯逻辑）；`single_instance_mutex_lifecycle`、`wake_event_roundtrip_and_auto_reset`、`wake_listener_invokes_callback_and_stops_cleanly`（仅 Windows，UUID 命名对象完整生命周期）。
 
-## 14. taskbar.rs — 任务栏按钮显隐与窗口前台唤起
+## 15. taskbar.rs — 任务栏按钮显隐与窗口前台唤起
 
 **职责**：「关闭到托盘」流程——主窗口关闭时保持最小化（iconic）而非隐藏，因为 iconic 窗口仍收 `WM_PAINT`，egui 事件循环得以继续运行，浏览器唤醒仍能弹出新建下载窗口；任务栏按钮通过 COM 单独移除，使窗口只存在于通知区。另提供二次启动唤醒时恢复并聚焦已有窗口的辅助函数。
 
@@ -262,27 +279,33 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`null_window_is_not_minimized`（双平台）；`taskbar_helpers_report_unsupported_platform`（仅非 Windows 跑，验证回退）。
 
-## 15. tray.rs — 系统托盘图标
+## 16. tray.rs — 系统托盘图标
 
-**职责**：通知区图标。左键/双击 → `ShowMainWindow`；右键 → 上下文菜单（显示窗口 / 退出）。drop `TrayIcon` 时移除图标并销毁宿主窗口。
+**职责**：通知区图标与桌面气球通知。左键/双击 → `ShowMainWindow`；右键 → 扩展上下文菜单（显示主窗口 / 从剪贴板添加 / 全部暂停 / 全部恢复 / 限速开关 / 设置 / 退出）；点击气球通知 → `NotificationClicked`。drop `TrayIcon` 时移除图标并销毁宿主窗口。
+
+**核心类型**：
+- `TrayCommand`：`ShowMainWindow`、`AddFromClipboard`、`PauseAll`、`ResumeAll`、`ToggleSpeedLimit`、`OpenSettings`、`NotificationClicked`、`Exit`。
+- `TrayLabels`：本地化 tooltip 与全部菜单项文案。
+- `TrayMenuState { can_pause_all, can_resume_all, speed_limit_enabled }`：通过 `TrayIcon::set_menu_state` 动态同步菜单项的禁用（`MF_GRAYED`）与勾选（`MF_CHECKED`）状态。
+- `TrayNotificationSeverity`（`Info` / `Error`）与 `TrayNotificationOptions { severity, no_sound }`：通过 `TrayIcon::notify_with_options` 发送带 `NIIF_INFO`/`NIIF_ERROR` 及可选 `NIIF_NOSOUND`（用于应用自播自定义 `.wav` 时抑制系统默认气球音）的气球通知。
 
 **机制**（Windows 实现全部在 `#[cfg(windows)] mod imp`）：
 - 图标由调用线程上一个隐藏顶层窗口承载，回调经宿主事件循环的消息泵分发，不另起线程；**因此 `TrayIcon` 必须在同一线程创建和销毁**。
-- `RegisterClassW`（容忍 `ERROR_CLASS_ALREADY_EXISTS`）+ `CreateWindowExW` 创建类为 `AbdmRsTrayIconHost` 的窗口；自定义消息 `WM_USER + 1` 作为托盘回调消息。
-- 状态 `TrayState`（图标句柄、标签、`Box<dyn Fn(TrayCommand)>` 回调、`TaskbarCreated` 消息 id）以 `Box::into_raw` 存入 `GWLP_USERDATA`，窗口过程 `tray_wnd_proc` 中取回。
-- `Shell_NotifyIconW`：`NIM_ADD` 注册、`NIM_MODIFY` 更新（`set_icon_from_window` 换图标、`set_labels` 更新标签与 tooltip、`notify` 发 `NIIF_INFO` 气球通知 5 秒）、`NIM_DELETE`（`Drop` 中）。
+- `RegisterClassW`（容忍 `ERROR_CLASS_ALREADY_EXISTS`）+ `CreateWindowExW` 创建类为 `AbdmRsTrayIconHost` 的窗口；自定义消息 `WM_USER + 1` 作为托盘回调消息，处理 `WM_LBUTTONUP`/`WM_LBUTTONDBLCLK`、`WM_RBUTTONUP`/`WM_CONTEXTMENU` 以及 `NIN_BALLOONUSERCLICK`（转发 `TrayCommand::NotificationClicked`）。
+- 状态 `TrayState`（图标句柄、标签、菜单状态、`Box<dyn Fn(TrayCommand)>` 回调、`TaskbarCreated` 消息 id）以 `Box::into_raw` 存入 `GWLP_USERDATA`，窗口过程 `tray_wnd_proc` 中取回。
+- `Shell_NotifyIconW`：`NIM_ADD` 注册、`NIM_MODIFY` 更新（`set_icon_from_window` 换图标、`set_labels` 更新标签与 tooltip、`notify` / `notify_with_options` 发气球通知 5 秒）、`NIM_DELETE`（`Drop` 中）。
 - **Explorer 重启恢复**：`RegisterWindowMessageW("TaskbarCreated")`，收到该消息时重新 `NIM_ADD` 注册图标。
-- 右键菜单：`CreatePopupMenu` + `AppendMenuW`（`MF_STRING` 两项 + `MF_SEPARATOR`）+ `TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY)`，菜单前 `SetForegroundWindow`（否则点击别处菜单不关闭）、后 `PostMessageW(WM_NULL)`；选中 id 经 `command_for_menu_id` 映射到命令。
+- 右键菜单：`CreatePopupMenu` + `AppendMenuW`（按 `TrayMenuState` 组合 `MF_STRING`/`MF_GRAYED`/`MF_CHECKED` 与 `MF_SEPARATOR`）+ `TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY)`，菜单前 `SetForegroundWindow`（否则点击别处菜单不关闭）、后 `PostMessageW(WM_NULL)`；选中 id 经 `command_for_menu_id` 映射到命令。
 - `write_wide_fixed`：向定宽 UTF-16 缓冲区按字符边界截断拷贝并 NUL 结尾，绝不拆散代理对。
 - 初始化失败路径（如 `Shell_NotifyIconW(NIM_ADD)` 失败）会清理窗口和 state 再返回错误。
 
 `window_icon::icon_from_window`（`pub(crate)`）为托盘提供从主窗口取图标的内部通道；取不到图标时 `set_icon_from_window` 返回 `false`，调用方可后续帧重试或保留默认图标（`IDI_APPLICATION`）。
 
-**跨平台回退**：非 Windows 下 `TrayIcon::new` 返回 `Err(UnsupportedPlatform)`，其余方法为 no-op（`false`/空实现），保证上层代码无需 cfg 分支。
+**跨平台回退**：非 Windows 下 `TrayIcon::new` 返回 `Err(UnsupportedPlatform)`，其余方法（含 `set_menu_state`、`notify_with_options`）为 no-op（`false`/空实现），保证上层代码无需 cfg 分支。
 
-**测试**：`menu_ids_map_to_expected_commands`、`write_wide_fixed_nul_terminates_and_truncates_on_char_boundary`（双平台纯逻辑，覆盖 emoji 代理对截断）。
+**测试**：`menu_ids_map_to_expected_commands`、`notification_info_flags_*`、`menu_item_flags_*`、`write_wide_fixed_nul_terminates_and_truncates_on_char_boundary`（双平台纯逻辑，覆盖 emoji 代理对截断）。
 
-## 16. window_icon.rs — 进程内窗口图标同步
+## 17. window_icon.rs — 进程内窗口图标同步
 
 **职责**：eframe/winit 只给根窗口分配应用图标，独立视口（新建下载对话框、进度窗口）标题栏图标为空。本模块把根窗口图标复制到本进程所有其他可见顶层窗口，跳过已有图标的窗口——每帧调用一次开销极低，可捕获后出现的窗口。
 
@@ -296,7 +319,7 @@ API：`read_system_proxy()`（真实键）与 `read_system_proxy_from_key(subkey
 
 **测试**：`apply_icon_returns_zero_for_null_source`（双平台）；`icon_from_window_returns_none_for_null_hwnd`、`icon_from_window_reads_icon_assigned_to_window`、`apply_icon_copies_icon_to_visible_sibling_window`（仅 Windows，用 `STATIC` 类真实创建探针窗口验证图标复制与幂等性）。
 
-## 17. 测试钩子约定
+## 18. 测试钩子约定
 
 crate 内所有需要注册表交互的模块遵循同一套可测试性设计：
 
@@ -308,18 +331,18 @@ crate 内所有需要注册表交互的模块遵循同一套可测试性设计�
 6. **真实环境冒烟测试**：`real_system_proxy_key_reads_without_error`、`real_dark_mode_key_does_not_panic` 等只断言「不报错/不 panic」，不假设具体配置值。
 7. **平台分支断言**：如 clipboard 测试同时断言 Windows 返回 Ok、非 Windows 返回 `UnsupportedPlatform`。
 
-## 18. 跨平台回退约定（UnsupportedPlatform）
+## 19. 跨平台回退约定（UnsupportedPlatform）
 
 crate 保证在非 Windows 平台可编译，回退策略分两类：
 
 | 类别 | 行为 | 例子 |
 |---|---|---|
 | 返回 `Err(WinError::UnsupportedPlatform)` | 大多数无等价物或无意义的操作 | registry 全部函数、startup、deeplink、keep_awake、power、shell、single_instance、clipboard、taskbar、tray::new |
-| 返回「空/否」值 | 查询类且调用方只需兜底的函数 | `key_exists` → `false`、`is_sparse` → `false`、`is_minimized` → `false`、`system_locale` 走环境变量、tray 的 `set_labels`/`notify` 为 no-op、`window_icon` 返回 0 |
+| 返回「空/否」值 | 查询类且调用方只需兜底的函数 | `key_exists` → `false`、`is_sparse` → `false`、`is_minimized` → `false`、`system_locale` 走环境变量、`audio::play_notification_sound` 为 no-op、tray 的 `set_labels`/`set_menu_state`/`notify`/`notify_with_options` 为 no-op、`window_icon` 返回 0 |
 
-调用方模式：上层只需匹配 `UnsupportedPlatform` 做功能降级，无需 `#[cfg(windows)]` 分支（tray 模块甚至为此专门提供了非 Windows 的 no-op impl）。
+调用方模式：上层只需匹配 `UnsupportedPlatform` 做功能降级，无需 `#[cfg(windows)]` 分支（tray 与 audio 模块甚至为此专门提供了非 Windows 的 no-op impl）。
 
-## 19. Windows API 汇总表
+## 20. Windows API 汇总表
 
 | 模块 | API / 机制 |
 |---|---|
@@ -328,14 +351,15 @@ crate 保证在非 Windows 平台可编译，回退策略分两类：
 | deeplink | 注册表 `HKCU\Software\Classes\<scheme>` |
 | proxy | 注册表 `HKCU\...\Internet Settings`；WinHTTP `WinHttpGetProxyForUrl`（PAC 评估） |
 | appearance | 注册表 `...\Themes\Personalize`；`GetUserDefaultLocaleName` |
+| audio | `PlaySoundW`（`SND_FILENAME \| SND_ASYNC \| SND_NODEFAULT`）、`MessageBeep`（`MB_OK`/`MB_ICONHAND`/`MB_ICONASTERISK`） |
 | sparse_file | `DeviceIoControl(FSCTL_SET_SPARSE)`、`GetVolumeInformationW`、`FILE_ATTRIBUTE_SPARSE_FILE` |
 | clipboard | `IsClipboardFormatAvailable` / `OpenClipboard` / `GetClipboardData` / `GlobalLock` / `GlobalSize` / `GlobalUnlock` / `CloseClipboard`（`CF_UNICODETEXT`） |
 | console | `GetStdHandle`、`GetConsoleMode`（重定向检测）、`AttachConsole(ATTACH_PARENT_PROCESS)` |
 | keep_awake | `SetThreadExecutionState`（专用线程持有） |
 | power | `IsPwrSuspendAllowed`、`IsPwrHibernateAllowed`、`SetSuspendState`、`shutdown.exe /s /t 0`（`CREATE_NO_WINDOW`） |
-| shell | `explorer.exe /select,`（`raw_arg`）、`ShellExecuteW`、`GetDiskFreeSpaceExW`、`GetDriveTypeW` |
+| shell | `explorer.exe /select,`（`raw_arg`）、`ShellExecuteW`（`open_url` 严格限定 `http`/`https`）、`GetDiskFreeSpaceExW`、`GetDriveTypeW` |
 | single_instance | `CreateMutexW` / `OpenMutexW` / `CreateEventW` / `OpenEventW` / `SetEvent` / `WaitForSingleObject` / `WaitForMultipleObjects` / `CloseHandle` |
 | taskbar | `IsIconic`、`ShowWindow`、`SetForegroundWindow`、`AllowSetForegroundWindow`、`GetWindowLongPtrW`/`SetWindowLongPtrW`（`WS_EX_TOOLWINDOW`）、`SetWindowPos`、手写 `ITaskbarList` COM（`CoInitializeEx`/`CoCreateInstance`/`AddTab`/`DeleteTab`） |
-| tray | `Shell_NotifyIconW`（NIM_ADD/MODIFY/DELETE）、`RegisterClassW`/`CreateWindowExW`/窗口过程、`TrackPopupMenu`、`RegisterWindowMessageW("TaskbarCreated")` |
+| tray | `Shell_NotifyIconW`（NIM_ADD/MODIFY/DELETE、`NIIF_INFO`/`NIIF_ERROR`/`NIIF_NOSOUND`、`NIN_BALLOONUSERCLICK`）、`RegisterClassW`/`CreateWindowExW`/窗口过程、`TrackPopupMenu`（`MF_GRAYED`/`MF_CHECKED`）、`RegisterWindowMessageW("TaskbarCreated")` |
 | window_icon | `EnumWindows`、`WM_GETICON`/`WM_SETICON`、`GetClassLongPtrW`、`GetWindowThreadProcessId` |
 | error | `GetLastError`、UTF-16 NUL 结尾转换工具 |

@@ -12,15 +12,20 @@ Browser extension integration bridge for `abdm-rs`, targeting wire-protocol pari
 
 ## HTTP REST API
 
-Default bind address: `127.0.0.1:15151` (`DEFAULT_HOST`, `DEFAULT_PORT`). The bridge is loopback-only and does not enforce authentication; a legacy `X-Api-Key` header is accepted and ignored for compatibility with older extensions.
-CORS: enabled for `GET`, `POST`, `OPTIONS`, headers `Content-Type` and `X-Api-Key`.
+Default bind address: `127.0.0.1:15151` (`DEFAULT_HOST`, `DEFAULT_PORT`). The bridge is loopback-only and protected by an outer `host_and_origin_guard` middleware (DNS rebinding / CSRF defense) before CORS, JSON parsing, or backend dispatch:
+
+- **`Host` validation**: rejects missing, duplicate, malformed, wrong-port, or non-loopback `Host` headers with `403 Forbidden` (`text/plain`). Only `127.0.0.1`, `localhost`, and `[::1]` matching the bound port are accepted.
+- **`Origin` validation**: on non-`OPTIONS` requests, rejects duplicate or disallowed `Origin` headers with `403 Forbidden` (`text/plain`). Requests with no `Origin` header (e.g. `curl`, Native Messaging host) are allowed; browser `Origin` values must match an allowed browser-extension scheme (`chrome-extension://`, `moz-extension://`, `safari-web-extension://`, `extension://`) or a loopback HTTP origin (`http://127.0.0.1[:port]`, `http://localhost[:port]`, `http://[::1][:port]`).
+- **CORS**: uses the same allowed-origin predicate (not wildcard `*`), allowing methods `GET`, `POST`, `OPTIONS` and headers `Content-Type`, `Authorization`, and `X-Api-Key`.
+- **Optional API token**: `IntegrationSettings::api_token` (disabled by default in the desktop app) can be configured via `IntegrationSettings::with_api_token(...)`. When set, all endpoints require a matching token in `X-Api-Key` or `Authorization: Bearer <token>` (constant-time comparison), returning `401 Unauthorized` otherwise. When unset, legacy `X-Api-Key` headers are accepted and ignored.
+- **`Content-Type`**: `POST /add` and `POST /start-headless-download` require `Content-Type: application/json` (parameters such as `; charset=utf-8` allowed), returning `415 Unsupported Media Type` otherwise.
 
 | Method | Path | Auth | Request Body | Response |
 | --- | --- | --- | --- | --- |
-| `POST` | `/add` | None | `AddDownloadsFromIntegration` (`camelCase`, polymorphic `items[].type`: `"http"` / `"hls"`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
-| `GET` | `/queues` | None | — | `200 OK`, `application/json; charset=utf-8`, JSON array of `{ "id": i64, "name": string }` |
-| `POST` | `/ping` | None | — | `200 OK`, `text/plain; charset=utf-8`, body `"pong"` |
-| `POST` | `/start-headless-download` | None | `NewDownloadTask` (`camelCase`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
+| `POST` | `/add` | Optional (`api_token`) | `AddDownloadsFromIntegration` (`camelCase`, polymorphic `items[].type`: `"http"` / `"hls"`, `application/json`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
+| `GET` | `/queues` | Optional (`api_token`) | — | `200 OK`, `application/json; charset=utf-8`, JSON array of `{ "id": i64, "name": string }` |
+| `POST` | `/ping` | Optional (`api_token`) | — | `200 OK`, `text/plain; charset=utf-8`, body `"pong"` |
+| `POST` | `/start-headless-download` | Optional (`api_token`) | `NewDownloadTask` (`camelCase`, `application/json`) | `200 OK`, `text/plain; charset=utf-8`, body `"OK"` |
 
 ### Payload Details
 
