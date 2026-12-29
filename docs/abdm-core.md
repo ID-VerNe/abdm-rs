@@ -1,6 +1,6 @@
 # abdm-core 文档
 
-> 基于源码静态阅读（`crates/abdm-core/src` 全部 31 个 `.rs` 文件，不含 tests/），2026-12-26 按最新源码复核更新。文中所有行为描述均来自代码本身；与根 `README.md` 的差异在文末第 8 节说明。
+> 基于源码静态阅读（`crates/abdm-core/src` 全部 31 个 `.rs` 文件，不含 tests/），2026-12-28 按最新源码复核更新。文中所有行为描述均来自代码本身；与根 `README.md` 的差异在文末第 8 节说明。
 
 ## 1. Crate 职责总览
 
@@ -158,6 +158,10 @@ Error / Added(默认) / Paused / Downloading / Completed
 
 `new()` 为 pretty JSON，`compact()` 为紧凑 JSON。`write_object`/`read_object` 走 serde_json；`read_object` 反序列化失败时先 `tracing::warn!` 再返回 `CoreError::Json`。`read_text` 对 NotFound 返回 `Ok(None)`。
 
+批量写入原语（用于同一目录内批量原子写入，避免逐文件 fsync 放大延迟）：
+- `write_text_unsynced` / `write_object_unsynced`：同样走临时文件 + `flush` + 原子重命名，但跳过单文件 `sync_all()`；单条 `write_text`/`write_object` 仍保留完整 `sync_all()`；
+- `sync_dir(dir)`：Unix 上打开目录并 `sync_all()` 刷新目录项元数据，Windows 等不支持目录 `sync_all` 的平台为 no-op，供批量写入结束后统一同步一次。
+
 ### 4.2 StoragePaths（`paths.rs`）
 
 以 `base_dir`（默认 `%LOCALAPPDATA%\ABDM-rs`，来自 `settings::default_app_data_dir`）为根的目录布局：
@@ -183,12 +187,14 @@ Error / Added(默认) / Paused / Downloading / Completed
 
 ### 4.4 download_store.rs（`FileDownloadListStorage`）
 
-实现 trait `DownloadListStorage`：`get_all`/`get_by_id`/`add`/`update`/`remove_by_id`/`get_last_id`/`next_id`。
+实现 trait `DownloadListStorage`：`get_all`/`get_by_id`/`add`/`update`/`remove_by_id`/`get_last_id`/`next_id`，以及批量方法 `reserve_id_range(count)` 与 `add_batch(items)`（trait 提供逐条默认实现，`FileDownloadListStorage` 覆盖为批量优化实现）。
 
 - 每任务一文件 `downloads/<id>.json`；`last_id.txt` 记录最大 id。
-- 锁设计：全局 `add_lock`（tokio Mutex，保护 id 分配与 add）+ 每 id 一把 `Arc<Mutex<()>>`（`parking_lot` 保护的 HashMap，按 id 惰性创建），`get_by_id`/`update`/`remove_by_id` 只锁对应任务。
+- 锁设计：全局 `add_lock`（tokio Mutex，保护 id 分配、单条/批量 add）+ 每 id 一把 `Arc<Mutex<()>>`（`parking_lot` 保护的 HashMap，按 id 惰性创建），`get_by_id`/`update`/`remove_by_id` 只锁对应任务。
 - `get_last_id`：`last_id.txt` 读不到时回退为目录内最大数字 id，并把该值写回文件（自修复）。
 - `next_id`：持 `add_lock`，读 last_id + 1 并写回 —— id 分配串行化。
+- `reserve_id_range(count)`：在单次 `add_lock` + `spawn_storage_io` 内连续预留 `count` 个递增 id，仅持久化一次 `last_id.txt`。
+- `add_batch(items)`：在单次 `add_lock` + `spawn_storage_io` 内用 `write_object_unsynced` 写入每个 `<id>.json`，随后调用一次 `sync_dir(&folder)` 完成目录级持久同步。
 - `get_all` 跳过损坏文件（warn 后忽略），按 id 排序返回。
 
 ### 4.5 part_store.rs（`FilePartListStorage`）
@@ -229,7 +235,7 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 - `boot()`：从存储加载并按 id 排序；若不存在 id=0 的 Main 队列则创建并持久化。
 - `add_queue(name)`：新 id = max(现有最大 id, 10) + 1 —— **id ≥ 11**，为保留区留出空间。
 - `delete_queue`：Main 队列不可删（`can_delete`）；先改内存再删文件。
-- `add_to_queue`：任务只属于一个队列 —— 先在旧队列移除再追加到目标队列尾部；目标队列不存在返回 `NotFound`。
+- `add_to_queue` / `add_batch_to_queue`：任务只属于一个队列 —— 先在旧队列移除再追加到目标队列尾部；目标队列不存在返回 `NotFound`。`add_batch_to_queue(queue_id, ids)` 对批内 id 去重、一次性完成跨队列移出与目标队列追加，每个受影响队列仅持久化一次并广播一次 `QueueChange::Updated`。
 - `remove_from_queue` / `remove_item_from_all_queues` / `clear_queue`：按 id 过滤或清空。
 - `move_items(ids, diff)`：批量上下移（-1 上移，+1 下移）；`swap_items(idx_a, idx_b)` 交换两个位置。
 - `set_max_concurrent` 强制 ≥ 1；`set_scheduled_times` 先 `validate()`（至少一天）。
@@ -282,7 +288,8 @@ trait `QueueStorage`：8 个方法（ids/queues 全量读写、单队列增删�
 - `ChecksumAlgorithm`：`Sha256`（默认）/ `Sha512` / `Sha1` / `Md5`；提供 `ALL`、`prefix()`、`display_name()`、`hex_len()`（64/128/40/32）、`from_prefix()`、`detect_from_hex_len()`。
 - `FileChecksum`：`parse(raw)` 支持带前缀（如 `sha256:<hex>`、`SHA-512: <hex>`）或按长度自动识别算法的纯十六进制串，规范化输出 `to_storage_string()`（`"<prefix>:<lowercase_hex>"`）。
 - `normalize_checksum_input(raw)`：空串返回 `Ok(None)`（清除已保存校验和），非空校验并规范化，供 `DownloadItem::file_checksum` 持久化使用。
-- `compare_checksum_expected(expected_input, computed_hex, computed_algorithm)`：大小写/空白不敏感比对预期值与计算摘要（空预期返回 `None`，算法或摘要不匹配返回 `Some(false)`）。
+- `ChecksumComparison`：结构化比对结果枚举，含 `NoExpected`（预期为空）、`Matches`（算法一致且摘要一致）、`DoesNotMatch`（算法一致但摘要不同）、`AlgorithmMismatch { expected, computed }`（预期合法但与计算所用算法不同）、`InvalidExpected`（预期串无法解析，不再误判为不匹配）。
+- `compare_checksum_expected(expected_input, computed_hex, computed_algorithm) -> ChecksumComparison`：大小写/空白不敏感比对预期值与计算摘要，返回上述五态结果。
 - `compute_file_checksum(path, algorithm, cancel, on_progress)`：以固定 `CHECKSUM_BUFFER_SIZE`（64 KiB）异步流式读取文件并上报 `ChecksumProgress { bytes_read, total_bytes, percent }`，支持 `AtomicBool` 随时取消；缺失文件返回 `ChecksumError::FileMissing`。
 
 ### 6.5 path_vars.rs（可移植路径变量）
